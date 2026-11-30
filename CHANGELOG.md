@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep regular-expression text inert after semicolon-free TypeScript import assignments and
+  supported JavaScript or TypeScript variable declarations. Preserve real division operands after
+  private members such as `#return` and `#throw`.
+- Keep quoted assignment-like words in the command slot and preserve explicit empty command and
+  runner arguments. This prevents false script usage and keeps ordinals for supported commands.
+- Check package and evidence ownership, project-relative evidence paths, canonical ordering and
+  duplicate evidence in the v2 CI verifier. Reject malformed UTF-8 in captured artifacts.
+  See the [v0.6.1 release notes](docs/releases/v0.6.1.md).
+
 ## [0.6.0]
 
 ### Added
