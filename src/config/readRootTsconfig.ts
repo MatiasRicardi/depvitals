@@ -4,7 +4,11 @@ import { join } from 'node:path';
 
 export type RootTsconfig =
   | { readonly kind: 'absent' | 'skipped' }
-  | { readonly kind: 'usable'; readonly extends: string | readonly string[] | undefined };
+  | {
+      readonly kind: 'usable';
+      readonly extends: string | readonly string[] | undefined;
+      readonly types?: readonly string[];
+    };
 
 export const ROOT_TSCONFIG_FILENAME = 'tsconfig.json';
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -27,30 +31,54 @@ export async function readRootTsconfig(
 }
 
 function readDocument(text: string): RootTsconfig {
-  const parsed: unknown = JSON.parse(stripJsoncTrivia(text));
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  const { json, ambiguousTypes } = stripJsoncTrivia(text);
+  const parsed: unknown = JSON.parse(json);
+  if (!isObject(parsed)) return { kind: 'skipped' };
+
+  const extendsValue = parsed['extends'];
+  if (
+    extendsValue !== undefined &&
+    typeof extendsValue !== 'string' &&
+    !isStringArray(extendsValue)
+  ) {
     return { kind: 'skipped' };
   }
 
-  const value = (parsed as Record<string, unknown>)['extends'];
-  if (value === undefined || typeof value === 'string') return { kind: 'usable', extends: value };
-  if (Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string')) {
-    return { kind: 'usable', extends: value };
+  const result = { kind: 'usable', extends: extendsValue } as const;
+  if (ambiguousTypes || typeof extendsValue === 'string' || (extendsValue?.length ?? 0) > 0) {
+    return result;
   }
-  return { kind: 'skipped' };
+
+  const options = parsed['compilerOptions'];
+  if (!isObject(options) || Object.hasOwn(options, 'typeRoots')) return result;
+
+  const types = options['types'];
+  return isStringArray(types) ? { ...result, types } : result;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string');
 }
 
 /**
  * Leave JSON.parse in charge of JSON grammar, and remove only comment text and an eligible
- * trailing comma. Check the decoded top-level key before JSON.parse can collapse duplicates.
+ * trailing comma. Track relevant decoded keys before JSON.parse can collapse duplicates.
  */
-function stripJsoncTrivia(text: string): string {
+function stripJsoncTrivia(text: string): { json: string; ambiguousTypes: boolean } {
   const chunks: string[] = [];
   let segmentStart = 0;
   let trailingComma: number | undefined;
   let depth = 0;
   let rootObject = false;
+  let rootProperty: string | undefined;
   let seenExtends = false;
+  let compilerOptionsCount = 0;
+  let compilerOptionsObject = false;
+  let typesCount = 0;
   let previous: string | undefined;
 
   for (let i = 0; i < text.length; i++) {
@@ -67,20 +95,32 @@ function stripJsoncTrivia(text: string): string {
 
     if (ch === '}' || ch === ']') {
       if (trailingComma !== undefined) chunks[trailingComma] = '';
+      if (depth === 2) compilerOptionsObject = false;
       depth--;
     } else if (ch === '{' || ch === '[') {
       if (previous === undefined) rootObject = ch === '{';
+      if (depth === 1 && ch === '{' && previous === ':' && rootProperty === 'compilerOptions') {
+        compilerOptionsObject = true;
+      }
       depth++;
     } else if (ch === '"') {
       const end = stringEnd(text, i);
-      if (
-        rootObject &&
-        depth === 1 &&
-        (previous === '{' || previous === ',') &&
-        JSON.parse(text.slice(i, end)) === 'extends'
-      ) {
-        if (seenExtends) throw new SyntaxError('Duplicate root extends');
-        seenExtends = true;
+      if (previous === '{' || previous === ',') {
+        if (rootObject && depth === 1) {
+          rootProperty = JSON.parse(text.slice(i, end)) as string;
+          if (rootProperty === 'extends') {
+            if (seenExtends) throw new SyntaxError('Duplicate root extends');
+            seenExtends = true;
+          } else if (rootProperty === 'compilerOptions') {
+            compilerOptionsCount++;
+          }
+        } else if (
+          compilerOptionsObject &&
+          depth === 2 &&
+          JSON.parse(text.slice(i, end)) === 'types'
+        ) {
+          typesCount++;
+        }
       }
       i = end - 1;
     }
@@ -95,7 +135,7 @@ function stripJsoncTrivia(text: string): string {
   }
 
   chunks.push(text.slice(segmentStart));
-  return chunks.join('');
+  return { json: chunks.join(''), ambiguousTypes: compilerOptionsCount > 1 || typesCount > 1 };
 }
 
 function commentEnd(text: string, start: number, marker: '*' | '/'): number {

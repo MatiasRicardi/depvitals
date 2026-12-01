@@ -39,10 +39,13 @@ describe('readRootTsconfig', () => {
   });
 
   it('uses the existing scan context root snapshot and reads the selected file once', async () => {
-    await fs.writeFile(join(root, 'package.json'), '{}');
+    await fs.writeFile(join(root, 'package.json'), '{"devDependencies":{"@types/node":"1"}}');
     await fs.writeFile(join(root, 'depvitals.config.json'), '{"ignorePaths":["tsconfig.json"]}');
     await fs.writeFile(join(root, 'secondary.json'), '{"extends":"out-of-scope"}');
-    await fs.writeFile(config, '{"references":[{"path":"./secondary.json"}]}');
+    await fs.writeFile(
+      config,
+      '{"references":[{"path":"./secondary.json"}],"compilerOptions":{"types":["node"]}}',
+    );
     const context = await createScanContext(root);
 
     expect(vi.mocked(fs.readFile).mock.calls.filter(([path]) => path === config)).toEqual([
@@ -57,9 +60,100 @@ describe('readRootTsconfig', () => {
     expect(await readRootTsconfig(context.manifest.root, context.rootEntries)).toEqual({
       kind: 'usable',
       extends: undefined,
+      types: ['node'],
     });
     expect(fs.lstat).toHaveBeenCalledExactlyOnceWith(config);
     expect(vi.mocked(fs.readFile).mock.calls).toEqual([[config]]);
+  });
+
+  it.each([
+    [
+      'root list',
+      '{"compilerOptions":{"types":["node","vite/client","node"]}}',
+      undefined,
+      ['node', 'vite/client', 'node'],
+    ],
+    ['empty list', '{"compilerOptions":{"types":[]}}', undefined, []],
+    ['empty extends', '{"extends":[],"compilerOptions":{"types":["node"]}}', [], ['node']],
+    [
+      'escaped keys and values',
+      '\uFEFF/* "types": [] */' +
+        String.raw`{"compiler\u004fptions":/* options */{"t\u0079pes"// line
+      :["n\u006fde","node",],},}`,
+      undefined,
+      ['node', 'node'],
+    ],
+    [
+      'nested and string decoys',
+      '{"types":["root-decoy"],"compilerOptions":{"types":["node"],"decoy":{"typeRoots":[],"types":[],"types":[]}},"other":{"types":[],"compilerOptions":{"types":[]}},"text":"\\"types\\": []","other":null}',
+      undefined,
+      ['node'],
+    ],
+    [
+      'root typeRoots lookalike',
+      '{"typeRoots":[],"compilerOptions":{"types":["node"]}}',
+      undefined,
+      ['node'],
+    ],
+  ] as const)(
+    'reads %s without changing the values or indices',
+    async (_name, contents, extensions, types) => {
+      await fs.writeFile(config, contents);
+      expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({
+        kind: 'usable',
+        extends: extensions,
+        types,
+      });
+    },
+  );
+
+  it.each([
+    ['missing types', '{"compilerOptions":{"target":"ES2022"}}'],
+    ['top-level list', '{"types":["node"]}'],
+    ['nested list', '{"other":{"compilerOptions":{"types":["node"]}}}'],
+    ['nested list in options', '{"compilerOptions":{"other":{"types":["node"]}}}'],
+    ['array options', '{"compilerOptions":[{"types":["node"]}]}'],
+    ['null options', '{"compilerOptions":null}'],
+    ['non-array types', '{"compilerOptions":{"types":"node"}}'],
+    ['mixed types', '{"compilerOptions":{"types":["node",42]}}'],
+    ['duplicate options', '{"compilerOptions":{},"compilerOptions":{"types":["node"]}}'],
+    [
+      'escaped duplicate options',
+      String.raw`{"compilerOptions":null,"compiler\u004fptions":{"types":["node"]}}`,
+    ],
+    ['duplicate types', '{"compilerOptions":{"types":[],"types":["node"]}}'],
+    ['escaped duplicate types', String.raw`{"compilerOptions":{"types":[],"t\u0079pes":["node"]}}`],
+    ['empty typeRoots', '{"compilerOptions":{"types":["node"],"typeRoots":[]}}'],
+    ['custom typeRoots', '{"compilerOptions":{"typeRoots":["./vendor"],"types":["node"]}}'],
+    [
+      'escaped null typeRoots',
+      String.raw`{"compilerOptions":{"types":["node"],"type\u0052oots":null}}`,
+    ],
+    [
+      'valid JSON after an unrelated array',
+      '{"unrelated":[{"types":["node"]}],"compilerOptions":{}}',
+    ],
+  ])('leaves %s inert without skipping the file', async (_name, contents) => {
+    await fs.writeFile(config, contents);
+    expect(await readRootTsconfig(root, ['tsconfig.json'])).toStrictEqual({
+      kind: 'usable',
+      extends: undefined,
+    });
+  });
+
+  it.each([
+    ['scalar extends', '"shared/base"', 'shared/base'],
+    ['empty scalar extends', '""', ''],
+    ['relative extends', '"./base"', './base'],
+    ['array extends', '["./base","shared/base"]', ['./base', 'shared/base']],
+  ] as const)('preserves %s and withholds types', async (_name, extensions, expected) => {
+    for (const types of ['"types":["node"]', '"types":"node"', '"types":[],"types":["node"]']) {
+      await fs.writeFile(config, `{"extends":${extensions},"compilerOptions":{${types}}}`);
+      expect(await readRootTsconfig(root, ['tsconfig.json'])).toStrictEqual({
+        kind: 'usable',
+        extends: expected,
+      });
+    }
   });
 
   it.each([
@@ -122,6 +216,14 @@ describe('readRootTsconfig', () => {
     ['duplicate escaped key', String.raw`{"extends":"real","\u0065xtends":[]}`],
     ['mixed extends array', '{"extends":["real",null]}'],
     ['non-string extends', '{"extends":{"name":"real"}}'],
+    [
+      'duplicate extends with eligible types',
+      String.raw`{"extends":"real","\u0065xtends":[],"compilerOptions":{"types":["node"]}}`,
+    ],
+    [
+      'invalid types with otherwise valid extends',
+      '{"extends":"real","compilerOptions":{"types":["node",,]}}',
+    ],
   ])('skips %s', async (_name, contents) => {
     await fs.writeFile(config, contents);
     expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({ kind: 'skipped' });
