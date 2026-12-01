@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectUpdateNotice,
@@ -364,19 +364,40 @@ describe('collectUpdateNotice: every unusable outcome is silent', () => {
 
   it('abandons a lookup that ignores its deadline, without waiting for it', async () => {
     await withScratchCache(async (cacheDir) => {
-      const stub = hangingFetch();
-      const started = performance.now();
-
-      expect(
-        await collectUpdateNotice(REQUEST, {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      // Isolate the outer budget from the registry's separately tested native timeout.
+      const registryTimeout = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(new AbortController().signal);
+      try {
+        let markLookupStarted!: () => void;
+        const lookupStarted = new Promise<void>((resolve) => {
+          markLookupStarted = resolve;
+        });
+        const stub = makeFetch(() => {
+          markLookupStarted();
+          return new Promise<RegistryResponse>(() => undefined);
+        });
+        const settled = vi.fn<(notice: string | undefined) => void>();
+        const notice = collectUpdateNotice(REQUEST, {
           cacheDir,
           fetchImpl: stub.fetchImpl,
           now: () => NOW,
           budgetMs: 5,
-        }),
-      ).toBeUndefined();
-      expect(stub.calls).toHaveLength(1);
-      expect(performance.now() - started).toBeLessThan(1000);
+        }).then(settled);
+
+        // Let real cache I/O finish before advancing the clock.
+        await Promise.race([lookupStarted, notice]);
+        expect(stub.calls).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(4);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+      } finally {
+        registryTimeout.mockRestore();
+        vi.useRealTimers();
+      }
     });
   });
 
