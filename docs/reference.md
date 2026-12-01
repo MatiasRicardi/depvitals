@@ -468,10 +468,12 @@ recorded result. Hosted upload is separate from local verification of the script
 
 The updated verifier decodes all three artifacts as strict UTF-8. The status file is exactly
 `0\n` or `1\n`. An operational error requires status `1\n`, an empty report and a
-nonblank UTF-8 diagnostic. Completed scans require empty stderr. The verifier also checks package
-and evidence ownership, project-relative evidence paths, sorted arrays and duplicate evidence by
-the [v2 semantic rules](../schemas/README.md#report-v2-semantic-contract). Additive report fields
-remain accepted. V2 consumers can keep the same schema and update their verifier independently.
+nonblank UTF-8 diagnostic. Completed scans require empty stderr. The verifier checks package-record
+provenance, declaration eligibility for script and config evidence, TypeScript selector ownership,
+project-relative evidence paths, sorted arrays and duplicate evidence. These checks cover a subset
+of the [v2 semantic rules](../schemas/README.md#report-v2-semantic-contract), leaving source
+specifier-to-package matching to the producer. Additive report fields remain accepted.
+V2 consumers can keep the same schema and update their verifier independently.
 
 **Historical v1 compatibility.** The exact v0.4.1 verifier accepted the diagnostic scan reports
 introduced in v0.5.0 because those reports used schema version 1. The v1 verifiers reject version 2.

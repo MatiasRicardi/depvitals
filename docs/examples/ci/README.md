@@ -44,7 +44,9 @@ outcome after the artifact upload. A missing installation or capture leaves no v
 The verifier decodes report, diagnostic and status artifacts as strict UTF-8.
 The status file must contain exactly `0\n` or `1\n`. Completed reports must use
 canonical ordering with project-relative evidence paths and no duplicate evidence.
-Package records and evidence must satisfy the [v2 semantic rules](../../../schemas/README.md#report-v2-semantic-contract).
+The verifier enforces a subset of the [v2 semantic rules](../../../schemas/README.md#report-v2-semantic-contract).
+TypeScript config selector ownership is part of that subset. Matching a normalized source
+specifier to the enclosing package's name is outside the verifier's checks.
 
 ## Optional scope diagnostics
 
