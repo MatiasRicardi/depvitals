@@ -1,6 +1,6 @@
 # DepVitals technical reference
 
-This reference describes DepVitals v0.6.0. See the [README](../README.md) for commands and the [changelog](../CHANGELOG.md) for published release boundaries. DepVitals is a CLI for one project root, not a full JavaScript/TypeScript compiler, module resolver or replacement for reviewing dependency changes.
+This reference describes the current checkout. See the [README](../README.md) for commands and the [changelog](../CHANGELOG.md) for release boundaries. DepVitals statically analyzes dependencies for a single project root.
 
 ## Findings and evidence
 
@@ -302,10 +302,17 @@ These examples describe supported recognition, not execution of the source:
 - `const f = () => function() {} / require('real') / 2;` retains the real call after the function expression; the same ownership rules cover supported class expressions and await/yield contexts.
 - A `require` template tag does not turn its interpolation text into a call. Actual `require('real')` calls inside template expressions remain evidence.
 - In an ambiguous `.js`, `var await = 4, g = 2; await / require('real') /g;` keeps real division evidence. In contrast, `await /require('fake')/ === 1;` is an unambiguous awaited regex and contributes no fake call. Explicit/nearest package type and extension rules still take precedence.
+- A regex statement on the next line after a semicolon-free TypeScript `import fs = require('node:fs')` stays inert. The same holds after a completed uninitialized variable declaration such as `let value` or `let value: number`. Division in an initializer still supplies evidence from a real call.
+- In a class method, `return this.#return / require('demo-pkg') / 2;` includes the real `require`. Private member names can match keywords without changing the division boundary.
 
 ## Script commands
 
-Only `package.json#scripts` is examined; nothing is executed. The first effective command of a supported segment can credit an exact package name or a known executable mapping. Leading POSIX assignments are skipped; supported separators are `&&`, `||`, `;`, `|` and newline outside quotes. POSIX comments are ignored.
+Only `package.json#scripts` is examined, and scripts are never executed. The first effective command of a supported segment can credit an exact package name or a known executable mapping. Leading POSIX assignments are skipped. Supported separators are `&&`, `||`, `;`, `|` and newline outside quotes. POSIX comments are ignored.
+
+With `eslint` declared, `FLAG="on off" eslint` credits it at occurrence 0. A quoted
+assignment-like word in `"FLAG=on" eslint` occupies the command slot and supplies no
+`eslint` evidence. An explicit empty word keeps its original slot. For example,
+`'' eslint` and `npm '' exec eslint` leave `eslint` unused when no other evidence exists.
 
 For example, with `typescript` declared:
 
@@ -447,10 +454,10 @@ These examples run the npm release; use `node dist/cli/index.js` from a local ch
 
 ## CI consumer recipe
 
-The [v2 GitHub Actions recipe](examples/ci/README.md) targets `depvitals@0.6.0` and
-`ajv@6.15.0`. Upgrade the pinned producer, all three recipe files and the npm lockfile
-together once the exact release is available. Use a local tarball for development-build
-verification. The workflow captures ordinary JSON by default. The optional second `--diagnostics` capture argument adds
+The [v2 GitHub Actions recipe](examples/ci/README.md) uses `ajv@6.15.0` and the
+installed DepVitals v2 schema. The updated reader accepts genuine v0.6.0 reports,
+and the recipe lists the planned v0.6.1 pin and the local tarball procedure.
+The workflow captures ordinary JSON by default. The optional second `--diagnostics` capture argument adds
 scope facts to the JSON artifact; `depvitals-diagnostics.txt` remains stderr and is empty for
 completed scans. Keep `npm run --silent check:dependencies` for direct script enforcement.
 
@@ -458,6 +465,15 @@ The v2 verifier accepts clean diagnostic scans with notices (exit 0), enforces f
 operational errors (exit 1), and rejects malformed, unsupported, missing or inconsistent artifact
 sets (adapter exit 2). The copied workflow uploads available artifacts before enforcing the
 recorded result. Hosted upload is separate from local verification of the script steps.
+
+The updated verifier decodes all three artifacts as strict UTF-8. The status file is exactly
+`0\n` or `1\n`. An operational error requires status `1\n`, an empty report and a
+nonblank UTF-8 diagnostic. Completed scans require empty stderr. The verifier checks package-record
+provenance, declaration eligibility for script and config evidence, TypeScript selector ownership,
+project-relative evidence paths, sorted arrays and duplicate evidence. These checks cover a subset
+of the [v2 semantic rules](../schemas/README.md#report-v2-semantic-contract), leaving source
+specifier-to-package matching to the producer. Additive report fields remain accepted.
+V2 consumers can keep the same schema and update their verifier independently.
 
 **Historical v1 compatibility.** The exact v0.4.1 verifier accepted the diagnostic scan reports
 introduced in v0.5.0 because those reports used schema version 1. The v1 verifiers reject version 2.
