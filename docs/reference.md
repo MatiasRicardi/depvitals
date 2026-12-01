@@ -456,7 +456,7 @@ These examples run the npm release; use `node dist/cli/index.js` from a local ch
 
 The [v2 GitHub Actions recipe](examples/ci/README.md) uses `ajv@6.15.0` and the
 installed DepVitals v2 schema. The updated reader accepts genuine v0.6.0 reports,
-and the recipe lists the planned v0.6.1 pin and the local tarball procedure.
+and the recipe provides the exact v0.6.1 pin and the local tarball procedure.
 The workflow captures ordinary JSON by default. The optional second `--diagnostics` capture argument adds
 scope facts to the JSON artifact; `depvitals-diagnostics.txt` remains stderr and is empty for
 completed scans. Keep `npm run --silent check:dependencies` for direct script enforcement.

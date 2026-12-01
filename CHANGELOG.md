@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1]
+
 ### Fixed
 
 - Keep regular-expression text inert after semicolon-free TypeScript import assignments and
@@ -253,6 +255,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Cross-platform CI foundation.
 
 [Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.6.0...main
+[0.6.1]: docs/releases/v0.6.1.md
 [0.6.0]: https://github.com/MatiasRicardi/depvitals/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/MatiasRicardi/depvitals/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/MatiasRicardi/depvitals/compare/v0.4.0...v0.4.1

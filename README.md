@@ -139,22 +139,22 @@ depvitals --format json --explain demo-missing ./project
 ```
 
 An explanation reports one exact package. Its exit status follows that package's result. Use a full
-scan to enforce a project-wide check. DepVitals v0.6.0 emits `schemaVersion: 2` for every completed
+scan to enforce a project-wide check. DepVitals v0.6.1 emits `schemaVersion: 2` for every completed
 JSON scan and explanation. Validate these reports with the [report v2 schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md#report-v2-semantic-contract),
 shipped under `schemas/`. `tool.version` identifies the CLI package version.
 For the historical v0.5.0 producer, use its [report v1 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas).
 
 ## CI with a fixed version
 
-For JSON v2, pin v0.6.0 once it is available on npm. Before publication, use a tarball built
+For JSON v2, pin v0.6.1 once it is available on npm. Before publication, use a tarball built
 from the current checkout with a temporary lockfile. Commit the registry-generated lockfile
 for CI when you adopt the published version.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1
 ```
 
-To rehearse before publication, substitute the path to the local tarball for `depvitals@0.6.0`.
+To rehearse before publication, substitute the path to the local tarball for `depvitals@0.6.1`.
 
 Add this entry to `scripts` in `package.json`:
 
