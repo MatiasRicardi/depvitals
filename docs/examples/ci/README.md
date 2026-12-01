@@ -1,15 +1,16 @@
 # Fixed-version DepVitals checks in GitHub Actions
 
-This recipe consumes report schema v2 from **DepVitals 0.6.0** and the v0.6.1 patch.
-It uses Node.js 22 (minimum 22.13.0),
-npm and an Ubuntu Actions runner.
+This recipe targets **DepVitals 0.6.1** and report schema v2. It uses Node.js 22
+(minimum 22.13.0), npm and an Ubuntu Actions runner.
 
-For the published v0.6.0 producer, install the exact versions in your project and commit the
-generated `package-lock.json`. For a v0.6.1 development build, follow the
+## Install the pinned versions
+
+Once v0.6.1 is available on npm, install the exact versions in your project and commit the
+generated `package-lock.json`. For a candidate build, follow the
 [local tarball instructions](#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.0 ajv@6.15.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
 ```
 
 The artifact verifier uses the installed report schema and the pinned Ajv dev dependency.
@@ -22,7 +23,7 @@ For a direct CLI check, the DepVitals package and this script suffice. Run
     "check:dependencies": "depvitals --format json"
   },
   "devDependencies": {
-    "depvitals": "0.6.0"
+    "depvitals": "0.6.1"
   }
 }
 ```
@@ -77,12 +78,6 @@ diagnostic counts and recorded status. For the original v2 verifier, use the
 For v1 workflows, pin `depvitals@0.5.0` and use the
 [tagged v0.5.0 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
 The v1 and v2 verifiers reject reports from the other schema version.
-
-## v0.6.1 pin
-
-Once v0.6.1 is available on npm, set the DepVitals dev dependency to exactly `0.6.1`
-and keep Ajv at `6.15.0`. Refresh the lockfile and copy all three recipe files from the
-v0.6.1 release together. The same DepVitals pin applies to the minimal npm-script workflow.
 
 ## Pre-release local consumer
 
