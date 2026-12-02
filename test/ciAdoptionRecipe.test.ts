@@ -29,19 +29,26 @@ const adapter = fileURLToPath(new URL('verify-report.mjs', recipe));
 const legacyAdapter = fileURLToPath(
   new URL('./fixtures/report-readers/v0.5.0.mjs', import.meta.url),
 );
+const v2Recipe = new URL('./fixtures/report-readers/v0.6.1/', import.meta.url);
+const v2Adapter = fileURLToPath(new URL('verify-report.mjs', v2Recipe));
+const v2Capture = fileURLToPath(new URL('capture-report.sh', v2Recipe));
 const require = createRequire(import.meta.url);
 const reportSchema = new URL('../schemas/report-v3.schema.json', import.meta.url);
+const v2Schema = new URL('../schemas/report-v2.schema.json', import.meta.url);
 
-function prepareAdapter(root: string): string {
+function prepareAdapter(root: string, version: 2 | 3 = 3): string {
   const modules = join(root, 'node_modules');
   const schemas = join(modules, 'depvitals', 'schemas');
   const recipeDirectory = join(modules, 'depvitals-local-ci-recipe');
   mkdirSync(schemas, { recursive: true });
   mkdirSync(recipeDirectory, { recursive: true });
   symlinkSync(dirname(require.resolve('ajv/package.json')), join(modules, 'ajv'), 'junction');
-  copyFileSync(reportSchema, join(schemas, 'report-v3.schema.json'));
+  copyFileSync(
+    version === 2 ? v2Schema : reportSchema,
+    join(schemas, `report-v${String(version)}.schema.json`),
+  );
   const verifier = join(recipeDirectory, 'verify-report.mjs');
-  copyFileSync(adapter, verifier);
+  copyFileSync(version === 2 ? v2Adapter : adapter, verifier);
   return verifier;
 }
 
@@ -108,7 +115,7 @@ function verify(
   report: string | Buffer | undefined,
   diagnostics: string | Buffer,
   status: string | Buffer,
-  legacy = false,
+  version: 1 | 2 | 3 = 3,
 ): {
   status: number | null;
   stdout: string;
@@ -127,7 +134,7 @@ function verify(
     }
     const result = spawnSync(
       process.execPath,
-      [legacy ? legacyAdapter : prepareAdapter(scratch), ...paths],
+      [version === 1 ? legacyAdapter : prepareAdapter(scratch, version), ...paths],
       {
         encoding: 'utf8',
         timeout: 10_000,
@@ -142,18 +149,37 @@ function verify(
 }
 
 describe('consumer report verification', () => {
-  it('binds the legacy reader and distinguishes the two report versions', () => {
+  it('binds the v1 reader and preserves its version boundary', () => {
     expect(createHash('sha256').update(readFileSync(legacyAdapter)).digest('hex')).toBe(
       'da69550dfd7d17bd83e3fff9a1df3907a3b6b61dedc767fe57bfc41b1cd807d9',
     );
     const example = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
     const v1 = example('../schemas/examples/scan-clean.json');
-    const v2 = example('../schemas/examples/v2/scan-clean.json');
-    expect(verify(v1, '', '0\n', true).status).toBe(0);
-    expect(verify(json(clean), '', '0\n', true).status).toBe(2);
+    expect(verify(v1, '', '0\n', 1).status).toBe(0);
+    expect(verify(json(clean), '', '0\n', 1).status).toBe(2);
     expect(verify(v1, '', '0\n').status).toBe(2);
-    expect(verify(v2, '', '0\n').status).toBe(2);
-    expect(verify('', 'operational error\n', '1\n', true).status).toBe(1);
+    expect(verify('', 'operational error\n', '1\n', 1).status).toBe(1);
+  });
+
+  it('binds the v0.6.1 capture, reader and schema to the tagged bytes', () => {
+    for (const [path, digest] of [
+      [v2Capture, '23e95cb3a027a0e7a564350adbb02a1e24cfd033bbe921d53285e8a25a01f6fb'],
+      [v2Adapter, 'b166ebb2209cbcbcdc789d04dd0cccb6b525dea21b461d2aeeee148adf0e7276'],
+      [v2Schema, '6d15ffc9b393b12343b770262c963acafc8d323275fabef2e46350ebe760ff44'],
+    ] as const) {
+      expect(createHash('sha256').update(readFileSync(path)).digest('hex')).toBe(digest);
+    }
+  });
+
+  it.each([
+    ['scan-clean', 0],
+    ['scan-findings', 1],
+    ['scan-diagnostics', 0],
+  ])('accepts the published v2 %s example only through the v2 reader', (name, status) => {
+    const report = readFileSync(new URL(`../schemas/examples/v2/${name}.json`, import.meta.url));
+    const statusFile = `${String(status)}\n`;
+    expect(verify(report, '', statusFile, 2).status).toBe(status);
+    expect(verify(report, '', statusFile, 3).status).toBe(2);
   });
 
   it.each([
@@ -923,6 +949,23 @@ describe.skipIf(process.platform === 'win32')('real CLI capture recipe', () => {
       ].map((name) => join(output, name));
       const [report, stderr, status] = paths.map((path) => readFileSync(path, 'utf8'));
       expect(status).toBe(String(row.exit) + '\n');
+      const archivedOutput = join(scratch, 'archived-capture');
+      const archived = spawnSync('bash', [v2Capture, archivedOutput, ...row.args], {
+        cwd: project,
+        env,
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      expect(archived).toMatchObject({ status: 0, stdout: '', stderr: '' });
+      for (const path of paths) {
+        expect(readFileSync(join(archivedOutput, relative(output, path)))).toEqual(
+          readFileSync(path),
+        );
+      }
+      // It rejects a complete crossed report, but operational channels carry no schema version.
+      expect(verify(report, stderr ?? '', status ?? '', 2).status).toBe(
+        row.name.includes('fatal') ? 1 : 2,
+      );
       if (row.name.includes('fatal')) {
         expect(report).toBe('');
         expect(stderr).toContain('index.cjs');
