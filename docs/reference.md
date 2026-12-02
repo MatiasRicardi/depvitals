@@ -418,19 +418,68 @@ one `config` record with detector `typescript`, file `tsconfig.json`, pointer `/
 value `@scope/shared/node22.json`. A scalar uses `/extends`. An exact dependency exclusion
 keeps the evidence and changes the status to `excluded`.
 
-An explicit root `compilerOptions.types` list can credit an exact declared `@types` package.
-For example, `"types": ["node"]` credits a declared `@types/node` and records
-`/compilerOptions/types/0` when a bare `node` declaration is absent. The root must omit
-`extends` or supply `extends: []`, and `compilerOptions` must omit its own `typeRoots` key.
-Only a list of strings qualifies. Unsupported selectors and ambiguous keys supply no type evidence.
+### Explicit ambient type lists
 
-This is a static read of the selected root config. Referenced or alternative configs, inherited
-settings and path aliases are outside selection.
+A root `compilerOptions.types` list can credit an exact declared `@types` package.
+The root must omit `extends` or supply `extends: []`. Any own `typeRoots` key,
+including `typeRoots: []`, makes the list ineligible. `compilerOptions` must be a
+single object with a single `types` key whose value is an array of strings.
+Duplicate decoded keys, including escaped spellings, make the optional list
+ineligible. An invalid list shape in otherwise usable JSONC leaves independently
+valid `extends` evidence intact.
 
-A selected but unusable entry contributes a single final `tsconfig-skipped` notice only in
-completed diagnostic scans. It leaves findings and exit status unchanged. An absent entry
-produces no notice. A mandatory input failure still produces an operational error with empty
-stdout. See the [v2 schema guide](../schemas/README.md#report-v3-semantic-contract).
+Each eligible selector is a simple unscoped name. The scanner preserves case and
+requires an exact declared `@types/<selector>` owner. A declaration for the bare
+selector in any dependency group makes it ambiguous. An unsupported string such
+as `*`, `vite/client` or `@scope/pkg` supplies no fact. Other entries retain their
+original array indices, including repeated selectors. Type-list facts can clear
+unused findings and remain visible for excluded packages.
+
+This is a static read of the selected root config. Referenced or alternative configs,
+inherited settings, path aliases and installed package resolution are outside selection.
+Built-in imports and ambient type availability alone supply no type-list evidence.
+
+A selected but unusable entry contributes a single final `tsconfig-skipped` notice
+in completed diagnostic scans. An ineligible optional list by itself adds no notice.
+An absent entry produces no notice. A mandatory input failure still produces an
+operational error with empty stdout. See the [v3 schema guide](../schemas/README.md#report-v3-semantic-contract).
+
+### Walkthrough: Explicit Node types
+
+Use an installed CLI that emits report v3. Before release, use the
+[local tarball procedure](examples/ci/README.md#pre-release-local-consumer).
+From an empty scratch directory, create a project and scan it:
+
+```sh
+mkdir types-demo
+cat > types-demo/package.json <<'JSON'
+{"name":"types-demo","private":true,"devDependencies":{"@types/node":"22.0.0"}}
+JSON
+cat > types-demo/tsconfig.json <<'JSON'
+{"compilerOptions":{"types":["node"]}}
+JSON
+printf 'export {};\n' > types-demo/index.ts
+depvitals ./types-demo --format json
+depvitals ./types-demo --format json --explain @types/node
+```
+
+The scan exits 0 with zero findings. The explanation also exits 0, reports
+`@types/node` as `used` and includes this evidence record:
+
+```json
+{
+  "kind": "config",
+  "file": "tsconfig.json",
+  "pointer": "/compilerOptions/types/0",
+  "value": "node",
+  "detector": "typescript"
+}
+```
+
+Both commands emit `schemaVersion: 3` and empty stderr. `tool.version` reports
+the installed CLI's metadata. The same project produces an unused
+`@types/node` finding with the published v0.6.1 CLI. Its scan and explanation
+exit 1 and the explanation has empty evidence.
 
 ## Update notice and privacy
 

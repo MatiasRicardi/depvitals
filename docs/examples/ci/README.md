@@ -42,6 +42,31 @@ The verifier enforces a subset of the [v3 semantic rules](../../../schemas/READM
 TypeScript config selector ownership is part of that subset. Matching a normalized source
 specifier to the enclosing package's name is outside the verifier's checks.
 
+## Keep v2 or upgrade to v3
+
+To keep consuming v2, install `depvitals@0.6.1` and Ajv 6.15.0, and keep the capture,
+verifier and workflow from the [v0.6.1 tag](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
+
+```sh
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
+```
+
+To upgrade, install the v3-producing tarball or exact published v3-producing release
+and regenerate the lockfile. Copy the v3 capture script, verifier and workflow
+from the matching checkout or tag. Change the producer pin, recipe files and
+lockfile together. Verify the update with `npm ci --ignore-scripts --include=dev`
+and `npm run --silent check:dependencies`.
+
+| Artifact                                                                     | v0.6.1 verifier             | v3 verifier                 |
+| ---------------------------------------------------------------------------- | --------------------------- | --------------------------- |
+| Completed v2 scan                                                            | 0 for clean, 1 for findings | 2                           |
+| Completed v3 scan                                                            | 2                           | 0 for clean, 1 for findings |
+| Genuine operational failure with empty report, valid diagnostic and status 1 | 1                           | 1                           |
+| Explanation artifact                                                         | 2                           | 2                           |
+
+Both readers validate their own scan artifacts. Keep explanation consumers on the
+matching report schema and use scan reports with this recipe.
+
 ## Optional scope diagnostics
 
 The copied workflow keeps its ordinary JSON capture by default. To include scope diagnostics,
@@ -66,9 +91,7 @@ artifact. See the [report schema](../../../schemas/report-v3.schema.json),
 [diagnostic fields](../../../schemas/README.md) and [scope diagnostics and notice rules](../../reference.md#scan-scope-diagnostics).
 
 The verifier checks the installed Draft 7 schema and the v3 scan's findings, package facts,
-diagnostic counts and recorded status. For v2, pin `depvitals@0.6.1` with the
-[tagged v0.6.1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
-For v1 workflows, pin `depvitals@0.5.0` and use the
+diagnostic counts and recorded status. For v1 workflows, pin `depvitals@0.5.0` and use the
 [tagged v0.5.0 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
 Each tagged verifier accepts its matching report version.
 

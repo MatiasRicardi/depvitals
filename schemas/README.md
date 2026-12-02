@@ -19,7 +19,10 @@ and the rule for checking the owning package.
 Array indices use their original zero-based position in canonical decimal form.
 Evidence at distinct pointers remains distinct even when the values match. The
 detector credits eligible explicit root type lists and checks for a same-name
-bare declaration before emitting a type fact. Exclusions retain eligible evidence
+bare declaration before emitting a type fact. With a declared `@types/node`,
+`"types": ["node"]` can yield a `typescript` config record at
+`tsconfig.json#/compilerOptions/types/0`, with `value: "node"`. See the
+[example explanations](examples/v3/README.md). Exclusions retain eligible evidence
 while suppressing visible findings under the existing policy.
 
 Apply the schema to the report shape and perform declaration and ownership
@@ -27,7 +30,11 @@ checks as cross-field validation. The reader can validate those fields from
 the artifact. The producer establishes configuration selection and provenance.
 Select the schema by `schemaVersion` and read `tool.version` as the producer
 identity. The versioned [v0.6.1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci)
-remains the matching reader for the pinned v0.6.1 producer.
+remains the matching reader for the pinned v0.6.1 producer. Install the v3 producer and matching
+reader together with a regenerated lockfile. The v3 reader returns 2 for v2 scan artifacts, and
+the v0.6.1 reader returns 2 for v3 scan artifacts. Genuine operational failures can still return
+1 from either reader because their report file is empty. See the
+[upgrade and status matrix](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#keep-v2-or-upgrade-to-v3).
 
 ## Report v2 semantic contract
 
