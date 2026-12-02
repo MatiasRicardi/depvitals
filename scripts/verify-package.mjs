@@ -38,6 +38,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -56,14 +57,8 @@ const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const ROOT = resolve(SCRIPT_PATH, '..', '..');
 const require = createRequire(import.meta.url);
 
-const SCHEMA_FILES = [
-  'schemas/report-v1.schema.json',
-  'schemas/report-v2.schema.json',
-  'schemas/examples/v2/README.md',
-  'schemas/depvitals-config.schema.json',
-  'schemas/README.md',
-  'schemas/examples/README.md',
-  ...[
+const REPORT_EXAMPLE_FILES = [
+  [
     'scan-clean',
     'scan-findings',
     'scan-diagnostics',
@@ -72,14 +67,36 @@ const SCHEMA_FILES = [
     'explain-unknown',
     'explain-node-preload',
   ].map((name) => `schemas/examples/${name}.json`),
-  ...[
+  [
     'scan-clean',
     'scan-findings',
     'scan-diagnostics',
     'explain-typescript-used',
     'explain-typescript-excluded',
   ].map((name) => `schemas/examples/v2/${name}.json`),
+  [
+    'scan-clean',
+    'scan-findings',
+    'scan-diagnostics',
+    'explain-typescript-used',
+    'explain-typescript-excluded',
+  ].map((name) => `schemas/examples/v3/${name}.json`),
 ];
+const REPORT_SCHEMA_FILES = [1, 2, 3].map((version) => `schemas/report-v${version}.schema.json`);
+const EDITOR_SCHEMA_FILE = 'schemas/depvitals-config.schema.json';
+const SCHEMA_FILES = [
+  ...REPORT_SCHEMA_FILES,
+  EDITOR_SCHEMA_FILE,
+  'schemas/README.md',
+  'schemas/examples/README.md',
+  'schemas/examples/v2/README.md',
+  'schemas/examples/v3/README.md',
+  ...REPORT_EXAMPLE_FILES.flat(),
+];
+
+// v0.6.1 legacy JSON assets, hashed as sorted path, NUL, raw bytes, NUL for each file.
+const LEGACY_SCHEMA_ASSETS_SHA256 =
+  'fb35b7c089e224f008502d57a77db7bae1c3a21189bb5aa0f71050d5356fe82b';
 
 /** Required files that must be present inside the packaged `package/` tree. */
 const REQUIRED_FILES = [
@@ -718,45 +735,56 @@ async function main() {
       'consumer lock binds the exact archive and version',
       locked?.integrity === packed.integrity && locked.version === packed.version,
     );
-    const schema = JSON.parse(
-      readFileSync(join(installedRoot, 'schemas/report-v1.schema.json'), 'utf8'),
-    );
+    const legacyFiles = [
+      ...REPORT_SCHEMA_FILES.slice(0, 2),
+      EDITOR_SCHEMA_FILE,
+      ...REPORT_EXAMPLE_FILES.slice(0, 2).flat(),
+    ].sort();
+    const legacyHash = createHash('sha256');
+    for (const file of legacyFiles) {
+      legacyHash
+        .update(file)
+        .update('\0')
+        .update(readFileSync(join(installedRoot, file)))
+        .update('\0');
+    }
     check(
-      'installed public schema is Draft 7 report version 1',
-      schema.$schema === 'http://json-schema.org/draft-07/schema#' &&
-        schema.properties?.schemaVersion?.const === 1,
-    );
-    const schemaV2 = JSON.parse(
-      readFileSync(join(installedRoot, 'schemas/report-v2.schema.json'), 'utf8'),
-    );
-    check(
-      'installed public schema is Draft 7 report version 2',
-      schemaV2.$schema === 'http://json-schema.org/draft-07/schema#' &&
-        schemaV2.properties?.schemaVersion?.const === 2,
+      'installed legacy JSON schema assets match v0.6.1 bytes',
+      legacyHash.digest('hex') === LEGACY_SCHEMA_ASSETS_SHA256,
     );
     const ajv = new Ajv({ allErrors: true });
-    const validate = ajv.compile(schema);
-    const validateV2 = ajv.compile(schemaV2);
-    for (const file of SCHEMA_FILES.filter(
-      (path) => path.startsWith('schemas/examples/') && path.endsWith('.json'),
-    )) {
-      const example = JSON.parse(readFileSync(join(installedRoot, file), 'utf8'));
-      const [matching, other] = file.startsWith('schemas/examples/v2/')
-        ? [validateV2, validate]
-        : [validate, validateV2];
+    const validators = REPORT_SCHEMA_FILES.map((path, index) => {
+      const version = index + 1;
+      const schema = JSON.parse(readFileSync(join(installedRoot, path), 'utf8'));
       check(
-        `installed normative example satisfies its Draft 7 schema: ${file}`,
-        matching(example),
-        JSON.stringify(matching.errors),
+        `installed public schema is Draft 7 report version ${version}`,
+        schema.$schema === 'http://json-schema.org/draft-07/schema#' &&
+          schema.properties?.schemaVersion?.const === version,
       );
-      check(
-        `installed normative example rejects the other report version: ${file}`,
-        !other(example),
-      );
+      return ajv.compile(schema);
+    });
+    const [, validateV2, validateV3] = validators;
+    for (const [index, files] of REPORT_EXAMPLE_FILES.entries()) {
+      for (const file of files) {
+        const example = JSON.parse(readFileSync(join(installedRoot, file), 'utf8'));
+        for (const [validatorIndex, validator] of validators.entries()) {
+          check(
+            `installed example ${file} has expected validity for report v${validatorIndex + 1}`,
+            validator(example) === (index === validatorIndex),
+            JSON.stringify(validator.errors),
+          );
+        }
+      }
     }
-    const configSchema = JSON.parse(
-      readFileSync(join(installedRoot, 'schemas/depvitals-config.schema.json'), 'utf8'),
+    const invalidTypeReport = JSON.parse(
+      readFileSync(join(installedRoot, 'schemas/examples/v3/explain-typescript-used.json'), 'utf8'),
     );
+    invalidTypeReport.packages[0].evidence[0].pointer = '/compilerOptions/types/01';
+    check(
+      'installed v3 schema rejects a noncanonical types pointer',
+      !validateV3(invalidTypeReport),
+    );
+    const configSchema = JSON.parse(readFileSync(join(installedRoot, EDITOR_SCHEMA_FILE), 'utf8'));
     const configAjv = new Ajv({ allErrors: true });
     check(
       'installed config schema is valid Draft 7',

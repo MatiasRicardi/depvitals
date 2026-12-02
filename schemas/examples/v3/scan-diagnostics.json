@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 3,
+  "tool": {
+    "name": "depvitals",
+    "version": "0.7.0"
+  },
+  "mode": "scan",
+  "project": {
+    "root": "/example/project"
+  },
+  "scope": {
+    "sourceExtensions": [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"],
+    "excludedDirectories": [
+      ".cache",
+      ".git",
+      ".next",
+      ".nuxt",
+      ".turbo",
+      "build",
+      "coverage",
+      "dist",
+      "node_modules",
+      "out"
+    ],
+    "ignorePaths": [],
+    "ignoreDependencies": []
+  },
+  "findings": {
+    "unusedDependencies": [],
+    "unusedDevDependencies": [],
+    "missingDependencies": []
+  },
+  "counts": {
+    "unusedDependencies": 0,
+    "unusedDevDependencies": 0,
+    "missingDependencies": 0
+  },
+  "packages": [
+    {
+      "name": "@scope/shared",
+      "status": "used",
+      "declaredIn": ["peerDependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "config",
+          "file": "tsconfig.json",
+          "pointer": "/extends/1",
+          "value": "@scope/shared/node22.json",
+          "detector": "typescript"
+        }
+      ]
+    }
+  ],
+  "query": null,
+  "diagnostics": {
+    "sourceFilesScanned": 0,
+    "nestedPackageSourceFiles": 0,
+    "notices": ["no-supported-sources", "workspace-declared"]
+  }
+}

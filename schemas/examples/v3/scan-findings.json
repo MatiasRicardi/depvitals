@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 3,
+  "tool": {
+    "name": "depvitals",
+    "version": "0.7.0"
+  },
+  "mode": "scan",
+  "project": {
+    "root": "/example/project"
+  },
+  "scope": {
+    "sourceExtensions": [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"],
+    "excludedDirectories": [
+      ".cache",
+      ".git",
+      ".next",
+      ".nuxt",
+      ".turbo",
+      "build",
+      "coverage",
+      "dist",
+      "node_modules",
+      "out"
+    ],
+    "ignorePaths": [],
+    "ignoreDependencies": []
+  },
+  "findings": {
+    "unusedDependencies": ["legacy-pkg"],
+    "unusedDevDependencies": [],
+    "missingDependencies": ["missing-pkg"]
+  },
+  "counts": {
+    "unusedDependencies": 1,
+    "unusedDevDependencies": 0,
+    "missingDependencies": 1
+  },
+  "packages": [
+    {
+      "name": "@types/node",
+      "status": "used",
+      "declaredIn": ["devDependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "config",
+          "file": "tsconfig.json",
+          "pointer": "/compilerOptions/types/0",
+          "value": "node",
+          "detector": "typescript"
+        }
+      ]
+    },
+    {
+      "name": "legacy-pkg",
+      "status": "unused",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": ["unusedDependencies"],
+      "findings": ["unusedDependencies"],
+      "evidence": []
+    },
+    {
+      "name": "missing-pkg",
+      "status": "missing",
+      "declaredIn": [],
+      "excluded": false,
+      "underlyingFindings": ["missingDependencies"],
+      "findings": ["missingDependencies"],
+      "evidence": [
+        {
+          "kind": "source",
+          "file": "src/index.ts",
+          "reference": "import",
+          "specifier": "missing-pkg",
+          "position": {
+            "offset": 7,
+            "line": 1,
+            "column": 8
+          }
+        }
+      ]
+    }
+  ],
+  "query": null
+}
