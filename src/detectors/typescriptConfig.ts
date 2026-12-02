@@ -1,4 +1,4 @@
-/** Lexical usage facts from the selected root's validated tsconfig extends values. */
+/** Lexical usage facts from the selected root's validated TypeScript configuration. */
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import { ROOT_TSCONFIG_FILENAME, type RootTsconfig } from '../config/readRootTsconfig.js';
 import { jsonPointer, type ConfigOccurrence } from '../core/evidence.js';
@@ -26,6 +26,19 @@ function selectedPackageRoot(value: string): string | undefined {
   return packageName;
 }
 
+function configOccurrence(packageName: string, pointer: string, value: string): ConfigOccurrence {
+  return {
+    packageName,
+    evidence: {
+      kind: 'config',
+      detector: 'typescript',
+      file: ROOT_TSCONFIG_FILENAME,
+      pointer,
+      value,
+    },
+  };
+}
+
 /** Preserve the original value and array index without resolving a selector or its config. */
 export function collectTypescriptConfigUsage(
   config: RootTsconfig,
@@ -36,23 +49,36 @@ export function collectTypescriptConfigUsage(
   const add = (value: string, index?: number): void => {
     const packageName = selectedPackageRoot(value);
     if (packageName === undefined || !declaredPackageNames.has(packageName)) return;
-    occurrences.push({
-      packageName,
-      evidence: {
-        kind: 'config',
-        detector: 'typescript',
-        file: ROOT_TSCONFIG_FILENAME,
-        pointer:
-          index === undefined ? jsonPointer('extends') : jsonPointer('extends', String(index)),
-        value,
-      },
-    });
+    const pointer =
+      index === undefined ? jsonPointer('extends') : jsonPointer('extends', String(index));
+    occurrences.push(configOccurrence(packageName, pointer, value));
   };
 
   if (typeof config.extends === 'string') {
     add(config.extends);
   } else {
     for (const [index, value] of config.extends.entries()) add(value, index);
+  }
+  return occurrences;
+}
+
+/** Collect eligible declared type facts for activation with report v3. */
+export function collectTypescriptTypeUsage(
+  config: RootTsconfig,
+  declaredPackageNames: ReadonlySet<string>,
+): readonly ConfigOccurrence[] {
+  if (config.kind !== 'usable' || config.types === undefined) return [];
+
+  const occurrences: ConfigOccurrence[] = [];
+  for (const [index, value] of config.types.entries()) {
+    if (value.startsWith('@') || !isExactPackageRoot(value) || declaredPackageNames.has(value)) {
+      continue;
+    }
+    const packageName = `@types/${value}`;
+    if (!isExactPackageRoot(packageName) || !declaredPackageNames.has(packageName)) continue;
+
+    const pointer = jsonPointer('compilerOptions', 'types', String(index));
+    occurrences.push(configOccurrence(packageName, pointer, value));
   }
   return occurrences;
 }
