@@ -44,19 +44,19 @@ function verifySchema(report) {
   try {
     const Ajv = require('ajv');
     const schema = JSON.parse(
-      readFileSync(require.resolve('depvitals/schemas/report-v2.schema.json'), 'utf8'),
+      readFileSync(require.resolve('depvitals/schemas/report-v3.schema.json'), 'utf8'),
     );
     if (
       schema.$schema !== 'http://json-schema.org/draft-07/schema#' ||
-      schema.properties?.schemaVersion?.const !== 2
+      schema.properties?.schemaVersion?.const !== 3
     ) {
       throw new Error('Unexpected installed report schema.');
     }
     validate = new Ajv().compile(schema);
   } catch {
-    throw new Error('Installed Ajv or DepVitals report v2 schema is missing or invalid.');
+    throw new Error('Installed Ajv or DepVitals report v3 schema is missing or invalid.');
   }
-  if (!validate(report)) throw new Error('Expected a valid DepVitals v2 report.');
+  if (!validate(report)) throw new Error('Expected a valid DepVitals v3 report.');
 }
 
 function verifyEvidenceOwnership(pkg) {
@@ -72,9 +72,11 @@ function verifyEvidenceOwnership(pkg) {
     if (evidence.kind !== 'config') continue;
     if (!declared) throw new Error('Config evidence requires a package declaration.');
     if (evidence.detector === 'typescript') {
-      // Draft 7 has already checked the selector grammar, including scoped names and subpaths.
-      const root = evidence.value.split('/', evidence.value.startsWith('@') ? 2 : 1).join('/');
-      if (root !== pkg.name) {
+      // Draft 7 has already checked the pointer and its corresponding selector grammar.
+      const owner = evidence.pointer.startsWith('/compilerOptions/types/')
+        ? `@types/${evidence.value}`
+        : evidence.value.split('/', evidence.value.startsWith('@') ? 2 : 1).join('/');
+      if (owner !== pkg.name) {
         throw new Error('TypeScript config selector disagrees with its owning package.');
       }
     }
@@ -286,7 +288,7 @@ function verify(paths) {
 
   verifySchema(report);
   if (report.mode !== 'scan' || report.tool.version.trim() === '') {
-    throw new Error('Expected a DepVitals v2 scan report.');
+    throw new Error('Expected a DepVitals v3 scan report.');
   }
   verifyPackageFindings(report);
   verifyDiagnostics(report.diagnostics);

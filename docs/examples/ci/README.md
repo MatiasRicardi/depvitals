@@ -1,17 +1,13 @@
 # Fixed-version DepVitals checks in GitHub Actions
 
-This recipe targets **DepVitals 0.6.1** and report schema v2. It uses Node.js 22
+This recipe targets DepVitals builds that emit report schema v3. It uses Node.js 22
 (minimum 22.13.0), npm and an Ubuntu Actions runner.
 
 ## Install the pinned versions
 
-Once v0.6.1 is available on npm, install the exact versions in your project and commit the
-generated `package-lock.json`. For a candidate build, follow the
-[local tarball instructions](#pre-release-local-consumer).
-
-```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
-```
+For a pre-release build, follow the [local tarball instructions](#pre-release-local-consumer)
+to install the exact local build and Ajv 6.15.0. When adopting a published build,
+commit the registry-generated lockfile with the pinned producer and copied recipe.
 
 The artifact verifier uses the installed report schema and the pinned Ajv dev dependency.
 For a direct CLI check, the DepVitals package and this script suffice. Run
@@ -21,9 +17,6 @@ For a direct CLI check, the DepVitals package and this script suffice. Run
 {
   "scripts": {
     "check:dependencies": "depvitals --format json"
-  },
-  "devDependencies": {
-    "depvitals": "0.6.1"
   }
 }
 ```
@@ -45,7 +38,7 @@ outcome after the artifact upload. A missing installation or capture leaves no v
 The verifier decodes report, diagnostic and status artifacts as strict UTF-8.
 The status file must contain exactly `0\n` or `1\n`. Completed reports must use
 canonical ordering with project-relative evidence paths and no duplicate evidence.
-The verifier enforces a subset of the [v2 semantic rules](../../../schemas/README.md#report-v2-semantic-contract).
+The verifier enforces a subset of the [v3 semantic rules](../../../schemas/README.md#report-v3-semantic-contract).
 TypeScript config selector ownership is part of that subset. Matching a normalized source
 specifier to the enclosing package's name is outside the verifier's checks.
 
@@ -69,20 +62,19 @@ artifact directory. Supply exactly one optional literal `--diagnostics`.
 The optional object belongs in `depvitals-report.json`. The existing
 `depvitals-diagnostics.txt` artifact is stderr and stays empty on a completed scan, including one
 with scope notices. An operational error has an empty report and a nonblank UTF-8 stderr
-artifact. See the [report schema](../../../schemas/report-v2.schema.json),
+artifact. See the [report schema](../../../schemas/report-v3.schema.json),
 [diagnostic fields](../../../schemas/README.md) and [scope diagnostics and notice rules](../../reference.md#scan-scope-diagnostics).
 
-The verifier checks the installed Draft 7 schema and the v2 scan's findings, package facts,
-diagnostic counts and recorded status. For the original v2 verifier, use the
-[tagged v0.6.0 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.0/docs/examples/ci).
+The verifier checks the installed Draft 7 schema and the v3 scan's findings, package facts,
+diagnostic counts and recorded status. For v2, pin `depvitals@0.6.1` with the
+[tagged v0.6.1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
 For v1 workflows, pin `depvitals@0.5.0` and use the
 [tagged v0.5.0 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
-The v1 and v2 verifiers reject reports from the other schema version.
+Each tagged verifier accepts its matching report version.
 
 ## Pre-release local consumer
 
-To verify a development build, substitute an absolute path to its **local tarball** in the install
-command. npm generates the matching lockfile from that tarball. Use the version shown by the
+To verify a development build, install its **local tarball** by absolute path. npm generates the matching lockfile from that tarball. Use the version shown by the
 installed executable when checking the build. Keep the tarball and its local lockfile in a
 temporary consumer and use the registry-pinned lockfile for the published workflow.
 

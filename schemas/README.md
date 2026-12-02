@@ -4,7 +4,7 @@
 
 The [Draft 7 report v3 schema](report-v3.schema.json) and its
 [examples](examples/v3/README.md) describe the format for `schemaVersion: 3`.
-The current CLI and active CI recipe use report v2. V3 inherits the v2 envelope,
+The current CLI and active CI recipe use report v3. V3 inherits the v2 envelope,
 diagnostics, findings, ordering and evidence identity rules.
 
 Both TypeScript evidence variants use `kind: "config"`, `detector: "typescript"`

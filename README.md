@@ -139,22 +139,21 @@ depvitals --format json --explain demo-missing ./project
 ```
 
 An explanation reports one exact package. Its exit status follows that package's result. Use a full
-scan to enforce a project-wide check. DepVitals v0.6.1 emits `schemaVersion: 2` for every completed
-JSON scan and explanation. Validate these reports with the [report v2 schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md#report-v2-semantic-contract),
+scan to enforce a project-wide check. The current build emits `schemaVersion: 3` for every completed
+JSON scan and explanation. Validate these reports with the [report v3 schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md#report-v3-semantic-contract),
 shipped under `schemas/`. `tool.version` identifies the CLI package version.
+For v0.6.1, use the [tagged report v2 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/schemas).
 For the historical v0.5.0 producer, use its [report v1 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas).
 
 ## CI with a fixed version
 
-For JSON v2, pin v0.6.1 once it is available on npm. Before publication, use a tarball built
-from the current checkout with a temporary lockfile. Commit the registry-generated lockfile
-for CI when you adopt the published version.
+For report v3 pre-release verification, install a tarball built from the current checkout
+with a temporary lockfile. Commit the registry-generated lockfile for CI when you adopt
+the published version.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1
+npm install --ignore-scripts --save-dev --save-exact /absolute/path/to/depvitals-candidate.tgz
 ```
-
-To rehearse before publication, substitute the path to the local tarball for `depvitals@0.6.1`.
 
 Add this entry to `scripts` in `package.json`:
 
@@ -169,9 +168,9 @@ npm ci --ignore-scripts --include=dev
 npm run --silent check:dependencies
 ```
 
-The [v2 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md)
+The [v3 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md)
 captures and uploads the report, diagnostics and status, then enforces the result with the
-installed v2 schema and pinned Ajv. When upgrading, update the DepVitals pin, the copied recipe
+installed v3 schema and pinned Ajv. When upgrading, update the DepVitals pin, the copied recipe
 files and the lockfile in the same change. Use `--diagnostics` to include scope facts. Notices alone do
 not fail a check. For a historical JSON v1 workflow, pair the exact `depvitals@0.5.0` pin with its
 [tagged v1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
@@ -197,9 +196,9 @@ configuration; the CLI rejects unknown keys and still enforces complete literal-
 ## Scope and privacy
 
 Scans cover JS/TS, JSX/TSX and declaration files, literal ESM/CommonJS references, supported
-script commands and bounded ESLint/Jest hints. DepVitals v0.6.0 also recognizes an explicit
-package selector in the selected root's `tsconfig.json` `extends`. It credits an exact declared
-package and shows the selector in `--explain`. Only source evidence creates missing findings.
+script commands and bounded ESLint/Jest hints. The selected root's `tsconfig.json` can credit an
+exact declared package through `extends` or an eligible explicit `compilerOptions.types` list.
+`--explain` shows the selector. Only source evidence creates missing findings.
 Tsconfig inheritance, path aliases, workspace aggregation, blanket `@types` inference and
 automatic fixes are outside the scope. See the
 [TypeScript configuration rules](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#root-typescript-configuration)

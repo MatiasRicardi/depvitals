@@ -30,7 +30,7 @@ const legacyAdapter = fileURLToPath(
   new URL('./fixtures/report-readers/v0.5.0.mjs', import.meta.url),
 );
 const require = createRequire(import.meta.url);
-const reportSchema = new URL('../schemas/report-v2.schema.json', import.meta.url);
+const reportSchema = new URL('../schemas/report-v3.schema.json', import.meta.url);
 
 function prepareAdapter(root: string): string {
   const modules = join(root, 'node_modules');
@@ -39,14 +39,14 @@ function prepareAdapter(root: string): string {
   mkdirSync(schemas, { recursive: true });
   mkdirSync(recipeDirectory, { recursive: true });
   symlinkSync(dirname(require.resolve('ajv/package.json')), join(modules, 'ajv'), 'junction');
-  copyFileSync(reportSchema, join(schemas, 'report-v2.schema.json'));
+  copyFileSync(reportSchema, join(schemas, 'report-v3.schema.json'));
   const verifier = join(recipeDirectory, 'verify-report.mjs');
   copyFileSync(adapter, verifier);
   return verifier;
 }
 
 const clean = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   tool: { name: 'depvitals', version: '0.4.0' },
   mode: 'scan',
   project: { root: '/fixture' },
@@ -146,10 +146,13 @@ describe('consumer report verification', () => {
     expect(createHash('sha256').update(readFileSync(legacyAdapter)).digest('hex')).toBe(
       'da69550dfd7d17bd83e3fff9a1df3907a3b6b61dedc767fe57bfc41b1cd807d9',
     );
-    const v1 = json({ ...clean, schemaVersion: 1 });
+    const example = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const v1 = example('../schemas/examples/scan-clean.json');
+    const v2 = example('../schemas/examples/v2/scan-clean.json');
     expect(verify(v1, '', '0\n', true).status).toBe(0);
     expect(verify(json(clean), '', '0\n', true).status).toBe(2);
     expect(verify(v1, '', '0\n').status).toBe(2);
+    expect(verify(v2, '', '0\n').status).toBe(2);
     expect(verify('', 'operational error\n', '1\n', true).status).toBe(1);
   });
 
@@ -208,7 +211,7 @@ describe('consumer report verification', () => {
     expect(verify(json(invalid), '', '0\n')).toEqual({
       status: 2,
       stdout: '',
-      stderr: 'Invalid DepVitals analysis artifacts. Expected a valid DepVitals v2 report.\n',
+      stderr: 'Invalid DepVitals analysis artifacts. Expected a valid DepVitals v3 report.\n',
     });
   });
 
@@ -227,6 +230,20 @@ describe('consumer report verification', () => {
     pointer: '/extends',
     value: 'different-pkg/base.json',
   };
+
+  it.each([
+    ['@types/Node', 0],
+    ['node', 2],
+    ['@types/node', 2],
+    ['@types/different', 2],
+  ])('requires the exact declared types owner %s', (name, status) => {
+    const evidence = { ...typescriptEvidence, pointer: '/compilerOptions/types/0', value: 'Node' };
+    const report = { ...clean, packages: [{ ...usedPackage, name, evidence: [evidence] }] };
+    expect(validateReport(report), JSON.stringify(validateReport.errors)).toBe(true);
+    const result = verify(json(report), '', '0\n');
+    expect(result.status).toBe(status);
+    if (status === 2) expect(result.stderr).toContain('disagrees with its owning package');
+  });
 
   it.each([
     {
@@ -476,7 +493,7 @@ describe('consumer report verification', () => {
   });
 });
 
-describe('canonical v2 artifact sequences', () => {
+describe('canonical v3 artifact sequences', () => {
   const source = {
     kind: 'source',
     file: 'index.js',
@@ -980,7 +997,7 @@ describe.skipIf(process.platform === 'win32')('real CLI capture recipe', () => {
 it.each([
   { sourceFilesScanned: 0, nestedPackageSourceFiles: 0, notices: ['no-supported-sources'] },
   { sourceFilesScanned: 4, nestedPackageSourceFiles: 1, notices: ['nested-package-inputs'] },
-])('checks v2 diagnostic facts separately from findings %j', (diagnostics) => {
+])('checks v3 diagnostic facts separately from findings %j', (diagnostics) => {
   expect(verify(json({ ...clean, diagnostics }), '', '0\n')).toEqual({
     status: 0,
     stdout: 'DepVitals scan passed.\n',

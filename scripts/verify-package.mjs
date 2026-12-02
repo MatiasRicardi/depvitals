@@ -333,7 +333,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
   check('CI recipe installs the exact packaged bytes', true);
   const validate = new Ajv({ allErrors: true }).compile(
     JSON.parse(
-      readFileSync(join(project, 'node_modules/depvitals/schemas/report-v2.schema.json'), 'utf8'),
+      readFileSync(join(project, 'node_modules/depvitals/schemas/report-v3.schema.json'), 'utf8'),
     ),
   );
   const validateArchived = new Ajv({ allErrors: true }).compile(
@@ -399,6 +399,22 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
         devDependencies: { 'ci-shared-config': '1' },
       }),
       tsconfig: '{"extends":"ci-shared-config/node22.json",}',
+      typescript: {
+        name: 'ci-shared-config',
+        pointer: '/extends',
+        value: 'ci-shared-config/node22.json',
+      },
+      exit: 0,
+      findings: [[], [], []],
+    },
+    {
+      name: 'typescript-types',
+      manifest: JSON.stringify({
+        ...JSON.parse(cleanManifest),
+        devDependencies: { '@types/node': '1' },
+      }),
+      tsconfig: '{"compilerOptions":{"types":["*", "node"],},}',
+      typescript: { name: '@types/node', pointer: '/compilerOptions/types/1', value: 'node' },
       exit: 0,
       findings: [[], [], []],
     },
@@ -541,7 +557,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
           isDeepStrictEqual(document.diagnostics, row.diagnostics),
         );
         check(
-          `CI recipe v2 diagnostic scan rejects the archived v1 schema for ${row.name}`,
+          `CI recipe v3 diagnostic scan rejects the archived v1 schema for ${row.name}`,
           !validateArchived(document),
         );
       } else
@@ -558,19 +574,20 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
             document.findings.missingDependencies,
           ]) === JSON.stringify(row.findings),
       );
-      if (row.name === 'typescript-extends') {
+      if (row.typescript) {
         const expected = [
           {
             kind: 'config',
             file: 'tsconfig.json',
-            pointer: '/extends',
-            value: 'ci-shared-config/node22.json',
+            pointer: row.typescript.pointer,
+            value: row.typescript.value,
             detector: 'typescript',
           },
         ];
         check(
-          'CI recipe retains installed TypeScript evidence',
-          document.packages[0]?.status === 'used' &&
+          `CI recipe retains installed TypeScript evidence for ${row.name}`,
+          document.packages[0]?.name === row.typescript.name &&
+            document.packages[0].status === 'used' &&
             isDeepStrictEqual(document.packages[0].evidence, expected),
         );
       }
@@ -763,7 +780,7 @@ async function main() {
       );
       return ajv.compile(schema);
     });
-    const [, validateV2, validateV3] = validators;
+    const [, , validateV3] = validators;
     for (const [index, files] of REPORT_EXAMPLE_FILES.entries()) {
       for (const file of files) {
         const example = JSON.parse(readFileSync(join(installedRoot, file), 'utf8'));
@@ -1536,8 +1553,8 @@ require('real');`,
       const document = JSON.parse(result.stdout);
       check(
         `installed ${mode} JSON satisfies Draft 7: ${directory}`,
-        validateV2(document),
-        JSON.stringify(validateV2.errors),
+        validateV3(document),
+        JSON.stringify(validateV3.errors),
       );
       check(
         `installed ${mode} JSON identity and exact findings: ${directory}`,

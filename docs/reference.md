@@ -17,7 +17,7 @@ A clean report means no issues were found through supported evidence. It does no
 
 ## CLI and JSON reports
 
-The current build supports JSON v2 reports, package explanations and optional full-scan diagnostics.
+The current build supports JSON v3 reports, package explanations and optional full-scan diagnostics.
 Check the installed version with standalone `--version`. JSON reports and explanations have been
 available since v0.4.0; `--diagnostics` was added in v0.5.0.
 
@@ -72,11 +72,11 @@ Terminal text and error diagnostics escape control characters in paths, argument
 
 JSON stdout is one UTF-8 document with two-space indentation and one trailing LF. An operational
 error produces empty stdout, including with `--format json`. The package ships the
-[Draft 7 report v2 schema](../schemas/report-v2.schema.json),
-[v2 semantic contract](../schemas/README.md#report-v2-semantic-contract) and
-[normative v2 examples](../schemas/examples/v2/README.md). Consumers validate the report and its
+[Draft 7 report v3 schema](../schemas/report-v3.schema.json),
+[v3 semantic contract](../schemas/README.md#report-v3-semantic-contract) and
+[normative v3 examples](../schemas/examples/v3/README.md). Consumers validate the report and its
 cross-field counts, finding and package relationships. Every completed scan or explanation emits
-`schemaVersion: 2`. `tool.version` identifies the installed CLI package. Use the
+`schemaVersion: 3`. `tool.version` identifies the installed CLI package. Use the
 [tagged v0.5.0 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas)
 with that historical v1 producer.
 
@@ -186,7 +186,7 @@ No member directory is needed. `depvitals ./workspace-only --format json --diagn
 The [complete v2 diagnostic example](../schemas/examples/v2/scan-diagnostics.json) uses an
 illustrative CLI version of 0.6.0 and root `/example/project`. It also shows a skipped TypeScript
 configuration. Actual reports use the installed package version and selected absolute root.
-The [v2 semantic contract](../schemas/README.md#report-v2-semantic-contract) defines the skip
+The [v3 semantic contract](../schemas/README.md#report-v3-semantic-contract) defines the skip
 predicate and required notice order. Structural validation and semantic count/notice checks
 are separate.
 
@@ -418,14 +418,19 @@ one `config` record with detector `typescript`, file `tsconfig.json`, pointer `/
 value `@scope/shared/node22.json`. A scalar uses `/extends`. An exact dependency exclusion
 keeps the evidence and changes the status to `excluded`.
 
-This is a static read of the selected root config. The reader leaves the selected targets,
-nested or alternative configs, `references`, `compilerOptions.types`, `typeRoots` and aliases
-uninterpreted. It never opens the referenced config to check that it exists or can be loaded.
+An explicit root `compilerOptions.types` list can credit an exact declared `@types` package.
+For example, `"types": ["node"]` credits a declared `@types/node` and records
+`/compilerOptions/types/0` when a bare `node` declaration is absent. The root must omit
+`extends` or supply `extends: []`, and `compilerOptions` must omit its own `typeRoots` key.
+Only a list of strings qualifies. Unsupported selectors and ambiguous keys supply no type evidence.
+
+This is a static read of the selected root config. Referenced or alternative configs, inherited
+settings and path aliases are outside selection.
 
 A selected but unusable entry contributes a single final `tsconfig-skipped` notice only in
 completed diagnostic scans. It leaves findings and exit status unchanged. An absent entry
 produces no notice. A mandatory input failure still produces an operational error with empty
-stdout. See the [v2 schema guide](../schemas/README.md#report-v2-semantic-contract).
+stdout. See the [v2 schema guide](../schemas/README.md#report-v3-semantic-contract).
 
 ## Update notice and privacy
 
@@ -454,14 +459,14 @@ These examples run the npm release; use `node dist/cli/index.js` from a local ch
 
 ## CI consumer recipe
 
-The [v2 GitHub Actions recipe](examples/ci/README.md) uses `ajv@6.15.0` and the
-installed DepVitals v2 schema. The updated reader accepts genuine v0.6.0 reports,
-and the recipe provides the exact v0.6.1 pin and the local tarball procedure.
+The [v3 GitHub Actions recipe](examples/ci/README.md) uses `ajv@6.15.0` and the
+installed DepVitals v3 schema. Follow its local tarball procedure to rehearse with
+the pre-release build.
 The workflow captures ordinary JSON by default. The optional second `--diagnostics` capture argument adds
 scope facts to the JSON artifact; `depvitals-diagnostics.txt` remains stderr and is empty for
 completed scans. Keep `npm run --silent check:dependencies` for direct script enforcement.
 
-The v2 verifier accepts clean diagnostic scans with notices (exit 0), enforces findings and
+The v3 verifier accepts clean diagnostic scans with notices (exit 0), enforces findings and
 operational errors (exit 1), and rejects malformed, unsupported, missing or inconsistent artifact
 sets (adapter exit 2). The copied workflow uploads available artifacts before enforcing the
 recorded result. Hosted upload is separate from local verification of the script steps.
@@ -471,9 +476,9 @@ The updated verifier decodes all three artifacts as strict UTF-8. The status fil
 nonblank UTF-8 diagnostic. Completed scans require empty stderr. The verifier checks package-record
 provenance, declaration eligibility for script and config evidence, TypeScript selector ownership,
 project-relative evidence paths, sorted arrays and duplicate evidence. These checks cover a subset
-of the [v2 semantic rules](../schemas/README.md#report-v2-semantic-contract), leaving source
+of the [v3 semantic rules](../schemas/README.md#report-v3-semantic-contract), leaving source
 specifier-to-package matching to the producer. Additive report fields remain accepted.
-V2 consumers can keep the same schema and update their verifier independently.
+For v2, pin `depvitals@0.6.1` with the [tagged v0.6.1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
 
 **Historical v1 compatibility.** The exact v0.4.1 verifier accepted the diagnostic scan reports
 introduced in v0.5.0 because those reports used schema version 1. The v1 verifiers reject version 2.

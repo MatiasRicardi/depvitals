@@ -11,7 +11,10 @@ import {
   collectJestConfigUsage,
   hasRootJestConfigEntries,
 } from '../detectors/jestManifestConfig.js';
-import { collectTypescriptConfigUsage } from '../detectors/typescriptConfig.js';
+import {
+  collectTypescriptConfigUsage,
+  collectTypescriptTypeUsage,
+} from '../detectors/typescriptConfig.js';
 import { loadProjectManifestData, type ProjectManifest } from '../scanner/projectManifest.js';
 import { compareEvidence, compareStrings, type ConfigOccurrence } from './evidence.js';
 
@@ -50,10 +53,11 @@ export async function createScanContext(projectRoot: string): Promise<ScanContex
     for (const occurrence of occurrences) configEvidence.push(occurrence);
   }
   const tsconfig = await readRootTsconfig(manifest.root, rootEntries);
-  for (const occurrence of collectTypescriptConfigUsage(
-    tsconfig,
-    manifest.declaredDependencyNames,
-  )) {
+  const declaredNames = manifest.declaredDependencyNames;
+  for (const occurrence of collectTypescriptConfigUsage(tsconfig, declaredNames)) {
+    configEvidence.push(occurrence);
+  }
+  for (const occurrence of collectTypescriptTypeUsage(tsconfig, declaredNames)) {
     configEvidence.push(occurrence);
   }
   configEvidence.sort(
