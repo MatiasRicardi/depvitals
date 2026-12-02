@@ -158,7 +158,9 @@ depvitals ./types-demo --format json --explain @types/node
 
 The [TypeScript walkthrough](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#walkthrough-explicit-node-types)
 provides the project files and explains when a type list is eligible. To try it before release,
-use the local v3 tarball described below.
+use the local v3 tarball described below. The
+[pinned Puppeteer Stream example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#public-example-puppeteer-stream)
+shows the same behavior for both Node and Chrome types in a public project.
 
 ## CI with a fixed version
 

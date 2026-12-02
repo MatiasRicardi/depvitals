@@ -481,6 +481,34 @@ the installed CLI's metadata. The same project produces an unused
 `@types/node` finding with the published v0.6.1 CLI. Its scan and explanation
 exit 1 and the explanation has empty evidence.
 
+### Public example: Puppeteer Stream
+
+The pinned [Puppeteer Stream root config](https://github.com/samuelscheit/puppeteer-stream/blob/2932b7f0cdd879232ff5103abd2c4097de9fe722/tsconfig.json#L49)
+lists `["node", "chrome"]`. Its
+[manifest](https://github.com/samuelscheit/puppeteer-stream/blob/2932b7f0cdd879232ff5103abd2c4097de9fe722/package.json#L28-L30)
+declares `@types/node` and `@types/chrome`, and neither bare name is declared.
+Use a fresh scratch directory and an installed DepVitals CLI on your `PATH`.
+Download the source snapshot and scan it without installing its dependencies:
+
+```sh
+commit=2932b7f0cdd879232ff5103abd2c4097de9fe722
+curl -fL "https://codeload.github.com/samuelscheit/puppeteer-stream/tar.gz/$commit" -o puppeteer-stream.tgz
+tar -xzf puppeteer-stream.tgz
+project="./puppeteer-stream-$commit"
+depvitals "$project" --format json
+depvitals "$project" --format json --explain @types/node
+depvitals "$project" --format json --explain @types/chrome
+```
+
+| Package         | v0.6.1 explanation | v3 explanation                                               |
+| --------------- | ------------------ | ------------------------------------------------------------ |
+| `@types/node`   | Unused, exit 1     | Used, exit 0, `/compilerOptions/types/0` with value `node`   |
+| `@types/chrome` | Unused, exit 1     | Used, exit 0, `/compilerOptions/types/1` with value `chrome` |
+
+With v3, the two packages leave `unusedDevDependencies`. The full scan still exits 1
+because the snapshot has other findings. If your shell stops on a nonzero exit,
+run the scan and explanations separately.
+
 ## Update notice and privacy
 
 Core scanning is offline and never executes or modifies the analyzed project. Only a completed ordinary terminal full scan can trigger the optional update check, after its report is written. Both stdout and stderr must be TTYs; recognized CI environments, opt-out, help/version, argument errors and failed scans suppress cache access, requests and notices. Findings alone do not suppress it. JSON scans, both explanation formats and all `--diagnostics` scans skip the notifier before any cache read, write or transport request, including with both streams interactive.
