@@ -424,9 +424,10 @@ A root `compilerOptions.types` list can credit an exact declared `@types` packag
 The root must omit `extends` or supply `extends: []`. Any own `typeRoots` key,
 including `typeRoots: []`, makes the list ineligible. `compilerOptions` must be a
 single object with a single `types` key whose value is an array of strings.
-Duplicate decoded keys, including escaped spellings, make the optional list
-ineligible. An invalid list shape in otherwise usable JSONC leaves independently
-valid `extends` evidence intact.
+Duplicate `compilerOptions` or `types` keys, including escaped spellings, make
+the optional list ineligible. Other duplicate keys do not affect the list.
+An invalid list shape in otherwise usable JSONC leaves independently valid
+`extends` evidence intact.
 
 Each eligible selector is a simple unscoped name. The scanner preserves case and
 requires an exact declared `@types/<selector>` owner. A declaration for the bare
@@ -446,8 +447,12 @@ operational error with empty stdout. See the [v3 schema guide](../schemas/README
 
 ### Walkthrough: Explicit Node types
 
-Use an installed CLI that emits report v3. Before release, use the
-[local tarball procedure](examples/ci/README.md#pre-release-local-consumer).
+Use an installed CLI that emits report v3 and has its binary on your `PATH`.
+Before release, use the [local tarball procedure](examples/ci/README.md#pre-release-local-consumer).
+That procedure installs the CLI under the consumer's `node_modules/.bin`.
+Prepend that directory's absolute path to `PATH`, or replace `depvitals` in the
+commands below with the absolute path to the installed binary.
+
 From an empty scratch directory, create a project and scan it:
 
 ```sh
