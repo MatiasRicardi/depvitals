@@ -1,5 +1,34 @@
 # DepVitals JSON report formats
 
+## Report v3 semantic contract
+
+The [Draft 7 report v3 schema](report-v3.schema.json) and its
+[examples](examples/v3/README.md) describe the format for `schemaVersion: 3`.
+The current CLI and active CI recipe use report v2. V3 inherits the v2 envelope,
+diagnostics, findings, ordering and evidence identity rules.
+
+Both TypeScript evidence variants use `kind: "config"`, `detector: "typescript"`
+and the exact file `tsconfig.json`. The pointer determines the selector shape
+and the rule for checking the owning package.
+
+| Pointer                          | Value                                                                                                                                              | Required owner                             |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `/extends` or `/extends/<index>` | Exact decoded package selector, including any supported subpath                                                                                    | The selector's exact declared package root |
+| `/compilerOptions/types/<index>` | Exact decoded unscoped selector, 1–207 ASCII characters, starting with an alphanumeric and followed by alphanumerics, dots, underscores or hyphens | Exact declared `@types/<value>`            |
+
+Array indices use their original zero-based position in canonical decimal form.
+Evidence at distinct pointers remains distinct even when the values match. The
+detector credits eligible explicit root type lists and checks for a same-name
+bare declaration before emitting a type fact. Exclusions retain eligible evidence
+while suppressing visible findings under the existing policy.
+
+Apply the schema to the report shape and perform declaration and ownership
+checks as cross-field validation. The reader can validate those fields from
+the artifact. The producer establishes configuration selection and provenance.
+Select the schema by `schemaVersion` and read `tool.version` as the producer
+identity. The versioned [v0.6.1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci)
+remains the matching reader for the pinned v0.6.1 producer.
+
 ## Report v2 semantic contract
 
 The [Draft 7 report v2 schema](report-v2.schema.json) and its [examples](examples/v2/README.md)
