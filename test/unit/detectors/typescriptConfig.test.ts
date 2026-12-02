@@ -12,7 +12,10 @@ import {
 } from '../../../src/core/analyzeProject.js';
 import { createScanContext } from '../../../src/core/scanContext.js';
 import type { ConfigOccurrence } from '../../../src/core/evidence.js';
-import { collectTypescriptConfigUsage } from '../../../src/detectors/typescriptConfig.js';
+import {
+  collectTypescriptConfigUsage,
+  collectTypescriptTypeUsage,
+} from '../../../src/detectors/typescriptConfig.js';
 import type { JsonReport } from '../../../src/reporters/jsonReporter.js';
 
 function occurrence(packageName: string, pointer: string, value: string): ConfigOccurrence {
@@ -181,6 +184,147 @@ describe('root TypeScript extends usage', () => {
       expect(projectPackageExplanation(report, 'peer').packages[0].status).toBe('used');
       expect(projectPackageExplanation(report, 'optional').packages[0].status).toBe('used');
       expect(projectPackageExplanation(report, 'undeclared').query.known).toBe(false);
+      expect(await readFile(join(root, 'tsconfig.json'), 'utf8')).toBe(source);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('staged root TypeScript types usage', () => {
+  it('preserves case, exact spelling and repeated indices beside unsupported selectors', () => {
+    const atLimit = 'a'.repeat(207);
+    const overLimit = 'b'.repeat(208);
+    const types = [
+      '*',
+      'Node_22.test-1',
+      'vite/client',
+      '@scope/types',
+      ' node',
+      'node\n',
+      './node',
+      'node@22',
+      '_node',
+      '-node',
+      'nóde',
+      '',
+      overLimit,
+      'z'.repeat(215),
+      atLimit,
+      'node_22.test-1',
+      'Node_22.test-1',
+    ];
+    // Include invalid generated owners to exercise the selector checks independently of membership.
+    const declared = new Set(
+      types.filter((value) => value !== 'node_22.test-1').map((value) => `@types/${value}`),
+    );
+    expect(collectTypescriptTypeUsage({ kind: 'usable', extends: [], types }, declared)).toEqual([
+      occurrence('@types/Node_22.test-1', '/compilerOptions/types/1', 'Node_22.test-1'),
+      occurrence(`@types/${atLimit}`, '/compilerOptions/types/14', atLimit),
+      occurrence('@types/Node_22.test-1', '/compilerOptions/types/16', 'Node_22.test-1'),
+    ]);
+  });
+
+  it('supplies facts only for an exact type owner with no exact bare collision', () => {
+    expect(
+      collectTypescriptTypeUsage(
+        { kind: 'usable', extends: undefined, types: ['node', 'jest', 'Peer'] },
+        new Set(['node', '@types/node', 'jest', 'peer', '@types/Peer']),
+      ),
+    ).toEqual([occurrence('@types/Peer', '/compilerOptions/types/2', 'Peer')]);
+  });
+
+  it('leaves absent, skipped, missing and empty lists inert', () => {
+    const declared = new Set(['@types/node']);
+    expect(collectTypescriptTypeUsage({ kind: 'absent' }, declared)).toEqual([]);
+    expect(collectTypescriptTypeUsage({ kind: 'skipped' }, declared)).toEqual([]);
+    expect(collectTypescriptTypeUsage({ kind: 'usable', extends: undefined }, declared)).toEqual(
+      [],
+    );
+    expect(
+      collectTypescriptTypeUsage({ kind: 'usable', extends: undefined, types: [] }, declared),
+    ).toEqual([]);
+  });
+
+  it('uses all declaration groups and keeps exclusion and evidence ordering in the analyzer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'depvitals-tsconfig-type-evidence-'));
+    try {
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({
+          dependencies: { '@types/node': '1', runtime: '1' },
+          devDependencies: {
+            '@types/node': '2',
+            dev: '1',
+            '@types/jest': '1',
+            '@types/runtime': '1',
+            '@types/dev': '1',
+          },
+          peerDependencies: {
+            '@types/node': '3',
+            peer: '1',
+            '@types/peer': '1',
+            '@types/mocha': '1',
+          },
+          optionalDependencies: {
+            '@types/node': '4',
+            optional: '1',
+            '@types/optional': '1',
+            '@types/tap': '1',
+          },
+        }),
+      );
+      await writeFile(
+        join(root, 'depvitals.config.json'),
+        '{"ignoreDependencies":["@types/node"]}',
+      );
+      const source = String.raw`{"compilerOptions":{"types":["n\u006fde","runtime","dev","peer","optional","jest","mocha","tap","undeclared","*","node"]}}`;
+      await writeFile(join(root, 'tsconfig.json'), source);
+      await writeFile(join(root, 'index.ts'), "import 'node:fs';\n");
+
+      const cli = await runCli(['--format', 'json', '--explain', '@types/jest'], {
+        cwd: root,
+        version: '0.6.1',
+      });
+      expect(cli.exitCode).toBe(1);
+      expect(cli.stderr).toBe('');
+      expect(JSON.parse(cli.stdout) as JsonReport).toMatchObject({
+        schemaVersion: 2,
+        packages: [{ name: '@types/jest', status: 'unused', evidence: [] }],
+      });
+
+      const context = await createScanContext(root);
+      expect(context.configEvidence).toEqual([]);
+      const config = await readRootTsconfig(context.manifest.root, context.rootEntries);
+      const facts = collectTypescriptTypeUsage(config, context.manifest.declaredDependencyNames);
+      const first = occurrence('@types/node', '/compilerOptions/types/0', 'node');
+      const second = occurrence('@types/node', '/compilerOptions/types/10', 'node');
+      expect(facts).toEqual([
+        first,
+        occurrence('@types/jest', '/compilerOptions/types/5', 'jest'),
+        occurrence('@types/mocha', '/compilerOptions/types/6', 'mocha'),
+        occurrence('@types/tap', '/compilerOptions/types/7', 'tap'),
+        second,
+      ]);
+      const report = await analyzeProjectDetailed({
+        ...context,
+        configEvidence: [...facts.toReversed(), ...facts],
+      });
+      expect(report.findings).toEqual({
+        unusedDependencies: ['runtime'],
+        unusedDevDependencies: ['@types/dev', '@types/runtime', 'dev'],
+        missingDependencies: [],
+      });
+      expect(projectPackageExplanation(report, '@types/node').packages[0]).toMatchObject({
+        declaredIn: ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'],
+        status: 'excluded',
+        underlyingFindings: [],
+        evidence: [first.evidence, second.evidence],
+      });
+      for (const name of ['@types/jest', '@types/mocha', '@types/tap']) {
+        expect(projectPackageExplanation(report, name).packages[0].status).toBe('used');
+      }
+      expect(projectPackageExplanation(report, '@types/undeclared').query.known).toBe(false);
       expect(await readFile(join(root, 'tsconfig.json'), 'utf8')).toBe(source);
     } finally {
       await rm(root, { recursive: true, force: true });
