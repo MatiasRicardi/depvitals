@@ -63,7 +63,7 @@ type Package = {
   evidence: Evidence[];
 };
 type Report = {
-  schemaVersion: 2;
+  schemaVersion: 3;
   tool: { name: 'depvitals'; version: string };
   mode: 'scan' | 'explain';
   project: { root: string };
@@ -92,7 +92,7 @@ function readJson(url: URL): unknown {
   return JSON.parse(readFileSync(url, 'utf8'));
 }
 
-const schema = readJson(new URL('report-v2.schema.json', schemaDir)) as {
+const schema = readJson(new URL('report-v3.schema.json', schemaDir)) as {
   $schema: string;
   properties: { schemaVersion: { const: number } };
 };
@@ -106,7 +106,7 @@ function checkSchema(value: unknown): asserts value is Report {
 
 function example(name: string): Report {
   const legacy = readJson(new URL(name + '.json', examplesDir)) as object;
-  const report = { ...legacy, schemaVersion: 2 };
+  const report = { ...legacy, schemaVersion: 3 };
   checkSchema(report);
   return report;
 }
@@ -244,7 +244,7 @@ function checkSemantics(report: Report): void {
         'evidence path',
       );
       if (fact.kind !== 'source') {
-        ok(hasRuntime || hasDev, 'script/config declaration gate');
+        ok(fact.kind === 'script' ? hasRuntime || hasDev : isDeclared, 'declaration gate');
         ok(!/~(?![01])/.test(fact.pointer), 'pointer escape');
       }
       const keys = evidenceKeys(fact);
@@ -323,8 +323,9 @@ function withProject(
 function compiled(
   root: string,
   query?: string,
+  diagnostics = false,
 ): { status: number | null; stdout: string; stderr: string } {
-  const args = query === undefined ? [] : ['--explain', query];
+  const args = query === undefined ? (diagnostics ? ['--diagnostics'] : []) : ['--explain', query];
   const result = spawnSync(process.execPath, [entry, root, '--format', 'json', ...args], {
     cwd: root,
     encoding: 'utf8',
@@ -337,19 +338,89 @@ function compiled(
 }
 
 function assertCompiled(root: string, expected: Report, exit: number, query?: string): void {
-  const result = compiled(root, query);
+  const diagnostics = expected.diagnostics !== undefined;
+  const result = compiled(root, query, diagnostics);
   expect(result).toMatchObject({ status: exit, stderr: '' });
   const actual: unknown = JSON.parse(result.stdout);
   checkSchema(actual);
   checkSemantics(actual);
   expect(result.stdout).toBe(JSON.stringify(expected, null, 2) + '\n');
-  expect(compiled(root, query)).toEqual(result);
+  expect(compiled(root, query, diagnostics)).toEqual(result);
 }
 
 describe('public Draft 7 schema and compiled producer', () => {
-  it('identifies the v2 schema and the preserved example inventory', () => {
+  it.each<{
+    name: string;
+    manifest: object;
+    files: Readonly<Record<string, string>>;
+    exit: number;
+    query?: string;
+  }>([
+    { name: 'scan-clean', manifest: {}, files: {}, exit: 0 },
+    {
+      name: 'scan-findings',
+      manifest: { dependencies: { 'legacy-pkg': '1' }, devDependencies: { '@types/node': '1' } },
+      files: {
+        'tsconfig.json': '{"compilerOptions":{"types":["node"]}}',
+        'src/index.ts': "import 'missing-pkg';\n",
+      },
+      exit: 1,
+    },
+    {
+      name: 'scan-diagnostics',
+      manifest: { workspaces: ['packages/*'], peerDependencies: { '@scope/shared': '1' } },
+      files: { 'tsconfig.json': '{"extends":["./local.json","@scope/shared/node22.json"]}' },
+      exit: 0,
+    },
+    {
+      name: 'explain-typescript-used',
+      manifest: { devDependencies: { '@types/node': '1', spare: '1' } },
+      files: { 'tsconfig.json': '{"compilerOptions":{"types":["*","node","vite/client","node"]}}' },
+      query: '@types/node',
+      exit: 0,
+    },
+    {
+      name: 'explain-typescript-excluded',
+      manifest: { devDependencies: { '@types/node': '1' } },
+      files: {
+        'tsconfig.json': '{"compilerOptions":{"types":["node"]}}',
+        'depvitals.config.json': '{"ignoreDependencies":["@types/node"]}',
+      },
+      query: '@types/node',
+      exit: 0,
+    },
+  ])(
+    'matches the authored v3 example $name with the compiled CLI',
+    ({ name, manifest, files, exit, query }) => {
+      const expected = readJson(new URL('v3/' + name + '.json', examplesDir));
+      checkSchema(expected);
+      withProject(manifest, files, (root) => {
+        assertCompiled(
+          root,
+          { ...expected, tool: { name: 'depvitals', version }, project: { root } },
+          exit,
+          query,
+        );
+        if (name === 'scan-findings') {
+          const terminal = spawnSync(process.execPath, [entry, root], {
+            encoding: 'utf8',
+            timeout: 10_000,
+            env: { ...process.env, NODE_OPTIONS: '', DEPVITALS_NO_UPDATE_CHECK: '1' },
+          });
+          expect(terminal.error).toBeUndefined();
+          expect(terminal.status).toBe(exit);
+          expect(terminal.stderr).toBe('');
+          expect(terminal.stdout).toContain('legacy-pkg');
+          expect(terminal.stdout).toContain('missing-pkg');
+          expect(terminal.stdout).not.toContain('@types/node');
+        }
+      });
+    },
+  );
+
+  it('identifies the v3 schema and the preserved example inventory', () => {
     expect(schema.$schema).toBe('http://json-schema.org/draft-07/schema#');
-    expect(schema.properties.schemaVersion.const).toBe(2);
+    expect(schema.properties.schemaVersion.const).toBe(3);
     expect(ajv.validateSchema(schema)).toBe(true);
     expect(
       readdirSync(examplesDir)
@@ -376,11 +447,12 @@ describe('public Draft 7 schema and compiled producer', () => {
   );
 
   it.each([false, true])(
-    'matches the v2 TypeScript explanation fixture (excluded=%s)',
+    'preserves the TypeScript extends explanation when projected to v3 (excluded=%s)',
     (excluded) => {
       const selector = '@scope/shared/node22.json';
       const name = excluded ? 'explain-typescript-excluded' : 'explain-typescript-used';
-      const expected = readJson(new URL('v2/' + name + '.json', examplesDir));
+      const legacy = readJson(new URL('v2/' + name + '.json', examplesDir)) as object;
+      const expected: unknown = { ...legacy, schemaVersion: 3 };
       checkSchema(expected);
       checkSemantics(expected);
       withProject(

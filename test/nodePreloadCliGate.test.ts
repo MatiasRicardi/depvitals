@@ -287,7 +287,7 @@ describe('frozen F1 Node preload controls', () => {
             JSON.stringify(
               {
                 ...expected,
-                schemaVersion: 2,
+                schemaVersion: 3,
                 project: { root },
                 tool: { name: 'depvitals', version },
               },

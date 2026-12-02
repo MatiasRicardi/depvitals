@@ -3,7 +3,7 @@
 These authored examples illustrate the [Draft 7 v3 schema](../../report-v3.schema.json)
 and its [semantic contract](../../README.md#report-v3-semantic-contract). They use the
 conceptual root `/example/project` and an illustrative producer version of
-`0.7.0`. The current CLI and active CI recipe use report v2.
+`0.7.0`. The current CLI and active CI recipe use report v3.
 
 | Document                                                             | Scenario and intended exit                                                                                                                                                                                     |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

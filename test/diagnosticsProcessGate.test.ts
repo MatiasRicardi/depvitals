@@ -24,7 +24,7 @@ const historicalSchema = readFileSync(
   new URL('./fixtures/report-schemas/v0.4.1.schema.json', import.meta.url),
 );
 const validate = new Ajv({ allErrors: true }).compile(
-  JSON.parse(readFileSync(new URL('report-v2.schema.json', schemas), 'utf8')) as object,
+  JSON.parse(readFileSync(new URL('report-v3.schema.json', schemas), 'utf8')) as object,
 );
 // Exact schema bytes from the verified published v0.4.1 archive, SHA-256
 // a5f241de21a61018fd4a3023bc56bb0db9789c2ac5052e369b9ec0229bcd5285.

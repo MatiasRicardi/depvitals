@@ -599,11 +599,11 @@ describe('offline external corpus identities', () => {
 
 describe('reviewed target observations', () => {
   // The historical evaluator's v1 wire contract stays frozen. These fixtures have no
-  // v2-only fields; preserve the real child process and change only its version token.
+  // fields specific to later versions; preserve the real child process and change only its version token.
   const runHistoricalProjection: Runner = (command, args, options) => {
     const result = spawnSync(command, args, options);
     if (!args.includes('--format') || result.stdout === '') return result;
-    const prefix = '{\n  "schemaVersion": 2,';
+    const prefix = '{\n  "schemaVersion": 3,';
     expect(result.stdout.startsWith(prefix)).toBe(true);
     return { ...result, stdout: '{\n  "schemaVersion": 1,' + result.stdout.slice(prefix.length) };
   };

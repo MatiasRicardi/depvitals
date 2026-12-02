@@ -129,19 +129,19 @@ describe('root TypeScript extends usage', () => {
       const cli = await runCli(['--format', 'json'], { cwd: root, version: '0.5.0' });
       expect(cli.exitCode).toBe(1);
       expect(cli.stderr).toBe('');
-      const v2Report = JSON.parse(cli.stdout) as JsonReport;
-      expect(v2Report).toMatchObject({
-        schemaVersion: 2,
+      const v3Report = JSON.parse(cli.stdout) as JsonReport;
+      expect(v3Report).toMatchObject({
+        schemaVersion: 3,
         findings: {
           unusedDependencies: ['nested', 'secondary'],
           unusedDevDependencies: [],
         },
       });
-      expect(v2Report.packages.find(({ name }) => name === 'path')).toMatchObject({
+      expect(v3Report.packages.find(({ name }) => name === 'path')).toMatchObject({
         status: 'excluded',
         evidence: [occurrence('path', '/extends/2', 'path').evidence],
       });
-      expect(v2Report.packages.find(({ name }) => name === 'peer')).toMatchObject({
+      expect(v3Report.packages.find(({ name }) => name === 'peer')).toMatchObject({
         status: 'used',
         evidence: [occurrence('peer', '/extends/4', 'peer').evidence],
       });
@@ -191,7 +191,7 @@ describe('root TypeScript extends usage', () => {
   });
 });
 
-describe('staged root TypeScript types usage', () => {
+describe('root TypeScript types usage', () => {
   it('preserves case, exact spelling and repeated indices beside unsupported selectors', () => {
     const atLimit = 'a'.repeat(207);
     const overLimit = 'b'.repeat(208);
@@ -286,15 +286,21 @@ describe('staged root TypeScript types usage', () => {
         cwd: root,
         version: '0.6.1',
       });
-      expect(cli.exitCode).toBe(1);
+      expect(cli.exitCode).toBe(0);
       expect(cli.stderr).toBe('');
       expect(JSON.parse(cli.stdout) as JsonReport).toMatchObject({
-        schemaVersion: 2,
-        packages: [{ name: '@types/jest', status: 'unused', evidence: [] }],
+        schemaVersion: 3,
+        findings: { unusedDependencies: [], unusedDevDependencies: [], missingDependencies: [] },
+        packages: [
+          {
+            name: '@types/jest',
+            status: 'used',
+            evidence: [occurrence('@types/jest', '/compilerOptions/types/5', 'jest').evidence],
+          },
+        ],
       });
 
       const context = await createScanContext(root);
-      expect(context.configEvidence).toEqual([]);
       const config = await readRootTsconfig(context.manifest.root, context.rootEntries);
       const facts = collectTypescriptTypeUsage(config, context.manifest.declaredDependencyNames);
       const first = occurrence('@types/node', '/compilerOptions/types/0', 'node');
@@ -308,7 +314,7 @@ describe('staged root TypeScript types usage', () => {
       ]);
       const report = await analyzeProjectDetailed({
         ...context,
-        configEvidence: [...facts.toReversed(), ...facts],
+        configEvidence: [...context.configEvidence, ...facts.toReversed()],
       });
       expect(report.findings).toEqual({
         unusedDependencies: ['runtime'],

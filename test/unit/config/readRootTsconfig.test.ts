@@ -55,7 +55,18 @@ describe('readRootTsconfig', () => {
       vi.mocked(fs.readFile).mock.calls.some(([path]) => path === join(root, 'secondary.json')),
     ).toBe(false);
     expect(context.tsconfigSkipped).toBe(false);
-    expect(context.configEvidence).toEqual([]);
+    expect(context.configEvidence).toEqual([
+      {
+        packageName: '@types/node',
+        evidence: {
+          kind: 'config',
+          detector: 'typescript',
+          file: 'tsconfig.json',
+          pointer: '/compilerOptions/types/0',
+          value: 'node',
+        },
+      },
+    ]);
     vi.clearAllMocks();
     expect(await readRootTsconfig(context.manifest.root, context.rootEntries)).toEqual({
       kind: 'usable',
