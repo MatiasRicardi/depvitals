@@ -50,8 +50,9 @@ const files = {
   'child/package.json': '{"dependencies":{"leaf-only":"1"}}',
   'child/empty.cjs': '',
   'child/deep/use.cjs': "require('leaf-only');",
-  'child/deep/component.vue': '<unsupported>',
+  'child/deep/component.vue': '<unsupported/>',
   'metadata-only/package.json': '{invalid',
+  'metadata-only/Template.vue': '<template><div/></template>',
   'node_modules/decoy/a.js': "'unterminated",
 };
 const workspace = { workspaces: { packages: ['child', 'child/**'] } };
@@ -192,6 +193,34 @@ describe('completed scan scope facts', () => {
     );
   });
 
+  it('reads a Vue component once and extracts each eligible module body once', async () => {
+    await project(
+      { type: 'commonjs' },
+      {
+        'App.vue':
+          '<script lang="ts">const first = 1;</script><script setup lang="ts">const second = 2;</script>',
+      },
+      async (root) => {
+        vi.clearAllMocks();
+        const result = await analyzeProjectDetailed(await createScanContext(root), {
+          diagnostics: true,
+        });
+        expect(
+          vi.mocked(readFile).mock.calls.filter(([file]) => file === join(root, 'App.vue')),
+        ).toHaveLength(1);
+        expect(vi.mocked(collectModuleSpecifiers).mock.calls).toEqual([
+          ['const first = 1;', { module: true, typescript: true, jsx: false }],
+          ['const second = 2;', { module: true, typescript: true, jsx: false }],
+        ]);
+        expect(result.diagnostics).toEqual({
+          sourceFilesScanned: 1,
+          nestedPackageSourceFiles: 0,
+          notices: [],
+        });
+      },
+    );
+  });
+
   it('skips source links and linked subtrees', async () => {
     await project({}, { 'a.cjs': '', 'child/a.cjs': '' }, async (root) => {
       await symlink(join(root, 'a.cjs'), join(root, 'linked.cjs'), 'file');
@@ -292,6 +321,10 @@ describe('completed scan scope facts', () => {
 
   it.each([
     ['malformed manifest', { 'z/package.json': '{invalid', 'z/a.cjs': '' }],
+    [
+      'malformed manifest owning Vue',
+      { 'z/package.json': '{invalid', 'z/A.vue': '<script>const a = 1;</script>' },
+    ],
     ['malformed source', { 'z/a.cjs': "'unterminated" }],
   ])('rejects a retained %s after readable input and recovers when excluded', async (_, bad) => {
     await project({}, { 'a.cjs': '', ...bad }, async (root) => {

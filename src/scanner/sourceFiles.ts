@@ -2,7 +2,7 @@
  * Source file discovery.
  *
  * This module answers exactly one question: "which source files should DepVitals inspect?". It
- * walks a single Node.js project tree and returns the supported JavaScript/TypeScript files without
+ * walks a single Node.js project tree and returns the supported JavaScript, TypeScript and Vue files without
  * parsing them.
  *
  * It deliberately does not:
@@ -23,7 +23,7 @@ import { extname, join, resolve } from 'node:path';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 
 /**
- * The supported source and declaration extensions for `v0.1.0`.
+ * The supported source and declaration extensions.
  *
  * Multi-part declaration files are included through their base extension:
  * - `foo.d.ts`    resolves to `.ts`
@@ -41,6 +41,7 @@ const SUPPORTED_EXTENSIONS = new Set([
   '.tsx',
   '.mts',
   '.cts',
+  '.vue',
 ]);
 
 /**
@@ -106,7 +107,7 @@ export class SourceFilesError extends Error {
 }
 
 /**
- * Discover the supported JavaScript/TypeScript source files of the project rooted at `projectRoot`.
+ * Discover the supported source files of the project rooted at `projectRoot`.
  *
  * The supplied root is resolved to an absolute path; `process.cwd()` is never changed and the
  * target project is never read as code or written to.
