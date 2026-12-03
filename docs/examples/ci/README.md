@@ -51,11 +51,13 @@ verifier and workflow from the [v0.6.1 tag](https://github.com/MatiasRicardi/dep
 npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
 ```
 
-To upgrade, install the v3-producing tarball or exact published v3-producing release
-and regenerate the lockfile. Copy the v3 capture script, verifier and workflow
-from the matching checkout or tag. Change the producer pin, recipe files and
-lockfile together. Verify the update with `npm ci --ignore-scripts --include=dev`
-and `npm run --silent check:dependencies`.
+To upgrade, install the v3 producer and `ajv@6.15.0` as exact dev dependencies
+using the [local tarball command](#pre-release-local-consumer). For a published v3
+producer, replace the tarball path in that command with `depvitals@VERSION`,
+using the exact release version. Commit the regenerated lockfile with both pins
+and the v3 capture script, verifier and workflow from the matching checkout or tag.
+Verify the locked install with `npm ci --ignore-scripts --include=dev` and run
+the copied workflow to exercise the artifact verifier.
 
 | Artifact                                                                     | v0.6.1 verifier             | v3 verifier                 |
 | ---------------------------------------------------------------------------- | --------------------------- | --------------------------- |

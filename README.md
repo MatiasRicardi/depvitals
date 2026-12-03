@@ -148,8 +148,9 @@ For the historical v0.5.0 producer, use its [report v1 schema and guide](https:/
 ## TypeScript type declarations
 
 An eligible root `tsconfig.json` with `"types": ["node"]` in `compilerOptions` credits
-a declared `@types/node`. A scan omits that package from its unused findings.
-An explanation shows the decoded selector and its original array position.
+a declared `@types/node` when the manifest leaves the bare `node` package undeclared.
+A scan omits the credited package from its unused findings. An explanation shows the
+decoded selector and its original array position.
 
 ```sh
 depvitals ./types-demo --format json
@@ -187,8 +188,8 @@ npm run --silent check:dependencies
 
 The [v3 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md)
 captures and uploads the report, diagnostics and status, then enforces the result with the
-installed v3 schema and pinned Ajv. When upgrading, update the DepVitals pin, the copied recipe
-files and the lockfile in the same change. For v2, keep `depvitals@0.6.1` and its
+installed v3 schema and requires `ajv@6.15.0` as an exact dev dependency. When adopting the recipe,
+update the DepVitals and Ajv pins, copied recipe files and lockfile in the same change. For v2, keep `depvitals@0.6.1` and its
 [tagged v2 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
 Use `--diagnostics` to include scope facts. Notices alone do
 not fail a check. For a historical JSON v1 workflow, pair the exact `depvitals@0.5.0` pin with its

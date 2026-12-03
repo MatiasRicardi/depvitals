@@ -421,11 +421,14 @@ keeps the evidence and changes the status to `excluded`.
 ### Explicit ambient type lists
 
 A root `compilerOptions.types` list can credit an exact declared `@types` package.
-The root must omit `extends` or supply `extends: []`. Any own `typeRoots` key,
-including `typeRoots: []`, makes the list ineligible. `compilerOptions` must be a
+The root must omit `extends` or supply `extends: []`. A duplicate decoded root
+`extends` key makes the whole config unusable, prevents type-list and `extends`
+evidence, and triggers `tsconfig-skipped` in a completed diagnostic scan.
+Any own `typeRoots` key, including `typeRoots: []`, makes the list ineligible. `compilerOptions` must be a
 single object with a single `types` key whose value is an array of strings.
 Duplicate `compilerOptions` or `types` keys, including escaped spellings, make
-the optional list ineligible. Other duplicate keys do not affect the list.
+the optional list ineligible. Unrelated duplicate keys such as `strict` leave an
+otherwise eligible list active.
 An invalid list shape in otherwise usable JSONC leaves independently valid
 `extends` evidence intact.
 
