@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Credit exact, unambiguous declared `@types` packages from eligible explicit root
+  `compilerOptions.types` lists. Explanations retain the decoded selector and original index.
+
+### Changed
+
+- Emit report v3 for completed JSON scans and explanations. The v3 CI recipe validates
+  the matching installed schema and TypeScript evidence ownership. Keep `depvitals@0.6.1`
+  and its tagged recipe for v2 consumers. See the [v0.7.0 release notes](docs/releases/v0.7.0.md).
+
 ## [0.6.1]
 
 ### Fixed
@@ -254,7 +265,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.6.0...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.6.1...main
 [0.6.1]: docs/releases/v0.6.1.md
 [0.6.0]: https://github.com/MatiasRicardi/depvitals/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/MatiasRicardi/depvitals/compare/v0.4.1...v0.5.0

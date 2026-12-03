@@ -145,6 +145,24 @@ shipped under `schemas/`. `tool.version` identifies the CLI package version.
 For v0.6.1, use the [tagged report v2 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/schemas).
 For the historical v0.5.0 producer, use its [report v1 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas).
 
+## TypeScript type declarations
+
+An eligible root `tsconfig.json` with `"types": ["node"]` in `compilerOptions` credits
+a declared `@types/node` when the manifest leaves the bare `node` package undeclared.
+A scan omits the credited package from its unused findings. An explanation shows the
+decoded selector and its original array position.
+
+```sh
+depvitals ./types-demo --format json
+depvitals ./types-demo --format json --explain @types/node
+```
+
+The [TypeScript walkthrough](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#walkthrough-explicit-node-types)
+provides the project files and explains when a type list is eligible. To try it before release,
+use the local v3 tarball described below. The
+[pinned Puppeteer Stream example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#public-example-puppeteer-stream)
+shows the same behavior for both Node and Chrome types in a public project.
+
 ## CI with a fixed version
 
 For report v3 pre-release verification, install a tarball built from the current checkout
@@ -170,8 +188,10 @@ npm run --silent check:dependencies
 
 The [v3 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md)
 captures and uploads the report, diagnostics and status, then enforces the result with the
-installed v3 schema and pinned Ajv. When upgrading, update the DepVitals pin, the copied recipe
-files and the lockfile in the same change. Use `--diagnostics` to include scope facts. Notices alone do
+installed v3 schema and requires `ajv@6.15.0` as an exact dev dependency. When adopting the recipe,
+update the DepVitals and Ajv pins, copied recipe files and lockfile in the same change. For v2, keep `depvitals@0.6.1` and its
+[tagged v2 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
+Use `--diagnostics` to include scope facts. Notices alone do
 not fail a check. For a historical JSON v1 workflow, pair the exact `depvitals@0.5.0` pin with its
 [tagged v1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
 

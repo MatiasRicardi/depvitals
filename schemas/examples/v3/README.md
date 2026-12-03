@@ -17,3 +17,7 @@ In the findings example, `src/index.ts` contains `import 'missing-pkg';` and a
 final LF. The opening quote is at zero-based UTF-16 offset 7, line 1, column 8.
 The diagnostic example shows the preserved `extends` variant. Both explanation
 examples use `/compilerOptions/types/<index>` for the new variant.
+The [installed CLI walkthrough](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#walkthrough-explicit-node-types)
+shows how to reproduce a scan and an explanation with that evidence. The example
+version `0.7.0` describes the intended release. A development build reports its own
+installed package version.
