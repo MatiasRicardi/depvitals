@@ -75,14 +75,16 @@ function skipDynamicArgument(source: string, offset: number): number {
   throw new VueScriptError('Unterminated Vue dynamic directive argument', offset);
 }
 
-function decodeLanguage(value: string): string {
-  // No named HTML reference produces a letter used by a supported lang token.
-  // Decode only the numeric references that can affect selection, leaving offsets untouched.
+function decodeAttributeToken(value: string): string {
+  // Only letters, "/" and "+" can affect the supported lang and encoding tokens.
+  // Decode their references in the attribute value while preserving source offsets.
   return value.replace(
-    /&#(?:[xX]([\da-fA-F]+)|(\d+));?/gu,
+    /&(?:#(?:[xX]([\da-fA-F]+)|(\d+));?|sol;|plus;)/gu,
     (reference: string, hex: string | undefined, decimal: string | undefined) => {
+      if (reference === '&sol;') return '/';
+      if (reference === '&plus;') return '+';
       const code = Number.parseInt(hex ?? decimal ?? '', hex === undefined ? 10 : 16);
-      return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+      return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 47 || code === 43
         ? String.fromCharCode(code)
         : reference;
     },
@@ -154,7 +156,7 @@ function readTag(source: string, offset: number): Tag | undefined {
       }
     }
     if (attribute === 'lang' && typeof value === 'string') {
-      value = decodeLanguage(value);
+      value = decodeAttributeToken(value);
       if (value === 'js' || value === 'ts') hasSupportedLanguage = true;
     }
     if (scriptAttributes.has(attribute) && attributes.has(attribute))
@@ -328,25 +330,28 @@ function skipTemplate(source: string, open: Tag): number {
       // Vue dispatches special HTML tokens from a lowercase two-character prefix.
       const htmlSpecial = !inXml && tag.name.slice(0, 2) === name.slice(0, 2);
       const rcdata = htmlSpecial && rcdataTemplateElements.has(name);
+      const namespace = templateNamespace(parent, tag.name);
       if (rcdata || (htmlSpecial && rawTemplateElements.has(name))) {
         cursor = rawClose(source, tag, rcdata && !inVPre).end;
       } else {
-        const namespace = templateNamespace(parent, tag.name);
         const encoding = tag.attributes.get('encoding');
+        const decodedEncoding =
+          tag.name === 'annotation-xml' && typeof encoding === 'string'
+            ? decodeAttributeToken(encoding)
+            : undefined;
         const frame: TemplateFrame = {
           name,
           spelling: tag.name,
           namespace,
           htmlAnnotation:
-            tag.name === 'annotation-xml' &&
-            (encoding === 'text/html' || encoding === 'application/xhtml+xml'),
+            decodedEncoding === 'text/html' || decodedEncoding === 'application/xhtml+xml',
           sameNameParent: active.get(name),
           inVPre,
         };
         stack.push(frame);
         active.set(name, frame);
-        if (namespace !== 'html') inXml = true;
       }
+      if (namespace !== 'html') inXml = true;
     }
   }
   throw new VueScriptError('Unterminated Vue <template> block', open.offset);

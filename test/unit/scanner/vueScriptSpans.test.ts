@@ -170,6 +170,23 @@ describe('collectVueScriptSpans', () => {
       [['setup', 'js']],
     ],
     [
+      'raw SVG script restores XML mode before the next sibling',
+      "<template><svg><foreignObject><div><i/></div></foreignObject><script>first()</script><script>{{ '</script></template>' }}</script></svg></template><script setup>«real()»</script>",
+      [['setup', 'js']],
+    ],
+    ...['text/html', 'text/htm&#108;', 'application&sol;xhtml&plus;xml'].map(
+      (encoding): [string, string, readonly KindAndLanguage[]] => [
+        `MathML annotation applies HTML mode for ${encoding}`,
+        `<template><math><annotation-xml encoding="${encoding}"><div><i/></div><script>const x = '{{';</script></annotation-xml></math></template><script setup>«real()»</script>`,
+        [['setup', 'js']],
+      ],
+    ),
+    [
+      'other MathML annotation encodings preserve XML traversal',
+      '<template><math><annotation-xml encoding="text/html&amp;"><div><i/></div><script>{{ "</script></template>" }}</script></annotation-xml></math></template><script setup>«real()»</script>',
+      [['setup', 'js']],
+    ],
+    [
       'root interpolation with a fake normal script',
       "{{ '<script>decoy()</script>' }}<script setup>«real()»</script>",
       [['setup', 'js']],
