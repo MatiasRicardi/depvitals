@@ -504,6 +504,7 @@ describe('Step 62: the analysis path has no network or execution capability', ()
     // Step103 adds only the internal evidence model and pure ordering/path/pointer helpers.
     // Step108 adds the internal per-scan root/policy/precedence handoff.
     // Steps 151–152 add the internal root tsconfig reader and extends collector.
+    // Step 193 adds the internal, I/O-free Vue script span reader.
     expect(modules).toEqual([
       'cli/entry.ts',
       'cli/index.ts',
@@ -534,6 +535,7 @@ describe('Step 62: the analysis path has no network or execution capability', ()
       'scanner/projectManifest.ts',
       'scanner/scriptUsage.ts',
       'scanner/sourceFiles.ts',
+      'scanner/vueScriptSpans.ts',
     ]);
   });
 });
