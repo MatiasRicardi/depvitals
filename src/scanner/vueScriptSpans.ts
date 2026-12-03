@@ -66,6 +66,29 @@ function skipSpace(source: string, cursor: number): number {
   return cursor;
 }
 
+function skipDynamicArgument(source: string, offset: number): number {
+  for (let cursor = offset + 1; cursor < source.length; cursor++) {
+    const char = source[cursor] ?? '';
+    if (char === ']') return cursor + 1;
+    if (space.test(char) || source.startsWith('</', cursor)) break;
+  }
+  throw new VueScriptError('Unterminated Vue dynamic directive argument', offset);
+}
+
+function decodeLanguage(value: string): string {
+  // No named HTML reference produces a letter used by a supported lang token.
+  // Decode only the numeric references that can affect selection, leaving offsets untouched.
+  return value.replace(
+    /&#(?:[xX]([\da-fA-F]+)|(\d+));?/gu,
+    (reference: string, hex: string | undefined, decimal: string | undefined) => {
+      const code = Number.parseInt(hex ?? decimal ?? '', hex === undefined ? 10 : 16);
+      return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+        ? String.fromCharCode(code)
+        : reference;
+    },
+  );
+}
+
 function readTag(source: string, offset: number): Tag | undefined {
   const closing = source[offset + 1] === '/';
   const nameStart = offset + (closing ? 2 : 1);
@@ -79,6 +102,7 @@ function readTag(source: string, offset: number): Tag | undefined {
   const attributes = new Map<string, string | true>();
   let repeatedScriptAttribute = false;
   let hasSupportedLanguage = false;
+  const dynamicDirective = /(?:[:@#.]|v-[\w-]+:)\[/uy;
 
   while (cursor < source.length) {
     cursor = skipSpace(source, cursor);
@@ -96,6 +120,10 @@ function readTag(source: string, offset: number): Tag | undefined {
       };
     }
     const start = cursor;
+    dynamicDirective.lastIndex = start;
+    if (dynamicDirective.test(source)) {
+      cursor = skipDynamicArgument(source, dynamicDirective.lastIndex - 1);
+    }
     while (cursor < source.length && !attributeNameEnd.test(source[cursor] ?? '')) {
       if (source[cursor] === '<') throw new VueScriptError('Malformed Vue attribute', cursor);
       cursor++;
@@ -125,12 +153,30 @@ function readTag(source: string, offset: number): Tag | undefined {
         value = source.slice(valueStart, cursor);
       }
     }
-    if (attribute === 'lang' && (value === 'js' || value === 'ts')) hasSupportedLanguage = true;
+    if (attribute === 'lang' && typeof value === 'string') {
+      value = decodeLanguage(value);
+      if (value === 'js' || value === 'ts') hasSupportedLanguage = true;
+    }
     if (scriptAttributes.has(attribute) && attributes.has(attribute))
       repeatedScriptAttribute = true;
     attributes.set(attribute, value);
   }
   throw new VueScriptError('Unterminated Vue tag', offset);
+}
+
+function skipDoctype(source: string, offset: number): number {
+  let quote: '"' | "'" | undefined;
+  for (let cursor = offset + 9; cursor < source.length; cursor++) {
+    const char = source[cursor];
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '>') {
+      return cursor + 1;
+    }
+  }
+  throw new VueScriptError('Unterminated Vue DOCTYPE', offset);
 }
 
 function skipMarkup(source: string, offset: number): number | undefined {
@@ -142,6 +188,11 @@ function skipMarkup(source: string, offset: number): number | undefined {
   } else if (source.startsWith('<![CDATA[', offset)) {
     body = offset + 9;
     closing = ']]>';
+  } else if (
+    source.slice(offset, offset + 9).toLowerCase() === '<!doctype' &&
+    (source[offset + 9] === '>' || space.test(source[offset + 9] ?? ''))
+  ) {
+    return skipDoctype(source, offset);
   } else if (source.startsWith('<!', offset) || source.startsWith('<?', offset)) {
     body = offset + 2;
     closing = '>';
@@ -190,20 +241,51 @@ function rawClose(source: string, open: Tag, interpolations = false): Tag {
   throw new VueScriptError(`Unterminated Vue <${open.name}> block`, open.offset);
 }
 
+type Namespace = 'html' | 'svg' | 'math';
+
 type TemplateFrame = {
   readonly name: string;
+  readonly spelling: string;
+  readonly namespace: Namespace;
+  readonly htmlAnnotation: boolean;
   readonly sameNameParent: TemplateFrame | undefined;
   readonly inVPre: boolean;
 };
 
+function templateNamespace(parent: TemplateFrame, name: string): Namespace {
+  let namespace = parent.namespace;
+  if (namespace === 'svg') {
+    if (
+      parent.spelling === 'foreignObject' ||
+      parent.spelling === 'desc' ||
+      parent.spelling === 'title'
+    ) {
+      namespace = 'html';
+    }
+  } else if (namespace === 'math') {
+    if (parent.spelling === 'annotation-xml' && name === 'svg') return 'svg';
+    if (
+      parent.htmlAnnotation ||
+      (/^m(?:[ions]|text)$/u.test(parent.spelling) && name !== 'mglyph' && name !== 'malignmark')
+    ) {
+      namespace = 'html';
+    }
+  }
+  return namespace === 'html' && (name === 'svg' || name === 'math') ? name : namespace;
+}
+
 function skipTemplate(source: string, open: Tag): number {
   const root: TemplateFrame = {
     name: 'template',
+    spelling: 'template',
+    namespace: 'html',
+    htmlAnnotation: false,
     sameNameParent: undefined,
     inVPre: open.attributes.has('v-pre'),
   };
   const stack = [root];
   const active = new Map([['template', root]]);
+  let inXml = false;
 
   for (let cursor = open.end; cursor < source.length;) {
     const parent = stack.at(-1) ?? root;
@@ -236,21 +318,34 @@ function skipTemplate(source: string, open: Tag): number {
       while ((frame = stack.pop()) !== undefined) {
         if (frame.sameNameParent === undefined) active.delete(frame.name);
         else active.set(frame.name, frame.sameNameParent);
+        if (stack.at(-1)?.namespace === 'html') inXml = false;
         if (frame === match) break;
       }
-    } else if (!tag.selfClosing && !voidElements.has(name)) {
+    } else if (tag.selfClosing || voidElements.has(tag.name)) {
+      if (parent.namespace === 'html') inXml = false;
+    } else {
       const inVPre = parent.inVPre || tag.attributes.has('v-pre');
-      const rcdata = rcdataTemplateElements.has(name);
-      if (rcdata || rawTemplateElements.has(name)) {
+      // Vue dispatches special HTML tokens from a lowercase two-character prefix.
+      const htmlSpecial = !inXml && tag.name.slice(0, 2) === name.slice(0, 2);
+      const rcdata = htmlSpecial && rcdataTemplateElements.has(name);
+      if (rcdata || (htmlSpecial && rawTemplateElements.has(name))) {
         cursor = rawClose(source, tag, rcdata && !inVPre).end;
       } else {
+        const namespace = templateNamespace(parent, tag.name);
+        const encoding = tag.attributes.get('encoding');
         const frame: TemplateFrame = {
           name,
+          spelling: tag.name,
+          namespace,
+          htmlAnnotation:
+            tag.name === 'annotation-xml' &&
+            (encoding === 'text/html' || encoding === 'application/xhtml+xml'),
           sameNameParent: active.get(name),
           inVPre,
         };
         stack.push(frame);
         active.set(name, frame);
+        if (namespace !== 'html') inXml = true;
       }
     }
   }
@@ -294,29 +389,32 @@ function scriptSpans(blocks: readonly ScriptBlock[]): readonly VueScriptSpan[] {
 /** Locate supported inline scripts. Script bodies and inert regions are never interpreted here. */
 export function collectVueScriptSpans(source: string): readonly VueScriptSpan[] {
   const blocks: ScriptBlock[] = [];
-  for (let cursor = source.indexOf('<'); cursor !== -1; cursor = source.indexOf('<', cursor)) {
+  const boundaries = /<|\{\{/gu;
+  for (let match = boundaries.exec(source); match !== null; match = boundaries.exec(source)) {
+    const cursor = match.index;
+    if (match[0] === '{{') {
+      boundaries.lastIndex = skipInterpolation(source, cursor);
+      continue;
+    }
     const markupEnd = skipMarkup(source, cursor);
     if (markupEnd !== undefined) {
-      cursor = markupEnd;
+      boundaries.lastIndex = markupEnd;
       continue;
     }
     const tag = readTag(source, cursor);
-    if (tag === undefined) {
-      cursor++;
-      continue;
-    }
+    if (tag === undefined) continue;
     if (tag.closing) throw new VueScriptError('Unexpected Vue closing tag', tag.offset);
-    cursor = tag.end;
+    boundaries.lastIndex = tag.end;
     if (!tag.selfClosing && tag.name === 'template') {
       const lang = tag.attributes.get('lang');
-      cursor =
+      boundaries.lastIndex =
         lang === undefined || lang === true || lang === '' || lang === 'html'
           ? skipTemplate(source, tag)
           : rawClose(source, tag).end;
       continue;
     }
     const close = tag.selfClosing ? undefined : rawClose(source, tag);
-    cursor = close?.end ?? cursor;
+    if (close !== undefined) boundaries.lastIndex = close.end;
     if (tag.name !== 'script') continue;
     const end = close?.offset ?? tag.end;
     const kind = tag.attributes.has('setup') ? 'setup' : 'normal';

@@ -135,8 +135,66 @@ describe('collectVueScriptSpans', () => {
       [],
     ],
     [
-      'bare, empty and entity-encoded languages',
-      '<script lang>ignored()</script><script lang="">ignored()</script><script lang="&#116;s">ignored()</script>',
+      'bare, empty and unsupported named entity languages',
+      '<script lang>ignored()</script><script lang="">ignored()</script><script lang="&ts;">ignored()</script>',
+      [],
+    ],
+    [
+      'comparison operators in dynamic shorthand and longhand arguments',
+      '<template><div :[a<b?x:y]="value" v-on:[a>=b?x:y].once="handler" :[a&lt;b?x:y]="value"/></template><script>«run()»</script>',
+      [['normal', 'js']],
+    ],
+    [
+      'case-sensitive void tag recognition preserves a component v-pre scope',
+      '<template><Input v-pre>{{</Input></template><script>«run()»</script>',
+      [['normal', 'js']],
+    ],
+    [
+      'PascalCase component with closing tags in interpolation',
+      "<template><Script>{{ '</Script></template>' }}</Script></template><script>«run()»</script>",
+      [['normal', 'js']],
+    ],
+    [
+      'SVG script behaves as template markup and raw HTML resumes after SVG',
+      "<template><svg><script>{{ '</script></template>' }}</script></svg><script>const x = '{{';</script></template><script setup>«real()»</script>",
+      [['setup', 'js']],
+    ],
+    [
+      'MathML script behaves as template markup',
+      "<template><math><script>{{ '</script></template>' }}</script></math></template><script setup>«real()»</script>",
+      [['setup', 'js']],
+    ],
+    [
+      'foreignObject does not switch raw token dispatch before parsing its child',
+      "<template><svg><foreignObject><script>{{ '</script></template>' }}</script></foreignObject></svg></template><script setup>«real()»</script>",
+      [['setup', 'js']],
+    ],
+    [
+      'root interpolation with a fake normal script',
+      "{{ '<script>decoy()</script>' }}<script setup>«real()»</script>",
+      [['setup', 'js']],
+    ],
+    [
+      'DOCTYPE quoted identifiers with a decoy script',
+      '<!DoCtYpE html PUBLIC \'a> <script>decoy()</script>\' "b><script>other()</script>"><script setup>«real()»</script>',
+      [['setup', 'js']],
+    ],
+    [
+      'numeric references normalize language before comparing a script pair',
+      '<script lang=&#116;s>«first()»</script><script setup lang="&#x74;&#x73;">«second()»</script>',
+      [
+        ['normal', 'ts'],
+        ['setup', 'ts'],
+      ],
+    ],
+    [
+      'hexadecimal and semicolonless decimal language references',
+      '<script lang="&#X6a&#115">«run()»</script>',
+      [['normal', 'js']],
+    ],
+    [
+      'unknown, nested and out-of-range language references remain unsupported',
+      '<script lang="&js;">ignored()</script><script lang="&#38;#106;s">ignored()</script><script lang="&#1114112;s">ignored()</script>',
       [],
     ],
     ['only markup', '<template><p>example</p></template>', []],
@@ -161,6 +219,16 @@ describe('collectVueScriptSpans', () => {
       /Unterminated Vue interpolation/u,
     ],
     ['unbounded tag quote', '<script data-x="unclosed>run()</script>', /Unterminated Vue tag/u],
+    [
+      'unbounded dynamic argument',
+      '<template><div :[a<b="value"/></template><script>run()</script>',
+      /Unterminated Vue dynamic directive argument/u,
+    ],
+    [
+      'unbounded quoted DOCTYPE',
+      '<!DOCTYPE html SYSTEM "a><script>decoy()</script>',
+      /Unterminated Vue DOCTYPE/u,
+    ],
     [
       'unexpected root closing tag',
       '<script>run()</script></script>',
