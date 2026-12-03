@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0]
+
 ### Added
 
 - Credit exact, unambiguous declared `@types` packages from eligible explicit root
@@ -265,7 +267,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.6.1...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.7.0...main
+[0.7.0]: docs/releases/v0.7.0.md
 [0.6.1]: docs/releases/v0.6.1.md
 [0.6.0]: https://github.com/MatiasRicardi/depvitals/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/MatiasRicardi/depvitals/compare/v0.4.1...v0.5.0

@@ -159,18 +159,17 @@ depvitals ./types-demo --format json --explain @types/node
 
 The [TypeScript walkthrough](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#walkthrough-explicit-node-types)
 provides the project files and explains when a type list is eligible. To try it before release,
-use the local v3 tarball described below. The
+use the local tarball procedure in the CI guide. The
 [pinned Puppeteer Stream example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#public-example-puppeteer-stream)
 shows the same behavior for both Node and Chrome types in a public project.
 
 ## CI with a fixed version
 
-For report v3 pre-release verification, install a tarball built from the current checkout
-with a temporary lockfile. Commit the registry-generated lockfile for CI when you adopt
-the published version.
+For report v3, install the exact published producer and commit the npm lockfile.
+For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact /absolute/path/to/depvitals-candidate.tgz
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.7.0
 ```
 
 Add this entry to `scripts` in `package.json`:

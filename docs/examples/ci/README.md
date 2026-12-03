@@ -5,9 +5,14 @@ This recipe targets DepVitals builds that emit report schema v3. It uses Node.js
 
 ## Install the pinned versions
 
-For a pre-release build, follow the [local tarball instructions](#pre-release-local-consumer)
-to install the exact local build and Ajv 6.15.0. When adopting a published build,
-commit the registry-generated lockfile with the pinned producer and copied recipe.
+Install the exact published v3 producer and verifier dependency, then commit the generated
+lockfile with the copied recipe.
+
+```sh
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.7.0 ajv@6.15.0
+```
+
+Before publication, use the [local tarball instructions](#pre-release-local-consumer).
 
 The artifact verifier uses the installed report schema and the pinned Ajv dev dependency.
 For a direct CLI check, the DepVitals package and this script suffice. Run
@@ -51,11 +56,9 @@ verifier and workflow from the [v0.6.1 tag](https://github.com/MatiasRicardi/dep
 npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
 ```
 
-To upgrade, install the v3 producer and `ajv@6.15.0` as exact dev dependencies
-using the [local tarball command](#pre-release-local-consumer). For a published v3
-producer, replace the tarball path in that command with `depvitals@VERSION`,
-using the exact release version. Commit the regenerated lockfile with both pins
-and the v3 capture script, verifier and workflow from the matching checkout or tag.
+To upgrade, use the [exact v3 pins](#install-the-pinned-versions) for
+`depvitals@0.7.0` and `ajv@6.15.0`. Commit the regenerated lockfile with both
+pins and the v3 capture script, verifier and workflow from the matching release.
 Verify the locked install with `npm ci --ignore-scripts --include=dev` and run
 the copied workflow to exercise the artifact verifier.
 
