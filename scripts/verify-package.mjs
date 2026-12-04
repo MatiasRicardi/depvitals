@@ -105,6 +105,8 @@ const REQUIRED_FILES = [
   'package/README.md',
   'package/LICENSE',
   'package/dist/cli/index.js',
+  'package/dist/collector/compiler.js',
+  'package/dist/collector/index.js',
   'package/dist/config/readProjectConfig.js',
   'package/dist/config/readRootTsconfig.js',
   'package/dist/detectors/typescriptConfig.js',
