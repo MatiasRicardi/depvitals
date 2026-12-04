@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { openCompilerProgram } from '../src/collector/compiler.js';
 import { collectTypeScriptDeclarations } from '../src/collector/index.js';
 
 const compilerLocation = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
@@ -149,6 +160,101 @@ describe('isolated TypeScript collection', () => {
     15000,
   );
 
+  it('captures TSX references, static re-exports, import-equals, and runtime Node process uses', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      for (const [name, declaration] of Object.entries({
+        '@types/plain': 'export declare const api: string;',
+        '@types/lab__service': 'export interface Item { value: string }',
+        '@types/node': 'declare var process: { cwd(): string };',
+      })) {
+        const dir = packagePath(root, name, 'npm');
+        await write(
+          dir,
+          'package.json',
+          JSON.stringify({ name, version: '1.0.0', types: 'index.d.ts' }),
+        );
+        await write(dir, 'index.d.ts', declaration);
+      }
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"Node16","jsx":"preserve"}}',
+      );
+      const bridge = ['import value = require("plain");', 'import LocalAlias = Local.Member;'].join(
+        '\n',
+      );
+      const view = [
+        'import "plain";',
+        'export { api as forwarded } from "plain";',
+        'export type { Item } from "@lab/service";',
+        'export * as namespace from "plain";',
+        'const runtime = process;',
+        'const bracket = process["cwd"];',
+        'consume(process);',
+        'const keys = { process: "process" };',
+        'keys.process;',
+        'type Query = typeof process;',
+        'interface TypeOnly { [process]: string }',
+        'const jsx = <process process={process} />;',
+        'const shorthand = { process };',
+        'function shadow(process: object) { consume(process); return process["cwd"]; }',
+        'process: while (false) { break process; }',
+      ].join('\n');
+      await write(root, 'src/bridge.cts', bridge);
+      await write(root, 'src/view.tsx', view);
+      const result = await collectTypeScriptDeclarations(root);
+      const references = [
+        ['src/bridge.cts', 1, '"plain"', 'import-equals', 'plain', '@types/plain'],
+        ['src/view.tsx', 1, '"plain"', 'import', 'plain', '@types/plain'],
+        ['src/view.tsx', 2, '"plain"', 'export-from', 'plain', '@types/plain'],
+        ['src/view.tsx', 3, '"@lab/service"', 'export-from', '@lab/service', '@types/lab__service'],
+        ['src/view.tsx', 4, '"plain"', 'export-from', 'plain', '@types/plain'],
+        ['src/view.tsx', 5, 'process', 'process', 'process', '@types/node'],
+        ['src/view.tsx', 6, 'process', 'process', 'process', '@types/node'],
+        ['src/view.tsx', 7, 'process', 'process', 'process', '@types/node'],
+        ['src/view.tsx', 12, 'process} />', 'process', 'process', '@types/node'],
+        ['src/view.tsx', 13, 'process', 'process', 'process', '@types/node'],
+      ] as const;
+      expect(result.claims).toEqual(
+        references.map(([file, line, match, reference, specifier, owner]) => {
+          const lines = (file.endsWith('.cts') ? bridge : view).split('\n');
+          const column = (lines[line - 1]?.indexOf(match) ?? -1) + 1;
+          const offset =
+            lines.slice(0, line - 1).reduce((size, row) => size + row.length + 1, 0) + column - 1;
+          return {
+            file,
+            reference,
+            specifier,
+            position: { offset, line, column },
+            owner,
+            declaration: 'index.d.ts',
+          };
+        }),
+      );
+    });
+  }, 15000);
+
+  it('scopes fatal syntax diagnostics and declines declarations that contain syntax errors', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      const provider = packagePath(root, '@types/plain', 'npm');
+      await write(provider, 'package.json', '{"name":"@types/plain","types":"index.d.ts"}');
+      await write(provider, 'index.d.ts', 'export declare const api: string;');
+      await write(root, 'main.ts', 'import { api } from "plain";');
+      await write(root, 'nested/package.json', '{"name":"nested"}');
+      await write(root, 'nested/broken.ts', 'const = ;');
+      await write(root, 'excluded/broken.ts', 'const = ;');
+      await write(root, 'depvitals.config.json', '{"ignorePaths":["excluded"]}');
+      const result = await collectTypeScriptDeclarations(root);
+      expect(result.claims).toMatchObject([{ owner: '@types/plain' }]);
+      await write(provider, 'index.d.ts', 'export declare const api: string; const = ;');
+      await expect(collectTypeScriptDeclarations(root)).resolves.toMatchObject({ claims: [] });
+      await write(root, 'main.ts', 'const = ;');
+      await expect(collectTypeScriptDeclarations(root)).rejects.toThrow(/TypeScript TS.*main\.ts/u);
+    });
+  }, 15000);
+
   it('rejects unsupported compiler identity and outside-root links before loading code', async () => {
     await project(async (root, scratch) => {
       const name = 'typescript';
@@ -183,6 +289,101 @@ describe('isolated TypeScript collection', () => {
       expect(result.stdout).toContain('"schemaVersion": 3');
     });
   });
+
+  it('preserves imported source-read errors while allowing ordinary semantic errors', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"Node16"},"files":["main.ts"]}',
+      );
+      await write(root, 'main.ts', 'import "./helper.js"; const typeError: number = "text";');
+      const helper = join(root, 'helper.ts');
+      await writeFile(helper, Buffer.from([0xc3, 0x28]));
+      await expect(collectTypeScriptDeclarations(root)).rejects.toThrow(
+        /Could not read TypeScript input .*helper\.ts/u,
+      );
+      await writeFile(helper, 'export const safe = true;');
+      await expect(collectTypeScriptDeclarations(root)).resolves.toMatchObject({ claims: [] });
+    });
+  }, 15000);
+
+  it('never reuses a cached compiler API under the digest of changed entry bytes', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(root, 'main.ts', 'export const value = true;');
+      const first = await collectTypeScriptDeclarations(root);
+      expect(first.compiler.entrySha256).toMatch(/^[0-9a-f]{64}$/u);
+      const entry = join(root, 'node_modules/typescript/lib/typescript.js');
+      await appendFile(entry, '\n)');
+      await expect(collectTypeScriptDeclarations(root)).rejects.toThrow(
+        'Could not load the project-local TypeScript 5.9.3 compiler',
+      );
+    });
+  }, 15000);
+
+  it('rejects an outside include and prunes linked directories during local glob expansion', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(root, 'src/main.ts', 'export const value = true;');
+      await write(scratch, 'outside/invalid.ts', 'const = ;');
+      await symlink(join(scratch, 'outside'), join(root, 'linked'), 'junction');
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"Node16"},"include":["src/**/*.ts","../outside/**/*.ts"]}',
+      );
+      await expect(collectTypeScriptDeclarations(root)).rejects.toThrow(
+        'include reaches outside the selected project',
+      );
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"Node16"},"include":["**/*.ts"],"exclude":["node_modules"]}',
+      );
+      await expect(collectTypeScriptDeclarations(root)).resolves.toMatchObject({ claims: [] });
+    });
+  }, 15000);
+
+  it('rejects a linked imported source before reading its outside contents', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"Node16"},"files":["main.ts"]}',
+      );
+      await write(root, 'main.ts', 'import "./helper.js";');
+      const outside = join(scratch, 'outside.ts');
+      await writeFile(outside, Buffer.from([0xc3, 0x28]));
+      await symlink(outside, join(root, 'helper.ts'), 'file');
+      await expect(collectTypeScriptDeclarations(root)).rejects.toThrow(
+        /helper\.ts.*without symlinks/u,
+      );
+    });
+  }, 15000);
+
+  it('detects edits to transitive sources after program creation', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"Node16"},"files":["main.ts"]}',
+      );
+      await write(root, 'main.ts', 'import "./helper.js";');
+      await write(root, 'helper.ts', 'export const count = 1;');
+      const { verifySources } = await openCompilerProgram(root);
+      expect(() => {
+        verifySources();
+      }).not.toThrow();
+      await write(root, 'helper.ts', 'export const count = 2;');
+      expect(() => {
+        verifySources();
+      }).toThrow(/TypeScript source changed during collection: .*helper\.ts/u);
+    });
+  }, 15000);
 
   it('rejects unusable configs and linked project source with actionable errors', async () => {
     await project(async (root, scratch) => {

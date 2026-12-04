@@ -1,12 +1,28 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+import { compileFunction } from 'node:vm';
 
 import type * as TypeScript from 'typescript';
 
-type Compiler = typeof TypeScript;
+type Compiler = typeof TypeScript & {
+  isInExpressionContext(node: TypeScript.Node): boolean;
+  // This entry point is present in the exact supported compiler build.
+  matchFiles(
+    path: string,
+    extensions: readonly string[],
+    excludes: readonly string[] | undefined,
+    includes: readonly string[],
+    caseSensitive: boolean,
+    currentDirectory: string,
+    depth: number | undefined,
+    entries: (path: string) => { files: string[]; directories: string[] },
+    realpath: (path: string) => string,
+  ): readonly string[];
+};
 
 const supportedVersion = '5.9.3';
 export const compilerConfigName = 'tsconfig.json';
@@ -91,8 +107,28 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
 
   let api: Compiler;
   try {
-    api = require(path) as Compiler;
-    if (api.version !== supportedVersion || typeof api.createProgram !== 'function') {
+    // Evaluate the captured bytes of the caller's trusted compiler. Node's path-based CommonJS
+    // cache cannot substitute code from an earlier read of this entry.
+    const module = { exports: {} as unknown };
+    const execute = compileFunction(
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      ['exports', 'require', 'module', '__filename', '__dirname'],
+      { filename: path },
+    ) as (
+      exports: unknown,
+      projectRequire: NodeJS.Require,
+      module: { exports: unknown },
+      filename: string,
+      directory: string,
+    ) => void;
+    execute.call(module.exports, module.exports, createRequire(path), module, path, dirname(path));
+    api = module.exports as Compiler;
+    if (
+      api.version !== supportedVersion ||
+      typeof api.createProgram !== 'function' ||
+      typeof api.matchFiles !== 'function' ||
+      typeof api.isInExpressionContext !== 'function'
+    ) {
       throw new Error('Unexpected compiler API');
     }
   } catch (cause) {
@@ -100,12 +136,13 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
       cause,
     });
   }
+
   return {
     api,
     identity: {
       name: 'typescript',
       version: supportedVersion,
-      entrySha256: createHash('sha256').update(bytes).digest('hex'),
+      entrySha256: sha256(bytes),
     },
   };
 }
@@ -141,7 +178,7 @@ async function readConfig(project: string): Promise<string> {
   }
 }
 
-function failDiagnostic(api: Compiler, diagnostics: readonly TypeScript.Diagnostic[]): void {
+export function failDiagnostic(api: Compiler, diagnostics: readonly TypeScript.Diagnostic[]): void {
   const error = diagnostics.find(({ category }) => category === api.DiagnosticCategory.Error);
   if (error === undefined) return;
   const location = error.file === undefined ? '' : ` in ${error.file.fileName}`;
@@ -163,10 +200,59 @@ function assertProjectSource(project: string, file: string): void {
   }
 }
 
+function scopedConfigHost(api: Compiler, project: string): TypeScript.ParseConfigHost {
+  const caseSensitive = api.sys.useCaseSensitiveFileNames;
+  return {
+    useCaseSensitiveFileNames: caseSensitive,
+    fileExists: (file) => isInside(project, file) && api.sys.fileExists(file),
+    readFile: (file) => {
+      if (!isInside(project, file) || !api.sys.fileExists(file)) return undefined;
+      if (!isInside(project, realpathSync(file))) return undefined;
+      return api.sys.readFile(file);
+    },
+    readDirectory: (root, extensions, excludes, includes, depth) =>
+      api.matchFiles(
+        root,
+        extensions,
+        excludes,
+        includes,
+        caseSensitive,
+        project,
+        depth,
+        (name) => {
+          const directory = resolve(project, name);
+          if (relative(project, directory) !== '' && !isInside(project, directory)) {
+            throw new Error(
+              `tsconfig.json include reaches outside the selected project: ${directory}`,
+            );
+          }
+          const files: string[] = [];
+          const directories: string[] = [];
+          if (
+            lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() &&
+            relative(directory, realpathSync(directory)) === ''
+          ) {
+            for (const entry of readdirSync(directory, { withFileTypes: true })) {
+              if (entry.isDirectory()) directories.push(entry.name);
+              else if (entry.isFile() || entry.isSymbolicLink()) files.push(entry.name);
+            }
+          }
+          return { files, directories };
+        },
+        (name) => name,
+      ),
+  };
+}
+
+function sha256(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
 export async function openCompilerProgram(project: string): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
   readonly program: TypeScript.Program;
+  readonly verifySources: () => void;
 }> {
   const config = await readConfig(project);
   const { api, identity } = loadCompiler(project);
@@ -186,7 +272,7 @@ export async function openCompilerProgram(project: string): Promise<{
   }
   const parsed = api.parseJsonConfigFileContent(
     raw,
-    api.sys,
+    scopedConfigHost(api, project),
     project,
     { noEmit: true, incremental: false, composite: false, traceResolution: false },
     filename,
@@ -205,18 +291,21 @@ export async function openCompilerProgram(project: string): Promise<{
   const host = api.createCompilerHost(parsed.options);
   const compilerReadFile = host.readFile.bind(host);
   const sourceDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const localDirectory = (directory: string): boolean =>
-    relative(project, directory) === '' || isInside(project, directory);
+  const sourceDigests = new Map<string, string>();
+  let readFailure: Error | undefined;
+
+  function localDirectory(directory: string): boolean {
+    if (relative(project, directory) === '') return true;
+    if (!isInside(project, directory) || !api.sys.directoryExists(directory)) return false;
+    return isInside(project, realpathSync(directory));
+  }
 
   host.getCurrentDirectory = () => project;
   host.fileExists = (name) => {
     const file = resolve(project, name);
     return isInside(project, file) && api.sys.fileExists(file);
   };
-  host.directoryExists = (name) => {
-    const directory = resolve(project, name);
-    return localDirectory(directory) && api.sys.directoryExists(directory);
-  };
+  host.directoryExists = (name) => localDirectory(resolve(project, name));
   host.getDirectories = (name) => {
     const directory = resolve(project, name);
     return localDirectory(directory) ? api.sys.getDirectories(directory) : [];
@@ -224,20 +313,36 @@ export async function openCompilerProgram(project: string): Promise<{
   host.readFile = (filename) => {
     const file = resolve(project, filename);
     if (!isInside(project, file)) return undefined;
-    const inModules = relative(project, file).split(sep).includes('node_modules');
-    if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || inModules) {
-      if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;
-      return compilerReadFile(file);
+    try {
+      const inModules = relative(project, file).split(sep).includes('node_modules');
+      if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || inModules) {
+        if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;
+        return compilerReadFile(file);
+      }
+      // TypeScript's getSourceFile calls this reader. Retain the original BOM and bytes for offsets.
+      if (lstatSync(file, { throwIfNoEntry: false }) === undefined) return undefined;
+      assertProjectSource(project, file);
+      const bytes = readFileSync(file);
+      const digest = sha256(bytes);
+      const previous = sourceDigests.get(file);
+      if (previous !== undefined && previous !== digest) {
+        throw new Error('Source changed while building the TypeScript Program');
+      }
+      const text = sourceDecoder.decode(bytes);
+      sourceDigests.set(file, digest);
+      return text;
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      // TypeScript can turn a thrown read into an empty source and a semantic diagnostic.
+      readFailure ??= new Error(`Could not read TypeScript input ${file}: ${message}`, { cause });
+      throw readFailure;
     }
-    // TypeScript's default reader strips the BOM. Authored source positions need the original text.
-    if (lstatSync(file, { throwIfNoEntry: false }) === undefined) return undefined;
-    assertProjectSource(project, file);
-    return sourceDecoder.decode(readFileSync(file));
   };
   host.writeFile = () => {
     throw new Error('The TypeScript collector does not emit files');
   };
   const program = api.createProgram({ rootNames: parsed.fileNames, options: parsed.options, host });
+  if (readFailure !== undefined) throw readFailure;
   failDiagnostic(api, program.getOptionsDiagnostics());
   for (const file of program.getSourceFiles()) {
     if (
@@ -247,6 +352,23 @@ export async function openCompilerProgram(project: string): Promise<{
       assertProjectSource(project, resolve(project, file.fileName));
     }
   }
-  failDiagnostic(api, program.getSyntacticDiagnostics());
-  return { api, identity, program };
+  return {
+    api,
+    identity,
+    program,
+    verifySources: () => {
+      if (readFailure !== undefined) throw readFailure;
+      for (const [file, digest] of sourceDigests) {
+        try {
+          assertProjectSource(project, file);
+          if (sha256(readFileSync(file)) === digest) continue;
+        } catch (cause) {
+          throw new Error(`Could not recheck TypeScript source after collection: ${file}`, {
+            cause,
+          });
+        }
+        throw new Error(`TypeScript source changed during collection: ${file}`);
+      }
+    },
+  };
 }

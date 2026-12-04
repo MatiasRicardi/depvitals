@@ -4,7 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { basename, dirname, resolve } from 'node:path';
 
-import type { Node, SourceFile, Symbol } from 'typescript';
+import type { Identifier, Node, SourceFile, Symbol } from 'typescript';
 
 import { readProjectConfig } from '../config/readProjectConfig.js';
 import { compareStrings, evidencePath, type SourceEvidence } from '../core/evidence.js';
@@ -12,6 +12,7 @@ import { loadPackageScope, loadProjectManifest } from '../scanner/projectManifes
 import { assertReadableRoot, discoverSourceFiles } from '../scanner/sourceFiles.js';
 import {
   compilerConfigName,
+  failDiagnostic,
   localPackage,
   openCompilerProgram,
   type CompilerIdentity,
@@ -19,7 +20,7 @@ import {
 
 export type TypeScriptClaim = {
   readonly file: string;
-  readonly reference: 'import' | 'process';
+  readonly reference: 'import' | 'export-from' | 'import-equals' | 'process';
   readonly specifier: string;
   readonly position: SourceEvidence['position'];
   readonly owner: string;
@@ -33,7 +34,7 @@ export type TypeScriptCollection = {
 };
 
 const declarationExtension = /\.d\.[cm]?ts$/u;
-const sourceExtension = /\.[cm]?ts$/u;
+const sourceExtension = /\.(?:[cm]?ts|tsx)$/u;
 const typeOwner = /^@types\/[a-z0-9][a-z0-9._-]*$/u;
 
 function locateProvider(
@@ -61,12 +62,18 @@ function locateProvider(
 function selectedDeclarations(
   providers: ReadonlyMap<string, string>,
   symbol: Symbol | undefined,
+  usableDeclaration: (file: SourceFile) => boolean,
 ): { owner: string; paths: string[] } | undefined {
   let owner: string | undefined;
   const paths = new Set<string>();
   for (const node of symbol?.getDeclarations() ?? []) {
-    const selected = locateProvider(providers, node.getSourceFile().fileName);
-    if (selected === undefined || (owner !== undefined && owner !== selected.owner)) {
+    const file = node.getSourceFile();
+    const selected = locateProvider(providers, file.fileName);
+    if (
+      selected === undefined ||
+      (owner !== undefined && owner !== selected.owner) ||
+      !usableDeclaration(file)
+    ) {
       return undefined;
     }
     owner = selected.owner;
@@ -97,7 +104,7 @@ export async function collectTypeScriptDeclarations(
   const project = await realpath(requestedRoot);
   const manifest = await loadProjectManifest(project);
   const policy = await readProjectConfig(project);
-  const { api, identity, program } = await openCompilerProgram(project);
+  const { api, identity, program, verifySources } = await openCompilerProgram(project);
   const checker = program.getTypeChecker();
   const providers = new Map<string, string>();
   for (const name of manifest.declaredDependencyNames) {
@@ -108,6 +115,35 @@ export async function collectTypeScriptDeclarations(
 
   const claims: TypeScriptClaim[] = [];
   const owners = new Map([[project, true]]);
+  const declarationSyntax = new Map<SourceFile, boolean>();
+  const usableDeclaration = (file: SourceFile): boolean => {
+    const known = declarationSyntax.get(file);
+    if (known !== undefined) return known;
+    const usable = !program
+      .getSyntacticDiagnostics(file)
+      .some((diagnostic) => diagnostic.category === api.DiagnosticCategory.Error);
+    declarationSyntax.set(file, usable);
+    return usable;
+  };
+
+  function processSymbol(node: Identifier): Symbol | undefined {
+    const parent = node.parent;
+    if (api.isShorthandPropertyAssignment(parent) && parent.name === node) {
+      return checker.getShorthandAssignmentValueSymbol(parent);
+    }
+    if (!api.isInExpressionContext(node)) return undefined;
+    if (api.isPropertyAccessExpression(parent) && parent.name === node) return undefined;
+    if (
+      (api.isJsxSelfClosingElement(parent) ||
+        api.isJsxOpeningElement(parent) ||
+        api.isJsxClosingElement(parent)) &&
+      parent.tagName === node
+    ) {
+      return undefined;
+    }
+    return checker.getSymbolAtLocation(node);
+  }
+
   const files = await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths });
   for (const path of files) {
     if (!sourceExtension.test(path) || declarationExtension.test(path)) continue;
@@ -121,16 +157,38 @@ export async function collectTypeScriptDeclarations(
       continue;
     }
 
+    failDiagnostic(api, program.getSyntacticDiagnostics(file));
     const relative = evidencePath(project, path);
     function visit(node: Node, source: SourceFile): void {
+      if (
+        api.isTypeNode(node) ||
+        api.isInterfaceDeclaration(node) ||
+        (api.isHeritageClause(node) && node.token === api.SyntaxKind.ImplementsKeyword) ||
+        (api.canHaveModifiers(node) &&
+          api
+            .getModifiers(node)
+            ?.some((modifier) => modifier.kind === api.SyntaxKind.DeclareKeyword))
+      ) {
+        return;
+      }
       if (api.isImportDeclaration(node) && api.isStringLiteral(node.moduleSpecifier)) {
         addClaim(source, node.moduleSpecifier, 'import', node.moduleSpecifier.text);
       } else if (
-        api.isPropertyAccessExpression(node) &&
-        api.isIdentifier(node.expression) &&
-        node.expression.text === 'process'
+        api.isExportDeclaration(node) &&
+        node.moduleSpecifier !== undefined &&
+        api.isStringLiteral(node.moduleSpecifier)
       ) {
-        addClaim(source, node.expression, 'process', 'process');
+        addClaim(source, node.moduleSpecifier, 'export-from', node.moduleSpecifier.text);
+      } else if (
+        api.isImportEqualsDeclaration(node) &&
+        api.isExternalModuleReference(node.moduleReference) &&
+        api.isStringLiteral(node.moduleReference.expression)
+      ) {
+        const literal = node.moduleReference.expression;
+        addClaim(source, literal, 'import-equals', literal.text);
+      } else if (api.isIdentifier(node) && node.text === 'process') {
+        const symbol = processSymbol(node);
+        if (symbol !== undefined) addClaim(source, node, 'process', 'process', symbol);
       }
       api.forEachChild(node, (child) => {
         visit(child, source);
@@ -142,8 +200,9 @@ export async function collectTypeScriptDeclarations(
       literal: Node,
       reference: TypeScriptClaim['reference'],
       specifier: string,
+      symbol = checker.getSymbolAtLocation(literal),
     ): void {
-      const declarations = selectedDeclarations(providers, checker.getSymbolAtLocation(literal));
+      const declarations = selectedDeclarations(providers, symbol, usableDeclaration);
       if (declarations === undefined) return;
       const builtin = isBuiltin(specifier);
       if (specifier.startsWith('node:') && !builtin) return;
@@ -164,5 +223,6 @@ export async function collectTypeScriptDeclarations(
 
     visit(file, file);
   }
+  verifySources();
   return { compiler: identity, config: compilerConfigName, claims };
 }
