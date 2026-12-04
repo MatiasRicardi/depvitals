@@ -505,6 +505,7 @@ describe('Step 62: the analysis path has no network or execution capability', ()
     // Step108 adds the internal per-scan root/policy/precedence handoff.
     // Steps 151–152 add the internal root tsconfig reader and extends collector.
     // Step 193 adds the internal, I/O-free Vue script span reader.
+    // Step 195 adds the explicit TypeScript collector, separate from the analysis path.
     expect(modules).toEqual([
       'cli/entry.ts',
       'cli/index.ts',
@@ -515,6 +516,8 @@ describe('Step 62: the analysis path has no network or execution capability', ()
       'cli/notifier/versionCompare.ts',
       'cli/parseCliArgs.ts',
       'cli/runCli.ts',
+      'collector/compiler.ts',
+      'collector/index.ts',
       'config/ignoreDependencies.ts',
       'config/ignorePaths.ts',
       'config/projectConfigError.ts',
