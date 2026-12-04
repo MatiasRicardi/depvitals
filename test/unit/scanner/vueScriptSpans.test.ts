@@ -256,6 +256,16 @@ describe('collectVueScriptSpans', () => {
       "<script>const x = '</script>'; ignored()</script>",
       /Unexpected Vue closing tag/u,
     ],
+    [
+      'duplicate top-level template',
+      '<template><div/></template><script>run()</script><template><p/></template>',
+      /Duplicate Vue template block/u,
+    ],
+    [
+      'duplicate empty or external template',
+      '<template/><template src="./page.html"></template><script>run()</script>',
+      /Duplicate Vue template block/u,
+    ],
     ['duplicate normal', '<script>one()</script><script>two()</script>', /Duplicate Vue script/u],
     [
       'duplicate setup',

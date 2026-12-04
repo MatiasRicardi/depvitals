@@ -394,6 +394,7 @@ function scriptSpans(blocks: readonly ScriptBlock[]): readonly VueScriptSpan[] {
 /** Locate supported inline scripts. Script bodies and inert regions are never interpreted here. */
 export function collectVueScriptSpans(source: string): readonly VueScriptSpan[] {
   const blocks: ScriptBlock[] = [];
+  let hasTemplate = false;
   const boundaries = /<|\{\{/gu;
   for (let match = boundaries.exec(source); match !== null; match = boundaries.exec(source)) {
     const cursor = match.index;
@@ -410,7 +411,11 @@ export function collectVueScriptSpans(source: string): readonly VueScriptSpan[] 
     if (tag === undefined) continue;
     if (tag.closing) throw new VueScriptError('Unexpected Vue closing tag', tag.offset);
     boundaries.lastIndex = tag.end;
-    if (!tag.selfClosing && tag.name === 'template') {
+    if (tag.name === 'template') {
+      if (hasTemplate) throw new VueScriptError('Duplicate Vue template block', tag.offset);
+      hasTemplate = true;
+      if (tag.selfClosing) continue;
+
       const lang = tag.attributes.get('lang');
       boundaries.lastIndex =
         lang === undefined || lang === true || lang === '' || lang === 'html'

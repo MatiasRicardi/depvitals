@@ -172,6 +172,11 @@ describe('Vue source analysis through the compiled CLI', () => {
   });
 
   it.each([
+    [
+      'duplicate-template',
+      '<template/><script>import "ignored";</script><template><div/></template>',
+      'Duplicate Vue template block',
+    ],
     ['unbounded', '<script>const broken = 1;', 'Unterminated Vue <script> block'],
     ['lexical', "<script>const broken = 'unfinished\n</script>", 'Unterminated string literal'],
   ])('keeps stdout empty for %s Vue input in scan and explain', async (_, source, message) => {
