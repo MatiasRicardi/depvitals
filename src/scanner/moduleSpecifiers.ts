@@ -122,12 +122,25 @@ export function collectModuleSpecifiers(
       ? tokenize(source, jsx, typescript, false, true).some((token) => token.moduleSignal === true)
       : (options.module ?? false);
   const occurrences = interpret(tokenize(source, jsx, typescript, module));
+  const positionAt = createSourcePositioner(source);
+  return occurrences.map(({ specifier, kind, offset }) => ({
+    specifier,
+    kind,
+    position: positionAt(offset),
+  }));
+}
+
+/**
+ * Map ascending UTF-16 offsets to source positions with one forward pass.
+ * Callers supply offsets of tokens, outside CRLF pairs.
+ */
+export function createSourcePositioner(
+  source: string,
+): (offset: number) => SourceEvidence['position'] {
   let cursor = 0;
   let line = 1;
   let column = 1;
-  // Interpreter output is in literal encounter order. Each original UTF-16 unit is visited at
-  // most once, except a bounded CRLF lookahead; no per-occurrence prefix/suffix scan is needed.
-  return occurrences.map(({ specifier, kind, offset }) => {
+  return (offset) => {
     while (cursor < offset) {
       const character = source[cursor++];
       if (character === '\r') {
@@ -141,8 +154,8 @@ export function collectModuleSpecifiers(
         column++;
       }
     }
-    return { specifier, kind, position: { offset, line, column } };
-  });
+    return { offset, line, column };
+  };
 }
 
 /* -------------------------------------------------------------------------- */

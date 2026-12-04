@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Scan supported inline JavaScript and TypeScript in Vue 3 single-file components.
+  Report Vue dependency evidence with its original source position in scan and explain output.
+
 ## [0.7.0]
 
 ### Added

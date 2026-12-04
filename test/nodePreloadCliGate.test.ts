@@ -290,6 +290,10 @@ describe('frozen F1 Node preload controls', () => {
                 schemaVersion: 3,
                 project: { root },
                 tool: { name: 'depvitals', version },
+                scope: {
+                  ...expected.scope,
+                  sourceExtensions: [...expected.scope.sourceExtensions, '.vue'],
+                },
               },
               null,
               2,

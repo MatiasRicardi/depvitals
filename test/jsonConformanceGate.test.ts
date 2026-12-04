@@ -344,7 +344,11 @@ function assertCompiled(root: string, expected: Report, exit: number, query?: st
   const actual: unknown = JSON.parse(result.stdout);
   checkSchema(actual);
   checkSemantics(actual);
-  expect(result.stdout).toBe(JSON.stringify(expected, null, 2) + '\n');
+  const currentScope = {
+    ...expected.scope,
+    sourceExtensions: [...expected.scope.sourceExtensions, '.vue'],
+  };
+  expect(result.stdout).toBe(JSON.stringify({ ...expected, scope: currentScope }, null, 2) + '\n');
   expect(compiled(root, query, diagnostics)).toEqual(result);
 }
 

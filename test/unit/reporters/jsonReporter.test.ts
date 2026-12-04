@@ -36,7 +36,7 @@ const version = (
   }
 ).version;
 const expectedScope = {
-  sourceExtensions: ['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx'],
+  sourceExtensions: ['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx', '.vue'],
   excludedDirectories: [
     '.cache',
     '.git',
@@ -76,7 +76,13 @@ function example(name: string, root: string): JsonReport {
   const expected = JSON.parse(
     readFileSync(new URL(`../../../schemas/examples/${name}.json`, import.meta.url), 'utf8'),
   ) as JsonReport;
-  return { ...expected, schemaVersion: 3, tool: { name: 'depvitals', version }, project: { root } };
+  return {
+    ...expected,
+    schemaVersion: 3,
+    tool: { name: 'depvitals', version },
+    project: { root },
+    scope: { ...expected.scope, sourceExtensions: [...expected.scope.sourceExtensions, '.vue'] },
+  };
 }
 function freezeDeep(value: unknown): void {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;

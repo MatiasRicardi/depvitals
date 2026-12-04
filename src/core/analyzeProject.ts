@@ -48,7 +48,7 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, extname } from 'node:path';
 
 import {
   loadPackageScope,
@@ -59,11 +59,14 @@ import {
 import { discoverSourceFiles } from '../scanner/sourceFiles.js';
 import {
   collectModuleSpecifiers,
+  createSourcePositioner,
+  ModuleSpecifierError,
   hasJsxTagHint,
   type PositionedModuleSpecifierOccurrence,
 } from '../scanner/moduleSpecifiers.js';
 import { classifyPackageSpecifier, isPackageSelfReference } from '../scanner/packageSpecifier.js';
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
+import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import type { ScanContext } from './scanContext.js';
 import {
@@ -370,10 +373,19 @@ async function collectUsage(
     ],
   ]);
 
+  let sourceFilesScanned = 0;
   let nestedPackageSourceFiles = 0;
   for (const file of sourceFiles) {
-    const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
-    const occurrences = await readAndExtract(file, scope.packageType);
+    const directory = dirname(file);
+    const isVue = extname(file) === '.vue';
+    // Vue eligibility is independent of package type. Inert components do not select a manifest.
+    const nodeScope = isVue
+      ? undefined
+      : await packageScopeForDirectory(directory, scopeByDirectory);
+    const occurrences = await readAndExtract(file, nodeScope?.packageType, isVue);
+    if (occurrences === undefined) continue;
+    const scope = nodeScope ?? (await packageScopeForDirectory(directory, scopeByDirectory));
+    sourceFilesScanned += 1;
     if (scope.nested) nestedPackageSourceFiles += 1;
     const relativeFile = evidencePath(manifest.root, file);
 
@@ -414,7 +426,7 @@ async function collectUsage(
     sourceUsedNames,
     usedNames: new Set(evidence.keys()),
     evidence,
-    sourceFilesScanned: sourceFiles.length,
+    sourceFilesScanned,
     nestedPackageSourceFiles,
   };
 }
@@ -526,14 +538,15 @@ async function packageScopeForDirectory(
  * Read a discovered source file and extract its statically known specifiers.
  *
  * A filesystem read failure becomes {@link AnalysisError} with code `unreadable-source`; a lexical
- * failure from the specifier extractor becomes {@link AnalysisError} with code `invalid-source`. Both
+ * or structural failure from the source extractor becomes {@link AnalysisError} with code `invalid-source`. Both
  * preserve the original error as `cause` and include the affected path, so a broken file never
  * yields a partial result or a misleading "clean" analysis.
  */
 async function readAndExtract(
   file: string,
   packageType: string | undefined,
-): Promise<readonly PositionedModuleSpecifierOccurrence[]> {
+  isVue: boolean,
+): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
   let source: string;
 
   try {
@@ -578,14 +591,14 @@ async function readAndExtract(
   }
 
   try {
-    const occurrences = collectModuleSpecifiers(source, {
+    if (isVue) return collectVueModuleSpecifiers(source);
+    return collectModuleSpecifiers(source, {
       jsx: usesJsxSyntax(file, source),
       typescript: /\.(?:[cm]?ts|tsx)$/u.test(file),
       module: sourceModuleMode(file, packageType),
     });
-    return occurrences;
   } catch (error) {
-    if (error instanceof Error && error.name === 'ModuleSpecifierError') {
+    if (error instanceof ModuleSpecifierError || error instanceof VueScriptError) {
       throw new AnalysisError(
         `Source file ${file} could not be analyzed: ${messageOf(error)}`,
         'invalid-source',
@@ -595,6 +608,29 @@ async function readAndExtract(
 
     throw error;
   }
+}
+
+/**
+ * Run each nonempty inline Vue script in module mode and keep original component positions.
+ * Undefined means no eligible body. An empty occurrence list still counts as scanned.
+ */
+function collectVueModuleSpecifiers(
+  source: string,
+): readonly PositionedModuleSpecifierOccurrence[] | undefined {
+  const spans = collectVueScriptSpans(source);
+  if (spans.length === 0) return undefined;
+
+  const positionAt = createSourcePositioner(source);
+  return spans.flatMap(({ start, end, language }) =>
+    collectModuleSpecifiers(source.slice(start, end), {
+      module: true,
+      typescript: language === 'ts',
+      jsx: false,
+    }).map((occurrence) => ({
+      ...occurrence,
+      position: positionAt(start + occurrence.position.offset),
+    })),
+  );
 }
 
 /**

@@ -258,7 +258,7 @@ export function verifyReviewedBaseline(receipt, review) {
 }
 
 const categories = ['unusedDependencies', 'unusedDevDependencies', 'missingDependencies'];
-const sourceExtensions = ['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx'];
+const sourceExtensions = ['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx', '.vue'];
 
 /** Only the independently selected F1 removals are applied to the reviewed baseline. */
 function targetExpectations(catalog, review, target) {
