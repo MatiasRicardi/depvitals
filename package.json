@@ -37,7 +37,8 @@
     "schemas"
   ],
   "bin": {
-    "depvitals": "./dist/cli/index.js"
+    "depvitals": "./dist/cli/index.js",
+    "depvitals-collect-typescript": "./dist/collector/index.js"
   },
   "sideEffects": false,
   "publishConfig": {
