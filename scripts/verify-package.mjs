@@ -105,8 +105,11 @@ const REQUIRED_FILES = [
   'package/README.md',
   'package/LICENSE',
   'package/dist/cli/index.js',
+  'package/dist/collector/artifact.js',
+  'package/dist/collector/collect.js',
   'package/dist/collector/compiler.js',
   'package/dist/collector/index.js',
+  'package/dist/collector/inputs.js',
   'package/dist/config/readProjectConfig.js',
   'package/dist/config/readRootTsconfig.js',
   'package/dist/detectors/typescriptConfig.js',
@@ -838,7 +841,8 @@ async function main() {
     check('installed package stays ESM', installedManifest.type === 'module');
     check(
       'installed executable metadata is supported',
-      installedManifest.bin?.depvitals === './dist/cli/index.js',
+      installedManifest.bin?.depvitals === './dist/cli/index.js' &&
+        installedManifest.bin?.['depvitals-collect-typescript'] === './dist/collector/index.js',
     );
     check(
       'installed Node minimum matches project',
@@ -1314,6 +1318,23 @@ require('real');`,
     // 5. Invoke the installed executable.
     const binPath = resolveInstalledBin(consumerDir);
     check('installed executable exists', existsSync(binPath));
+
+    const collectorBin = join(
+      consumerDir,
+      'node_modules',
+      '.bin',
+      process.platform === 'win32'
+        ? 'depvitals-collect-typescript.cmd'
+        : 'depvitals-collect-typescript',
+    );
+    const collectorUsage = runInstalledCli(collectorBin, consumerDir, []);
+    check(
+      'installed collector has its own executable and rejects missing arguments',
+      collectorUsage.status === 1 &&
+        collectorUsage.stdout === '' &&
+        collectorUsage.stderr.includes('depvitals-collect-typescript <project> --output <path>'),
+      collectorUsage.stderr,
+    );
 
     console.log('\nValidating the installed CLI...');
 

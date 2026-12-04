@@ -1,0 +1,102 @@
+/** Data-only input selection and fingerprinting shared by the collector and future artifact reader. */
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+
+import { readProjectConfig } from '../config/readProjectConfig.js';
+import { compareStrings, evidencePath } from '../core/evidence.js';
+import {
+  loadPackageScope,
+  loadProjectManifest,
+  type ProjectManifest,
+} from '../scanner/projectManifest.js';
+import { assertReadableRoot, discoverSourceFiles } from '../scanner/sourceFiles.js';
+import { isPortableEvidencePath } from './artifact.js';
+
+export const compilerConfigName = 'tsconfig.json';
+
+export type TypeScriptInputs = {
+  readonly project: string;
+  readonly manifest: ProjectManifest;
+  readonly configBytes: Buffer;
+  readonly sources: readonly string[];
+  readonly fileDigests: ReadonlyMap<string, string>;
+  readonly inputSha256: string;
+};
+
+export function sha256(bytes: Buffer | string): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+async function readRegularFile(file: string): Promise<Buffer> {
+  if (!(await lstat(file)).isFile() || relative(file, await realpath(file)) !== '') {
+    throw new Error(`TypeScript evidence input must be a regular file without symlinks: ${file}`);
+  }
+  return readFile(file);
+}
+
+export async function readCompilerConfig(project: string): Promise<Buffer> {
+  try {
+    if (!(await readdir(project)).includes(compilerConfigName)) {
+      throw new Error('Missing root tsconfig.json');
+    }
+    return await readRegularFile(join(project, compilerConfigName));
+  } catch (cause) {
+    throw new Error('Select a project with a regular root tsconfig.json', { cause });
+  }
+}
+
+export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScriptInputs> {
+  const requestedRoot = resolve(projectRoot);
+  await assertReadableRoot(requestedRoot);
+  const project = await realpath(requestedRoot);
+  const fileDigests = new Map<string, string>();
+
+  async function captureText(file: string): Promise<string> {
+    const bytes = await readRegularFile(file);
+    fileDigests.set(file, sha256(bytes));
+    return bytes.toString('utf8');
+  }
+
+  const manifest = await loadProjectManifest(project, captureText);
+  const policy = await readProjectConfig(project, captureText);
+  const configBytes = await readCompilerConfig(project);
+  fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
+
+  const ownership = new Map([[project, true]]);
+  async function belongsToRoot(directory: string): Promise<boolean> {
+    const known = ownership.get(directory);
+    if (known !== undefined) return known;
+    const owned =
+      (await loadPackageScope(directory, captureText)) === undefined &&
+      (await belongsToRoot(dirname(directory)));
+    ownership.set(directory, owned);
+    return owned;
+  }
+
+  const sources: string[] = [];
+  for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
+    if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || /\.d\.[cm]?ts$/u.test(file)) continue;
+    if (!(await belongsToRoot(dirname(file)))) continue;
+    sources.push(file);
+    fileDigests.set(file, sha256(await readRegularFile(file)));
+  }
+
+  const entries = [...fileDigests].map(([file, digest]) => {
+    const path = evidencePath(project, file);
+    if (!isPortableEvidencePath(path)) {
+      throw new Error(`TypeScript evidence input has a non-portable path: ${path}`);
+    }
+    return [path, digest] as const;
+  });
+  entries.sort(([left], [right]) => compareStrings(left, right));
+
+  return {
+    project,
+    manifest,
+    configBytes,
+    sources,
+    fileDigests,
+    inputSha256: sha256(JSON.stringify(entries)),
+  };
+}
