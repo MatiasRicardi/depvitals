@@ -74,6 +74,17 @@ const source = [
   'const { value: destructured }: typeof process = process;',
   'const product = factory.function * process;',
   'for (let counter: typeof process = process; false;) {}',
+  'for (const arg of enabled ? [] : process.argv) {}',
+  'for (const key in enabled ? {} : process.env) {}',
+  'while (false) { break; } process.cwd();',
+  'while (false) { continue; } process.cwd();',
+  'settings.type',
+  'process.argv;',
+  'obj.const',
+  'process.cwd();',
+  'const process = 1;',
+  'process: while (false) { continue process; }',
+  'for (const key in first, enabled ? {} : process.env) {}',
 ].join('\r\n');
 
 type Claim = TypeScriptEvidence['claims'][number];
@@ -126,6 +137,13 @@ const claims: readonly Claim[] = [
   claim(36, '= ', 'process', 'process'),
   claim(37, '* ', 'process', 'process'),
   claim(38, '= ', 'process', 'process'),
+  claim(39, ': ', 'process', 'process'),
+  claim(40, ': ', 'process', 'process'),
+  claim(41, '} ', 'process', 'process'),
+  claim(42, '} ', 'process', 'process'),
+  claim(44, '', 'process', 'process'),
+  claim(46, '', 'process', 'process'),
+  claim(49, ': ', 'process', 'process'),
 ];
 
 function envelope(
@@ -362,6 +380,8 @@ describe('version 1 TypeScript evidence reader', () => {
         claim(33, 'typeof ', 'process', 'process'),
         claim(36, '}: typeof ', 'process', 'process'),
         claim(38, 'typeof ', 'process', 'process'),
+        claim(47, 'const ', 'process', 'process'),
+        claim(48, 'continue ', 'process', 'process'),
       ];
       for (const variant of variants) {
         await writeFile(path, bytes({ ...artifact, claims: [variant] }));

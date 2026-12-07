@@ -1915,21 +1915,24 @@ function tokenize(
             following === ':' &&
             (conditional === undefined || !atLexicalDepth(conditional)) &&
             atVariableStatementStart(frame);
+          const preceding = tokens[tokens.length - 1];
           const functionKeyword = tokens[tokens.length - 2];
           const isGeneratorName =
-            isPunct(tokens[tokens.length - 1], '*') &&
+            isPunct(preceding, '*') &&
             functionKeyword?.kind === 'identifier' &&
             functionKeyword.value === 'function' &&
             !functionKeyword.propertyName;
           const isNamedBinding =
             isGeneratorName ||
-            (prevKind === 'identifier' &&
+            (preceding?.kind === 'identifier' &&
+              preceding.propertyName !== true &&
               ['const', 'var', 'let', 'class', 'function', 'import', 'interface', 'type'].includes(
-                previousIdentifier ?? '',
+                preceding.value,
               ));
           const isJumpLabel =
             !tokenLineBreakBefore &&
-            (previousIdentifier === 'break' || previousIdentifier === 'continue');
+            preceding?.kind === 'identifier' &&
+            preceding.restrictedStatement === 'jump';
           const isDeclarator = variable?.bindingStart === tokens.length && atLexicalDepth(variable);
           if (!(isMemberDeclaration || isLabel || isNamedBinding || isJumpLabel || isDeclarator)) {
             evidenceReference = 'process';
@@ -2073,7 +2076,8 @@ function tokenize(
         collectEvidenceReferences &&
         variable !== undefined &&
         variable.annotationArgumentsEnd === undefined &&
-        atLexicalDepth(variable)
+        atLexicalDepth(variable) &&
+        !(parameter?.forPhase === 'iteration' && atLexicalDepth(parameter.depth))
       ) {
         typeAnnotation = startTypeDeclaration('variable', 'type');
         inType = true;
