@@ -68,6 +68,15 @@ export async function readTypeScriptEvidence(
         throw new Error(`undeclared owner ${owner}`);
       }
     }
+    // Re-discover as well as re-hash so additions and removals can invalidate this read.
+    // This is an observed consistency check, not an atomic filesystem snapshot.
+    const current = await readTypeScriptInputs(projectRoot);
+    await inputs.verifyRoot();
+    if (current.inputSha256 !== inputs.inputSha256) {
+      throw new Error(
+        'project inputs changed during validation. Regenerate the artifact for this project',
+      );
+    }
     return artifact;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);

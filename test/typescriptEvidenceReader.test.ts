@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import type * as fs from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { typeScriptEvidenceByteLimit } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
@@ -11,6 +12,27 @@ import {
   readTypeScriptEvidence,
   type TypeScriptEvidence,
 } from '../src/scanner/typescriptEvidence.js';
+
+const readHooks = vi.hoisted(() => ({
+  beforeRealpath: undefined as ((path: string) => Promise<void>) | undefined,
+  afterRead: undefined as ((path: string) => Promise<void>) | undefined,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return {
+    ...actual,
+    realpath: async (path: string): Promise<string> => {
+      await readHooks.beforeRealpath?.(path);
+      return actual.realpath(path);
+    },
+    readFile: async (path: string, encoding?: BufferEncoding): Promise<string | Buffer> => {
+      const result = await actual.readFile(path, encoding);
+      await readHooks.afterRead?.(path);
+      return result;
+    },
+  };
+});
 
 const file = 'src/main.tsx';
 const source = [
@@ -224,6 +246,48 @@ describe('version 1 TypeScript evidence reader', () => {
       await expect(readTypeScriptEvidence(other, path)).rejects.toThrow('fingerprint changed');
     });
   });
+
+  it('rejects a root replaced by a link between directory selection and canonicalization', async () => {
+    await fixture(async (root, path, _artifact, scratch) => {
+      readHooks.beforeRealpath = async (selected) => {
+        if (selected !== root) return;
+        readHooks.beforeRealpath = undefined;
+        const moved = join(scratch, 'moved-project');
+        await rename(root, moved);
+        await symlink(moved, root, 'junction');
+      };
+      try {
+        await expect(readTypeScriptEvidence(root, path)).rejects.toThrow(
+          'selected project root changed',
+        );
+      } finally {
+        readHooks.beforeRealpath = undefined;
+      }
+    });
+  });
+
+  it.each(['edit', 'add', 'delete'] as const)(
+    'rejects an input %s after the reader has captured the original source bytes',
+    async (change) => {
+      await fixture(async (root, path) => {
+        const sourcePath = join(root, file);
+        readHooks.afterRead = async (selected) => {
+          if (selected !== sourcePath) return;
+          readHooks.afterRead = undefined;
+          if (change === 'edit') await writeFile(sourcePath, 'export {};');
+          if (change === 'add') await writeFile(join(root, 'src/added.ts'), 'export {};');
+          if (change === 'delete') await rm(sourcePath);
+        };
+        try {
+          await expect(readTypeScriptEvidence(root, path)).rejects.toThrow(
+            'project inputs changed during validation',
+          );
+        } finally {
+          readHooks.afterRead = undefined;
+        }
+      });
+    },
+  );
 
   it('rejects linked, excluded or nested claim paths and undeclared owners', async () => {
     await fixture(async (root, path, artifact) => {

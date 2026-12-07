@@ -22,6 +22,7 @@ export type TypeScriptInputs = {
   readonly sources: readonly string[];
   readonly fileDigests: ReadonlyMap<string, string>;
   readonly inputSha256: string;
+  readonly verifyRoot: () => Promise<void>;
 };
 
 export function sha256(bytes: Buffer | string): string {
@@ -51,8 +52,23 @@ export async function readTypeScriptInputs(
   inspectSource?: (file: string, bytes: Buffer, packageType: string | undefined) => void,
 ): Promise<TypeScriptInputs> {
   const requestedRoot = resolve(projectRoot);
-  await assertReadableRoot(requestedRoot);
+  const selected = await assertReadableRoot(requestedRoot);
   const project = await realpath(requestedRoot);
+  async function verifyRoot(): Promise<void> {
+    const paths =
+      relative(requestedRoot, project) === '' ? [requestedRoot] : [project, requestedRoot];
+    for (const path of paths) {
+      const info = await lstat(path);
+      if (!info.isDirectory() || info.dev !== selected.dev || info.ino !== selected.ino) {
+        throw new Error(
+          `selected project root changed during TypeScript evidence validation: ${requestedRoot}`,
+        );
+      }
+    }
+  }
+
+  // The directory reached by realpath must match the one selected before canonicalization.
+  await verifyRoot();
   const fileDigests = new Map<string, string>();
 
   async function captureText(file: string): Promise<string> {
@@ -96,6 +112,7 @@ export async function readTypeScriptInputs(
   });
   entries.sort(([left], [right]) => compareStrings(left, right));
 
+  await verifyRoot();
   return {
     project,
     manifest,
@@ -103,5 +120,6 @@ export async function readTypeScriptInputs(
     sources,
     fileDigests,
     inputSha256: sha256(JSON.stringify(entries)),
+    verifyRoot,
   };
 }

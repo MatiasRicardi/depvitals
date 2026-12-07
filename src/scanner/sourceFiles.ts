@@ -143,7 +143,9 @@ export async function discoverSourceFiles(
  * symlinked root is rejected instead of being traversed, keeping the "never follow symlinks"
  * contract consistent from the entry point down.
  */
-export async function assertReadableRoot(root: string): Promise<void> {
+export async function assertReadableRoot(
+  root: string,
+): Promise<{ readonly dev: number; readonly ino: number }> {
   try {
     const info = await lstat(root);
 
@@ -160,6 +162,7 @@ export async function assertReadableRoot(root: string): Promise<void> {
         'not-a-directory',
       );
     }
+    return info;
   } catch (error) {
     if (error instanceof SourceFilesError) {
       throw error;
