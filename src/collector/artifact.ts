@@ -4,7 +4,7 @@ import type { TypeScriptClaim, TypeScriptCollection } from './collect.js';
 
 export const typeScriptEvidenceByteLimit = 8 * 1024 * 1024;
 export const typeScriptEvidenceClaimLimit = 50_000;
-const textLimit = 1024;
+export const typeScriptEvidenceTextLimit = 1024;
 const digestPattern = /^[0-9a-f]{64}$/u;
 
 /** Recognize the envelope emitted by this command before replacing an existing output. */
@@ -46,14 +46,14 @@ export function isTypeScriptEvidenceOutput(bytes: Buffer): boolean {
 
 export function isPortableEvidencePath(path: string): boolean {
   return (
-    Buffer.byteLength(path) <= textLimit &&
+    Buffer.byteLength(path) <= typeScriptEvidenceTextLimit &&
     // eslint-disable-next-line no-control-regex -- Portable paths exclude control characters.
     !/[\\:\u0000-\u001f\u007f-\u009f]/u.test(path) &&
     path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
   );
 }
 
-function compareClaims(left: TypeScriptClaim, right: TypeScriptClaim): number {
+export function compareTypeScriptClaims(left: TypeScriptClaim, right: TypeScriptClaim): number {
   return (
     compareStrings(left.file, right.file) ||
     left.position.offset - right.position.offset ||
@@ -62,6 +62,10 @@ function compareClaims(left: TypeScriptClaim, right: TypeScriptClaim): number {
     compareStrings(left.owner, right.owner) ||
     compareStrings(left.declaration, right.declaration)
   );
+}
+
+export function sameTypeScriptOccurrence(left: TypeScriptClaim, right: TypeScriptClaim): boolean {
+  return left.file === right.file && left.position.offset === right.position.offset;
 }
 
 function encodeClaim(claim: TypeScriptClaim): string {
@@ -77,7 +81,7 @@ function encodeClaim(claim: TypeScriptClaim): string {
     !/\.d\.[cm]?ts$/u.test(declaration) ||
     !/^@types\/[a-z0-9][a-z0-9._-]*$/u.test(owner) ||
     specifier === '' ||
-    Buffer.byteLength(specifier) > textLimit ||
+    Buffer.byteLength(specifier) > typeScriptEvidenceTextLimit ||
     ![offset, line, column].every(Number.isSafeInteger) ||
     offset < 0 ||
     line < 1 ||
@@ -119,16 +123,12 @@ export function encodeTypeScriptEvidence(
   let size = Buffer.byteLength(start) + Buffer.byteLength(end);
   let previous: TypeScriptClaim | undefined;
 
-  for (const claim of [...claims].sort(compareClaims)) {
+  for (const claim of [...claims].sort(compareTypeScriptClaims)) {
     if (previous !== undefined) {
-      if (compareClaims(previous, claim) === 0) {
+      if (compareTypeScriptClaims(previous, claim) === 0) {
         throw new Error(`Duplicate TypeScript attribution for ${claim.file}`);
       }
-      if (
-        previous.file === claim.file &&
-        previous.position.offset === claim.position.offset &&
-        previous.owner !== claim.owner
-      ) {
+      if (sameTypeScriptOccurrence(previous, claim) && previous.owner !== claim.owner) {
         throw new Error(`Conflicting TypeScript declaration owners for ${claim.file}`);
       }
     }

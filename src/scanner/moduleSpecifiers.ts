@@ -130,6 +130,87 @@ export function collectModuleSpecifiers(
   }));
 }
 
+type TypeScriptReference =
+  | { readonly reference: 'import' | 'export-from' | 'import-equals'; readonly specifier: string }
+  | { readonly reference: 'process'; readonly specifier: 'process' };
+
+/** Match evidence to lexical source occurrences. Provider and symbol binding are compiler attestations. */
+export function collectTypeScriptReferences(
+  source: string,
+  jsx: boolean,
+  module: boolean,
+): ReadonlyMap<number, TypeScriptReference> {
+  const tokens = tokenize(source, jsx, true, module, false, true);
+  const references = new Map<number, TypeScriptReference>();
+  const bindingNames = new Set<number>();
+  let delimiters: ReadonlyMap<number, number> | undefined;
+  const closingDelimiter = (index: number): number | undefined => {
+    delimiters ??= indexClosingDelimiters(tokens);
+    return delimiters.get(index);
+  };
+  const recordBinding = (name: Extract<Token, { kind: 'identifier' }>): boolean => {
+    if (name.value === 'process') bindingNames.add(name.offset);
+    return false;
+  };
+  let clauseEnd = -1;
+  for (const [index, token] of tokens.entries()) {
+    for (const { start, end } of token.signatureContext?.requireScope?.bindings ?? []) {
+      bindingMatches(tokens, start, end, closingDelimiter, recordBinding);
+    }
+    if (token.kind !== 'identifier' || token.offset <= clauseEnd) continue;
+    if (!token.propertyName && ['const', 'let', 'var'].includes(token.value)) {
+      const start = index + 1;
+      if (isPunct(tokens[start], '{') || isPunct(tokens[start], '[')) {
+        const end = closingDelimiter(start);
+        if (end !== undefined)
+          bindingMatches(tokens, start, end + 1, closingDelimiter, recordBinding);
+      }
+    }
+    if (token.evidenceReference === 'process' && !bindingNames.has(token.offset)) {
+      references.set(token.offset, { reference: 'process', specifier: 'process' });
+    } else if (token.evidenceReference === 'import') {
+      const assignment = importEqualsSource(tokens, index);
+      const next = tokens[index + 1];
+      const from = importSourceIndex(tokens, index);
+      const literal = assignment ?? (next?.kind === 'string' ? next : tokens[from ?? -1]);
+      if (literal?.kind === 'string') {
+        clauseEnd = literal.offset;
+        references.set(literal.offset, {
+          reference: assignment === undefined ? 'import' : 'import-equals',
+          specifier: literal.value,
+        });
+      }
+    } else if (token.evidenceReference === 'export') {
+      const literal = tokens[exportSourceIndex(tokens, index) ?? -1];
+      if (literal?.kind === 'string') {
+        clauseEnd = literal.offset;
+        references.set(literal.offset, { reference: 'export-from', specifier: literal.value });
+      } else {
+        const opening = index + (isIdentifier(tokens[index + 1], 'type') ? 2 : 1);
+        if (isPunct(tokens[opening], '{')) {
+          clauseEnd = tokens[closingDelimiter(opening) ?? -1]?.offset ?? -1;
+        }
+      }
+    }
+  }
+  return references;
+}
+
+function importEqualsSource(tokens: readonly Token[], index: number): StringToken | undefined {
+  let binding = index + 1;
+  if (isIdentifier(tokens[binding], 'type') && tokens[binding + 1]?.kind === 'identifier')
+    binding++;
+  if (
+    tokens[binding]?.kind !== 'identifier' ||
+    !isPunct(tokens[binding + 1], '=') ||
+    !isIdentifier(tokens[binding + 2], 'require') ||
+    !isPunct(tokens[binding + 3], '(')
+  ) {
+    return undefined;
+  }
+  return soleStringSpecifier(tokens, binding + 4);
+}
+
 /**
  * Map ascending UTF-16 offsets to source positions with one forward pass.
  * Callers supply offsets of tokens, outside CRLF pairs.
@@ -183,6 +264,7 @@ type Token = {
       readonly kind: 'identifier';
       readonly value: string;
       readonly propertyName?: boolean;
+      readonly evidenceReference?: 'import' | 'export' | 'process';
       readonly restrictedStatement?: 'jump' | 'debugger';
       readonly offset: number;
       readonly endOffset: number;
@@ -377,6 +459,7 @@ function tokenize(
   typescript: boolean,
   module: boolean,
   detectModule = false,
+  collectEvidenceReferences = false,
 ): readonly Token[] {
   const tokens: Token[] = [];
   const typeArgumentBounds = new Map<number, number | null>();
@@ -1606,7 +1689,7 @@ function tokenize(
       const nextSignificant = skipTrivia(source, i, n);
       const parameter = parameterContexts[parameterContexts.length - 1];
       if (
-        (value === 'let' || value === 'var') &&
+        (value === 'let' || value === 'var' || (collectEvidenceReferences && value === 'const')) &&
         !inType &&
         !isMemberName &&
         !insideClassBody() &&
@@ -1797,6 +1880,41 @@ function tokenize(
             ? 'jump'
             : 'debugger'
           : undefined;
+      let evidenceReference: 'import' | 'export' | 'process' | undefined;
+      if (collectEvidenceReferences && !isMemberName && !inType) {
+        if (atRoot && (value === 'import' || value === 'export')) {
+          evidenceReference = value;
+        } else if (value === 'process' && singleArrowContext === undefined) {
+          const following = source[nextSignificant];
+          const isMemberDeclaration =
+            following !== undefined &&
+            ([':', '(', '=', '<', '?', '!'].includes(following) ||
+              (insideClassBody() && [';', '}'].includes(following))) &&
+            atMethodContainer() &&
+            memberDeclarationHead(
+              tokens,
+              tokens.length,
+              insideClassBody(),
+              currentClass()?.member?.start,
+            ) !== undefined;
+          const isLabel =
+            following === ':' &&
+            (conditional === undefined || !atLexicalDepth(conditional)) &&
+            atVariableStatementStart(frame);
+          const isNamedBinding =
+            prevKind === 'identifier' &&
+            ['const', 'var', 'let', 'class', 'function', 'import', 'interface', 'type'].includes(
+              previousIdentifier ?? '',
+            );
+          const isJumpLabel =
+            !tokenLineBreakBefore &&
+            (previousIdentifier === 'break' || previousIdentifier === 'continue');
+          const isDeclarator = variable?.bindingStart === tokens.length && atLexicalDepth(variable);
+          if (!(isMemberDeclaration || isLabel || isNamedBinding || isJumpLabel || isDeclarator)) {
+            evidenceReference = 'process';
+          }
+        }
+      }
       emit({
         kind: 'identifier',
         value,
@@ -1807,6 +1925,7 @@ function tokenize(
           ? { requireScope: requireScopes[requireScopes.length - 1] }
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
+        ...(evidenceReference === undefined ? {} : { evidenceReference }),
         ...(restrictedStatement === undefined ? {} : { restrictedStatement }),
         ...(moduleSignal ? { moduleSignal: true } : {}),
       });
@@ -4598,7 +4717,13 @@ function interpret(tokens: readonly Token[]): OffsetModuleSpecifierOccurrence[] 
       const owner = path[index];
       if (owner !== undefined) {
         shadowed ||= owner.bindings.some((range) =>
-          bindingHasRequire(tokens, range.start, range.end, closingDelimiter),
+          bindingMatches(
+            tokens,
+            range.start,
+            range.end,
+            closingDelimiter,
+            (name) => name.value === 'require',
+          ),
         );
         resolvedRequireScopes.set(owner, shadowed);
       }
@@ -4899,11 +5024,12 @@ function handleRequire(
 }
 
 /** Inspect binding targets only, skipping property keys, types and initializer expressions. */
-function bindingHasRequire(
+function bindingMatches(
   tokens: readonly Token[],
   start: number,
   end: number,
   closingDelimiter: (openIndex: number) => number | undefined,
+  matches: (name: Extract<Token, { kind: 'identifier' }>) => boolean,
 ): boolean {
   const targets = [{ start, end }];
   while (targets.length > 0) {
@@ -4926,11 +5052,11 @@ function bindingHasRequire(
     if (token?.kind === 'identifier') {
       const next = tokens[index + 1];
       if (
-        token.value === 'require' &&
         (index + 1 >= target.end ||
           isPunct(next, ',') ||
           isPunct(next, '?') ||
-          (next?.kind === 'punct' && next.operator === 'assignment'))
+          (next?.kind === 'punct' && next.operator === 'assignment')) &&
+        matches(token)
       ) {
         return true;
       }

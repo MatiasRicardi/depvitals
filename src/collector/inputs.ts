@@ -1,4 +1,4 @@
-/** Data-only input selection and fingerprinting shared by the collector and future artifact reader. */
+/** Data-only input selection and fingerprinting shared by the collector and artifact reader. */
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -46,7 +46,10 @@ export async function readCompilerConfig(project: string): Promise<Buffer> {
   }
 }
 
-export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScriptInputs> {
+export async function readTypeScriptInputs(
+  projectRoot: string,
+  inspectSource?: (file: string, bytes: Buffer, packageType: string | undefined) => void,
+): Promise<TypeScriptInputs> {
   const requestedRoot = resolve(projectRoot);
   await assertReadableRoot(requestedRoot);
   const project = await realpath(requestedRoot);
@@ -79,7 +82,9 @@ export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScr
     if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || /\.d\.[cm]?ts$/u.test(file)) continue;
     if (!(await belongsToRoot(dirname(file)))) continue;
     sources.push(file);
-    fileDigests.set(file, sha256(await readRegularFile(file)));
+    const bytes = await readRegularFile(file);
+    fileDigests.set(file, sha256(bytes));
+    inspectSource?.(evidencePath(project, file), bytes, manifest.packageType);
   }
 
   const entries = [...fileDigests].map(([file, digest]) => {
