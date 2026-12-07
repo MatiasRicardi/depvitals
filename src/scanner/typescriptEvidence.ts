@@ -4,15 +4,15 @@ import { isBuiltin } from 'node:module';
 import { relative, resolve } from 'node:path';
 
 import {
-  compareTypeScriptClaims,
   isPortableEvidencePath,
   sameTypeScriptOccurrence,
   typeScriptEvidenceByteLimit,
   typeScriptEvidenceClaimLimit,
   typeScriptEvidenceTextLimit,
 } from '../collector/artifact.js';
-import type { TypeScriptCollection, TypeScriptClaim } from '../collector/collect.js';
+import type { TypeScriptCollection } from '../collector/collect.js';
 import { readTypeScriptInputs } from '../collector/inputs.js';
+import { compareTypeScriptClaims, type TypeScriptClaim } from '../core/evidence.js';
 import { collectTypeScriptReferences, createSourcePositioner } from './moduleSpecifiers.js';
 
 export type TypeScriptEvidence = TypeScriptCollection & {

@@ -78,6 +78,7 @@ import {
   type FindingCategory,
   type PackageFact,
   type PackageStatus,
+  type TypeScriptClaim,
 } from './evidence.js';
 
 /**
@@ -115,6 +116,8 @@ export type ScanDiagnostics = {
 };
 
 /** Complete internal scan facts. Presentation projects explicit fields instead of serializing this object. */
+type TypeScriptResolution = Omit<NonNullable<ScanContext['typescriptEvidence']>, 'claims'>;
+
 export type DetailedAnalysisResult = {
   readonly projectRoot: string;
   readonly manifest: ProjectManifest;
@@ -123,6 +126,7 @@ export type DetailedAnalysisResult = {
   readonly findings: AnalysisFindings;
   readonly packages: readonly PackageFact[];
   readonly diagnostics?: ScanDiagnostics;
+  readonly typescriptResolution?: TypeScriptResolution;
 };
 
 /**
@@ -228,10 +232,16 @@ export async function analyzeProjectDetailed(
   context: ScanContext,
   options: { readonly diagnostics?: boolean } = {},
 ): Promise<DetailedAnalysisResult> {
-  const { manifest, config } = context;
-  const usage = await collectUsage(manifest, config.ignorePaths, context.configEvidence);
-  const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
+  const { manifest, config, typescriptEvidence } = context;
   const ignored = new Set(config.ignoreDependencies);
+  const usage = await collectUsage(
+    manifest,
+    config.ignorePaths,
+    context.configEvidence,
+    typescriptEvidence?.claims,
+    ignored,
+  );
+  const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
   const findings = applyDependencyPolicy(underlyingFindings, ignored);
   return {
     projectRoot: manifest.root,
@@ -240,6 +250,16 @@ export async function analyzeProjectDetailed(
     underlyingFindings,
     findings,
     packages: packageFacts(manifest, usage.evidence, ignored, underlyingFindings, findings),
+    ...(typescriptEvidence === undefined
+      ? {}
+      : {
+          typescriptResolution: {
+            artifactVersion: typescriptEvidence.artifactVersion,
+            compiler: typescriptEvidence.compiler,
+            config: typescriptEvidence.config,
+            inputSha256: typescriptEvidence.inputSha256,
+          },
+        }),
     ...(options.diagnostics
       ? {
           diagnostics: scanDiagnostics(
@@ -292,6 +312,7 @@ export type PackageExplanation = {
   readonly packages: readonly [PackageFact];
   readonly query: { readonly packageName: string; readonly known: boolean };
   readonly exitCode: 0 | 1;
+  readonly typescriptResolution?: TypeScriptResolution;
 };
 
 /** Project only completed scan facts. This function performs no collection or resolution. */
@@ -334,6 +355,9 @@ export function projectPackageExplanation(
     counts,
     packages: [pkg],
     query: { packageName, known },
+    ...(result.typescriptResolution === undefined
+      ? {}
+      : { typescriptResolution: result.typescriptResolution }),
     exitCode: !known || Object.values(counts).some((count) => count > 0) ? 1 : 0,
   };
 }
@@ -352,6 +376,8 @@ async function collectUsage(
   manifest: ProjectManifest,
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
+  typescriptClaims?: readonly TypeScriptClaim[],
+  ignored?: ReadonlySet<string>,
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -365,6 +391,7 @@ async function collectUsage(
 
   // External package roots referenced by source files, collapsed to their package root.
   const sourceUsedNames = new Set<string>();
+  const ownedSourcePaths = typescriptClaims?.length ? new Set<string>() : undefined;
   // Seed the selected root so scope lookup never consults a parent outside the scan.
   const scopeByDirectory = new Map<string, OwnedPackageScope>([
     [
@@ -388,6 +415,7 @@ async function collectUsage(
     sourceFilesScanned += 1;
     if (scope.nested) nestedPackageSourceFiles += 1;
     const relativeFile = evidencePath(manifest.root, file);
+    if (!scope.nested) ownedSourcePaths?.add(relativeFile);
 
     for (const occurrence of occurrences) {
       const specifier = occurrence.specifier;
@@ -421,6 +449,15 @@ async function collectUsage(
     // Config facts cannot enlarge the external inventory with undeclared packages.
     if (manifest.declaredDependencyNames.has(fact.packageName))
       add(fact.packageName, fact.evidence);
+  }
+  for (const claim of typescriptClaims ?? []) {
+    if (
+      ownedSourcePaths?.has(claim.file) &&
+      manifest.declaredDependencyNames.has(claim.owner) &&
+      !ignored?.has(claim.owner)
+    ) {
+      add(claim.owner, { kind: 'typescript-resolution', ...claim });
+    }
   }
   return {
     sourceUsedNames,

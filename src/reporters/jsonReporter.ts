@@ -24,6 +24,11 @@ export type JsonReportInput =
     }
   | { readonly mode: 'explain'; readonly result: PackageExplanation; readonly diagnostics?: never };
 
+type ReportEvidence = Exclude<Evidence, { kind: 'typescript-resolution' }>;
+type ReportPackage = Omit<PackageFact, 'evidence'> & {
+  readonly evidence: readonly ReportEvidence[];
+};
+
 export type JsonReport = {
   readonly schemaVersion: 3;
   readonly tool: { readonly name: 'depvitals'; readonly version: string };
@@ -37,7 +42,7 @@ export type JsonReport = {
   };
   readonly findings: AnalysisFindings;
   readonly counts: Readonly<Record<FindingCategory, number>>;
-  readonly packages: readonly PackageFact[];
+  readonly packages: readonly ReportPackage[];
   readonly query: { readonly packageName: string; readonly known: boolean } | null;
   readonly diagnostics?: ScanDiagnostics;
 };
@@ -45,6 +50,9 @@ export type JsonReport = {
 /** The caller injects actual metadata version; only completed scan/query facts are accepted. */
 export function createJsonReport(input: JsonReportInput, version: string): JsonReport {
   const { result } = input;
+  if (result.typescriptResolution !== undefined) {
+    throw new Error('Selected TypeScript evidence requires JSON report v4');
+  }
   const defaults = sourceDiscoveryDefaults();
   const findings = {
     unusedDependencies: names(result.findings.unusedDependencies),
@@ -98,7 +106,7 @@ function names(values: readonly string[]): string[] {
 function ordered<T extends string>(values: readonly T[], order: readonly T[]): T[] {
   return [...values].sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
-function packageRecord(pkg: PackageFact): PackageFact {
+function packageRecord(pkg: PackageFact): ReportPackage {
   return {
     name: pkg.name,
     status: pkg.status,
@@ -109,8 +117,10 @@ function packageRecord(pkg: PackageFact): PackageFact {
     evidence: sortedUniqueEvidence(pkg.evidence).map(evidenceRecord),
   };
 }
-function evidenceRecord(fact: Evidence): Evidence {
+function evidenceRecord(fact: Evidence): ReportEvidence {
   switch (fact.kind) {
+    case 'typescript-resolution':
+      throw new Error('TypeScript resolution facts require JSON report v4');
     case 'source':
       return {
         kind: 'source',

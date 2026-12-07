@@ -5,7 +5,7 @@ import { basename, dirname } from 'node:path';
 
 import type { Identifier, Node, SourceFile, Symbol } from 'typescript';
 
-import { compareStrings, evidencePath, type SourceEvidence } from '../core/evidence.js';
+import { compareStrings, evidencePath, type TypeScriptClaim } from '../core/evidence.js';
 import {
   failDiagnostic,
   localPackage,
@@ -15,14 +15,7 @@ import {
 import { typeScriptEvidenceClaimLimit } from './artifact.js';
 import { compilerConfigName, readTypeScriptInputs, type TypeScriptInputs } from './inputs.js';
 
-export type TypeScriptClaim = {
-  readonly file: string;
-  readonly reference: 'import' | 'export-from' | 'import-equals' | 'process';
-  readonly specifier: string;
-  readonly position: SourceEvidence['position'];
-  readonly owner: string;
-  readonly declaration: string;
-};
+export type { TypeScriptClaim } from '../core/evidence.js';
 
 export type TypeScriptCollection = {
   readonly compiler: CompilerIdentity;
