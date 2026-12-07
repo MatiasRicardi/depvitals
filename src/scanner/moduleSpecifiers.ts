@@ -384,7 +384,7 @@ type TypeAnnotation = TypeDepth &
     | { readonly role: 'return'; readonly signature: OwnedSignature }
     | {
         readonly role: 'declaration';
-        readonly form: 'alias' | 'ambient-variable';
+        readonly form: 'alias' | 'ambient-variable' | 'variable';
         readonly owner: LexicalDepth;
         phase: 'header' | 'type';
         importCallPending: boolean;
@@ -585,7 +585,7 @@ function tokenize(
     frames.length === context.frameDepth;
 
   const startTypeDeclaration = (
-    form: 'alias' | 'ambient-variable',
+    form: 'alias' | 'ambient-variable' | 'variable',
     phase: 'header' | 'type',
   ): TypeAnnotation => ({
     role: 'declaration',
@@ -614,7 +614,7 @@ function tokenize(
       : brace?.role === 'class' && atLexicalDepth(brace.state);
   };
   const previousWasMemberPrefix = (): boolean =>
-    prevKind === 'punct' && (prevPunct === '.' || prevPunct === '#');
+    prevKind === 'punct' && isMemberName(tokens, tokens.length);
   const previousExpressionComplete = (previous: Token | undefined): boolean =>
     !prevIsExpressionKeyword &&
     (EXPRESSION_ENDING.has(prevKind) ||
@@ -904,6 +904,13 @@ function tokenize(
         ambientInitializer = declaration.owner;
         typeAnnotation = undefined;
         inType = false;
+      } else if (
+        declaration.form === 'variable' &&
+        (';,)}]'.includes(ch) || (ch === '=' && source[i + 1] !== '>'))
+      ) {
+        // Release the type before processing the initializer or the next declarator.
+        typeAnnotation = undefined;
+        inType = false;
       } else if (ambient && ch === ',') {
         declaration.phase = 'header';
         declaration.typeOperandExpected = true;
@@ -922,6 +929,7 @@ function tokenize(
         // opening parenthesis can still follow a line break.
         typeAnnotation = undefined;
         inType = false;
+        if (declaration.form === 'variable') variableStatements.pop();
         resetExpressionState();
       }
     }
@@ -1688,14 +1696,19 @@ function tokenize(
         ) !== undefined;
       const nextSignificant = skipTrivia(source, i, n);
       const parameter = parameterContexts[parameterContexts.length - 1];
+      const insideForHead = parameter?.forPhase !== undefined && atLexicalDepth(parameter.depth);
+      const startsForBinding =
+        collectEvidenceReferences &&
+        insideForHead &&
+        parameter.forPhase === 'binding' &&
+        tokens.length === parameter.openIndex + 1;
       if (
         (value === 'let' || value === 'var' || (collectEvidenceReferences && value === 'const')) &&
         !inType &&
         !isMemberName &&
         !insideClassBody() &&
         !insideObjectLiteral() &&
-        atVariableStatementStart(frame) &&
-        !(parameter?.forPhase !== undefined && atLexicalDepth(parameter.depth)) &&
+        (startsForBinding || (!insideForHead && atVariableStatementStart(frame))) &&
         isVariableBindingStart(source, nextSignificant)
       ) {
         variableStatements.push({
@@ -1896,16 +1909,24 @@ function tokenize(
               tokens.length,
               insideClassBody(),
               currentClass()?.member?.start,
+              tokenLineBreakBefore,
             ) !== undefined;
           const isLabel =
             following === ':' &&
             (conditional === undefined || !atLexicalDepth(conditional)) &&
             atVariableStatementStart(frame);
+          const functionKeyword = tokens[tokens.length - 2];
+          const isGeneratorName =
+            isPunct(tokens[tokens.length - 1], '*') &&
+            functionKeyword?.kind === 'identifier' &&
+            functionKeyword.value === 'function' &&
+            !functionKeyword.propertyName;
           const isNamedBinding =
-            prevKind === 'identifier' &&
-            ['const', 'var', 'let', 'class', 'function', 'import', 'interface', 'type'].includes(
-              previousIdentifier ?? '',
-            );
+            isGeneratorName ||
+            (prevKind === 'identifier' &&
+              ['const', 'var', 'let', 'class', 'function', 'import', 'interface', 'type'].includes(
+                previousIdentifier ?? '',
+              ));
           const isJumpLabel =
             !tokenLineBreakBefore &&
             (previousIdentifier === 'break' || previousIdentifier === 'continue');
@@ -2047,6 +2068,14 @@ function tokenize(
         };
         parameter.bindingEnd ??= tokens.length;
         parameter.phase = 'type';
+        inType = true;
+      } else if (
+        collectEvidenceReferences &&
+        variable !== undefined &&
+        variable.annotationArgumentsEnd === undefined &&
+        atLexicalDepth(variable)
+      ) {
+        typeAnnotation = startTypeDeclaration('variable', 'type');
         inType = true;
       }
     }
@@ -3593,6 +3622,7 @@ function memberDeclarationHead(
   nameIndex: number,
   insideClassBody: boolean,
   memberStart?: number,
+  pendingNameLineBreak?: boolean,
 ): MemberHead | undefined {
   // A computed member (`[key]() {}`) is named by the `]` that closes its key.
   let index = nameIndex - 1;
@@ -3622,14 +3652,20 @@ function memberDeclarationHead(
 
       if (token?.kind === 'identifier') {
         const nextToken = tokens[index + 1];
-        const startsMethodModifier = nextToken !== undefined && nextToken.lineBreakBefore !== true;
+        const startsMethodModifier =
+          nextToken === undefined
+            ? pendingNameLineBreak === false
+            : nextToken.lineBreakBefore !== true;
         if (token.value === 'async' && startsMethodModifier) {
           async = true;
           index--;
           continue;
         }
 
-        if (MEMBER_MODIFIERS.has(token.value) && startsMethodModifier) {
+        const modifier =
+          MEMBER_MODIFIERS.has(token.value) ||
+          (insideClassBody && ['accessor', 'declare', 'readonly'].includes(token.value));
+        if (modifier && startsMethodModifier) {
           index--;
           continue;
         }

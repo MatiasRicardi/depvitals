@@ -59,6 +59,21 @@ const source = [
   'const {process} = runtime;',
   'const {value = process} = runtime;',
   'const x = 0, process = runtime;',
+  'const args = [...process.argv];',
+  'const env = {...process.env};',
+  'class Modified { readonly process; readonly field = process; }',
+  'function* process() { yield 1; }',
+  'function* values() { yield process.argv; }',
+  'let hidden: typeof process;',
+  'let typed: typeof process = process;',
+  'let complex: Record<string, typeof process>, other: typeof process = process;',
+  'let callback: () => typeof process = () => process;',
+  'let beforeAsi: typeof process',
+  'process.argv;',
+  'const computed = predicate ? left : process;',
+  'const { value: destructured }: typeof process = process;',
+  'const product = factory.function * process;',
+  'for (let counter: typeof process = process; false;) {}',
 ].join('\r\n');
 
 type Claim = TypeScriptEvidence['claims'][number];
@@ -99,6 +114,18 @@ const claims: readonly Claim[] = [
   claim(8, 'value: ', 'process', 'process'),
   claim(20, 'field = ', 'process', 'process'),
   claim(22, 'value = ', 'process', 'process'),
+  claim(24, '[...', 'process', 'process'),
+  claim(25, '{...', 'process', 'process'),
+  claim(26, 'field = ', 'process', 'process'),
+  claim(28, 'yield ', 'process', 'process'),
+  claim(30, '= ', 'process', 'process'),
+  claim(31, '= ', 'process', 'process'),
+  claim(32, '= () => ', 'process', 'process'),
+  claim(34, '', 'process', 'process'),
+  claim(35, 'left : ', 'process', 'process'),
+  claim(36, '= ', 'process', 'process'),
+  claim(37, '* ', 'process', 'process'),
+  claim(38, '= ', 'process', 'process'),
 ];
 
 function envelope(
@@ -325,6 +352,16 @@ describe('version 1 TypeScript evidence reader', () => {
         claim(20, 'C { ', 'process', 'process'),
         claim(21, '{', 'process', 'process'),
         claim(23, '0, ', 'process', 'process'),
+        claim(26, 'readonly ', 'process', 'process'),
+        claim(27, 'function* ', 'process', 'process'),
+        claim(29, 'typeof ', 'process', 'process'),
+        claim(30, 'typeof ', 'process', 'process'),
+        claim(31, 'Record<string, typeof ', 'process', 'process'),
+        claim(31, 'other: typeof ', 'process', 'process'),
+        claim(32, '() => typeof ', 'process', 'process'),
+        claim(33, 'typeof ', 'process', 'process'),
+        claim(36, '}: typeof ', 'process', 'process'),
+        claim(38, 'typeof ', 'process', 'process'),
       ];
       for (const variant of variants) {
         await writeFile(path, bytes({ ...artifact, claims: [variant] }));
