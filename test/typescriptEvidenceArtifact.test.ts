@@ -18,8 +18,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { encodeTypeScriptEvidence } from '../src/collector/artifact.js';
-import type { TypeScriptClaim, TypeScriptCollection } from '../src/collector/collect.js';
+import {
+  encodeTypeScriptEvidence,
+  typeScriptEvidenceClaimLimit,
+} from '../src/collector/artifact.js';
+import {
+  collectTypeScriptDeclarations,
+  type TypeScriptClaim,
+  type TypeScriptCollection,
+} from '../src/collector/collect.js';
 
 const collector = fileURLToPath(new URL('../dist/collector/index.js', import.meta.url));
 const compilerPath = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
@@ -41,6 +48,8 @@ const fixtureCollection = {
   config: 'tsconfig.json',
   claims: [fixtureClaim],
 } satisfies TypeScriptCollection;
+
+const previousEvidence = encodeTypeScriptEvidence(fixtureCollection, 'a'.repeat(64));
 
 function run(cwd: string, args: readonly string[], preload?: string): SpawnSyncReturns<string> {
   const options = preload === undefined ? [] : ['--import', pathToFileURL(preload).href];
@@ -198,7 +207,7 @@ describe('version 1 TypeScript evidence', () => {
   it('preserves previous output on failure and refuses project inputs and linked outputs', async () => {
     await fixture(async (scratch, project) => {
       const output = join(scratch, 'evidence.json');
-      await writeFile(output, 'previous bytes\n');
+      await writeFile(output, previousEvidence);
       await symlink(output, join(scratch, 'link.json'), 'file');
       const before = await readdir(scratch);
       for (const forbidden of [
@@ -212,7 +221,7 @@ describe('version 1 TypeScript evidence', () => {
         expect(outcome.stderr).toMatch(/project input|regular file without symlinks/u);
       }
       const data = join(project, 'data.json');
-      await writeFile(data, '{"name":"input"}');
+      await writeFile(data, previousEvidence);
       await writeFile(
         join(project, 'tsconfig.json'),
         '{"compilerOptions":{"module":"Node16","jsx":"preserve","resolveJsonModule":true},"files":["src/view.tsx"]}',
@@ -221,23 +230,69 @@ describe('version 1 TypeScript evidence', () => {
       const selectedJson = run(scratch, ['./project', '--output', 'project/data.json']);
       expect(selectedJson).toMatchObject({ status: 1, stdout: '' });
       expect(selectedJson.stderr).toContain('must not replace a project input');
-      expect(await readFile(data, 'utf8')).toBe('{"name":"input"}');
+      expect(await readFile(data, 'utf8')).toBe(previousEvidence);
       await writeFile(join(project, 'src/view.tsx'), 'const = ;');
       const outcome = run(scratch, ['./project', '--output', 'evidence.json']);
       expect(outcome).toMatchObject({ status: 1, stdout: '' });
       expect(outcome.stderr).toContain('TypeScript TS');
-      expect(await readFile(output, 'utf8')).toBe('previous bytes\n');
+      expect(await readFile(output, 'utf8')).toBe(previousEvidence);
       expect(await readdir(scratch)).toEqual(before);
     });
   }, 15000);
-  it('keeps the previous artifact and removes the temporary file when inputs change before publication', async () => {
-    await fixture(async (scratch) => {
-      const output = join(scratch, 'evidence.json');
-      const preload = join(scratch, 'change-input.mjs');
-      await writeFile(output, 'previous bytes\n');
+  it('refuses to replace existing non-artifacts and refreshes an existing artifact', async () => {
+    await fixture(async (scratch, project) => {
+      const lock = join(project, 'package-lock.json');
+      const notes = join(scratch, 'notes.txt');
+      const output = join(project, 'evidence.json');
+      const lockContents = '{"lockfileVersion":3,"packages":{}}';
+      await writeFile(lock, lockContents);
+      await writeFile(notes, 'project notes');
+      await writeFile(output, previousEvidence);
+
+      for (const forbidden of [lock, notes]) {
+        const outcome = run(scratch, ['./project', '--output', forbidden]);
+        expect(outcome).toMatchObject({ status: 1, stdout: '' });
+        expect(outcome.stderr).toContain('must not replace an existing non-artifact file');
+      }
+      expect(await readFile(lock, 'utf8')).toBe(lockContents);
+      expect(await readFile(notes, 'utf8')).toBe('project notes');
+      expect(run(scratch, ['./project', '--output', output])).toMatchObject({
+        status: 0,
+        stdout: '',
+        stderr: '',
+      });
+      expect(await readFile(output, 'utf8')).not.toBe(previousEvidence);
+    });
+  }, 15000);
+
+  it('rejects excess claims during collection before encoding', async () => {
+    await fixture(async (_scratch, project) => {
       await writeFile(
-        preload,
-        `import fs from 'node:fs/promises';
+        join(project, 'src/view.tsx'),
+        'import "demo";\n'.repeat(typeScriptEvidenceClaimLimit + 1),
+      );
+      await expect(collectTypeScriptDeclarations(project)).rejects.toThrow('50,000 claims');
+    });
+  }, 15000);
+
+  it.each([
+    ['src/not-in-program.ts', 'inputs changed during collection'],
+    ['src/local.d.ts', 'source changed during collection'],
+  ])(
+    'preserves the previous artifact when %s changes before publication',
+    async (changed, diagnostic) => {
+      await fixture(async (scratch, project) => {
+        await writeFile(join(project, 'src/local.d.ts'), 'export {};');
+        await writeFile(
+          join(project, 'tsconfig.json'),
+          rootConfig.replace('"src/view.tsx"', '"src/view.tsx","src/local.d.ts"'),
+        );
+        const output = join(scratch, 'evidence.json');
+        const preload = join(scratch, 'change-input.mjs');
+        await writeFile(output, previousEvidence);
+        await writeFile(
+          preload,
+          `import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 const open = fs.open;
 fs.open = async (path, ...args) => {
@@ -246,19 +301,21 @@ fs.open = async (path, ...args) => {
     const sync = handle.sync.bind(handle);
     handle.sync = async () => {
       await sync();
-      await fs.writeFile('project/src/not-in-program.ts', 'export const edited = true;');
+      await fs.writeFile(${JSON.stringify('project/' + changed)}, 'export const edited = true;');
     };
   }
   return handle;
 };
 syncBuiltinESMExports();`,
-      );
-      const before = await readdir(scratch);
-      const outcome = run(scratch, ['./project', '--output', 'evidence.json'], preload);
-      expect(outcome).toMatchObject({ status: 1, stdout: '' });
-      expect(outcome.stderr).toContain('inputs changed during collection');
-      expect(await readFile(output, 'utf8')).toBe('previous bytes\n');
-      expect(await readdir(scratch)).toEqual(before);
-    });
-  }, 15000);
+        );
+        const before = await readdir(scratch);
+        const outcome = run(scratch, ['./project', '--output', 'evidence.json'], preload);
+        expect(outcome).toMatchObject({ status: 1, stdout: '' });
+        expect(outcome.stderr).toContain(diagnostic);
+        expect(await readFile(output, 'utf8')).toBe(previousEvidence);
+        expect(await readdir(scratch)).toEqual(before);
+      });
+    },
+    15000,
+  );
 });

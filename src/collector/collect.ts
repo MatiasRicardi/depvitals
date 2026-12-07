@@ -12,6 +12,7 @@ import {
   openCompilerProgram,
   type CompilerIdentity,
 } from './compiler.js';
+import { typeScriptEvidenceClaimLimit } from './artifact.js';
 import { compilerConfigName, readTypeScriptInputs, type TypeScriptInputs } from './inputs.js';
 
 export type TypeScriptClaim = {
@@ -84,13 +85,17 @@ function selectedDeclarations(
 export async function collectTypeScriptDeclarations(
   projectRoot: string,
 ): Promise<TypeScriptCollection> {
-  return collectFromInputs(await readTypeScriptInputs(projectRoot));
+  const { collection, verifySources } = await collectFromInputs(
+    await readTypeScriptInputs(projectRoot),
+  );
+  verifySources();
+  return collection;
 }
 
 export async function collectFromInputs(
   inputs: TypeScriptInputs,
   output?: string,
-): Promise<TypeScriptCollection> {
+): Promise<{ collection: TypeScriptCollection; verifySources: () => void }> {
   const { project, manifest, sources } = inputs;
   const { api, identity, program, verifySources } = await openCompilerProgram(project, inputs);
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
@@ -193,6 +198,9 @@ export async function collectFromInputs(
       const builtin = isBuiltin(specifier);
       if (specifier.startsWith('node:') && !builtin) return;
       if ((reference === 'process' || builtin) && declarations.owner !== '@types/node') return;
+      if (claims.length + declarations.paths.length > typeScriptEvidenceClaimLimit) {
+        throw new Error('TypeScript evidence exceeds 50,000 claims');
+      }
       const offset = literal.getStart(source);
       const { line, character } = source.getLineAndCharacterOfPosition(offset);
       for (const declaration of declarations.paths) {
@@ -209,6 +217,5 @@ export async function collectFromInputs(
 
     visit(file, file);
   }
-  verifySources();
-  return { compiler: identity, config: compilerConfigName, claims };
+  return { collection: { compiler: identity, config: compilerConfigName, claims }, verifySources };
 }

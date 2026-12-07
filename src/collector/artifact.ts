@@ -2,10 +2,47 @@
 import { compareStrings } from '../core/evidence.js';
 import type { TypeScriptClaim, TypeScriptCollection } from './collect.js';
 
-const byteLimit = 8 * 1024 * 1024;
-const claimLimit = 50_000;
+export const typeScriptEvidenceByteLimit = 8 * 1024 * 1024;
+export const typeScriptEvidenceClaimLimit = 50_000;
 const textLimit = 1024;
 const digestPattern = /^[0-9a-f]{64}$/u;
+
+/** Recognize the envelope emitted by this command before replacing an existing output. */
+export function isTypeScriptEvidenceOutput(bytes: Buffer): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    return false;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+
+  const { artifactVersion, compiler, config, inputSha256, claims } = value as Record<
+    string,
+    unknown
+  >;
+  if (
+    Object.keys(value).length !== 5 ||
+    artifactVersion !== 1 ||
+    config !== 'tsconfig.json' ||
+    typeof inputSha256 !== 'string' ||
+    !digestPattern.test(inputSha256) ||
+    !Array.isArray(claims) ||
+    typeof compiler !== 'object' ||
+    compiler === null ||
+    Array.isArray(compiler)
+  ) {
+    return false;
+  }
+  const { name, version, entrySha256 } = compiler as Record<string, unknown>;
+  return (
+    Object.keys(compiler).length === 3 &&
+    name === 'typescript' &&
+    version === '5.9.3' &&
+    typeof entrySha256 === 'string' &&
+    digestPattern.test(entrySha256)
+  );
+}
 
 export function isPortableEvidencePath(path: string): boolean {
   return (
@@ -67,7 +104,8 @@ export function encodeTypeScriptEvidence(
   if (!digestPattern.test(inputSha256) || !digestPattern.test(compiler.entrySha256)) {
     throw new Error('TypeScript evidence requires SHA-256 input and compiler digests');
   }
-  if (claims.length > claimLimit) throw new Error('TypeScript evidence exceeds 50,000 claims');
+  if (claims.length > typeScriptEvidenceClaimLimit)
+    throw new Error('TypeScript evidence exceeds 50,000 claims');
 
   const header = JSON.stringify({
     artifactVersion: 1,
@@ -97,7 +135,7 @@ export function encodeTypeScriptEvidence(
 
     const chunk = (previous === undefined ? '' : ',') + encodeClaim(claim);
     size += Buffer.byteLength(chunk);
-    if (size > byteLimit) throw new Error('TypeScript evidence exceeds 8 MiB');
+    if (size > typeScriptEvidenceByteLimit) throw new Error('TypeScript evidence exceeds 8 MiB');
     parts.push(chunk);
     previous = claim;
   }

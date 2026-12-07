@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { constants, realpathSync } from 'node:fs';
 import { lstat, open, realpath, rename, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_FILENAME } from '../config/readProjectConfig.js';
 import { escapeControlCharacters } from '../reporters/terminalReporter.js';
-import { encodeTypeScriptEvidence } from './artifact.js';
+import {
+  encodeTypeScriptEvidence,
+  isTypeScriptEvidenceOutput,
+  typeScriptEvidenceByteLimit,
+} from './artifact.js';
 import { collectFromInputs } from './collect.js';
 import { compilerConfigName, readTypeScriptInputs } from './inputs.js';
 
@@ -55,12 +59,40 @@ async function assertOutput(project: string, output: string): Promise<void> {
     throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
   }
 
+  let existing;
   try {
-    if (!(await lstat(output)).isFile()) {
-      throw new Error('TypeScript evidence output must be a regular file without symlinks');
-    }
+    existing = await lstat(output);
   } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (!existing.isFile()) {
+    throw new Error('TypeScript evidence output must be a regular file without symlinks');
+  }
+  if (
+    existing.size > typeScriptEvidenceByteLimit ||
+    !(await matchesEvidenceOutput(output, existing.size))
+  ) {
+    throw new Error(
+      `TypeScript evidence output must not replace an existing non-artifact file: ${output}. Choose a new output path.`,
+    );
+  }
+}
+
+async function matchesEvidenceOutput(output: string, size: number): Promise<boolean> {
+  const handle = await open(output, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    // Read at most one byte beyond the observed size to detect growth without an unbounded read.
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return offset === size && isTypeScriptEvidenceOutput(bytes.subarray(0, offset));
+  } finally {
+    await handle.close();
   }
 }
 
@@ -69,6 +101,7 @@ async function writeArtifact(
   output: string,
   text: string,
   inputSha256: string,
+  verifySources: () => void,
 ): Promise<void> {
   const temporary = join(dirname(output), '.depvitals-evidence-' + randomUUID());
   const handle = await open(temporary, 'wx', 0o600);
@@ -87,6 +120,7 @@ async function writeArtifact(
       );
     }
     await assertOutput(project, output);
+    verifySources();
     await rename(temporary, output);
     published = true;
   } finally {
@@ -99,9 +133,9 @@ async function runCollector(args: readonly string[]): Promise<number> {
     const { project, output } = parseArguments(args);
     const inputs = await readTypeScriptInputs(project);
     await assertOutput(inputs.project, output);
-    const collection = await collectFromInputs(inputs, output);
+    const { collection, verifySources } = await collectFromInputs(inputs, output);
     const text = encodeTypeScriptEvidence(collection, inputs.inputSha256);
-    await writeArtifact(inputs.project, output, text, inputs.inputSha256);
+    await writeArtifact(inputs.project, output, text, inputs.inputSha256, verifySources);
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
