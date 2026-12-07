@@ -116,6 +116,7 @@ const REQUIRED_FILES = [
   'package/dist/config/ignorePaths.js',
   'package/dist/config/ignoreDependencies.js',
   'package/dist/config/projectConfigError.js',
+  'package/dist/scanner/typescriptEvidence.js',
 ];
 
 /** Development-only trees that must never enter the published package. */

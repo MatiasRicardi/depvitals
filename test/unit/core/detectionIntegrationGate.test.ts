@@ -541,6 +541,7 @@ describe('Step 62: the analysis path has no network or execution capability', ()
       'scanner/projectManifest.ts',
       'scanner/scriptUsage.ts',
       'scanner/sourceFiles.ts',
+      'scanner/typescriptEvidence.ts',
       'scanner/vueScriptSpans.ts',
     ]);
   });

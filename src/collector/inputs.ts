@@ -1,4 +1,4 @@
-/** Data-only input selection and fingerprinting shared by the collector and future artifact reader. */
+/** Data-only input selection and fingerprinting shared by the collector and artifact reader. */
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -22,6 +22,7 @@ export type TypeScriptInputs = {
   readonly sources: readonly string[];
   readonly fileDigests: ReadonlyMap<string, string>;
   readonly inputSha256: string;
+  readonly verifyRoot: () => Promise<void>;
 };
 
 export function sha256(bytes: Buffer | string): string {
@@ -46,10 +47,28 @@ export async function readCompilerConfig(project: string): Promise<Buffer> {
   }
 }
 
-export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScriptInputs> {
+export async function readTypeScriptInputs(
+  projectRoot: string,
+  inspectSource?: (file: string, bytes: Buffer, packageType: string | undefined) => void,
+): Promise<TypeScriptInputs> {
   const requestedRoot = resolve(projectRoot);
-  await assertReadableRoot(requestedRoot);
+  const selected = await assertReadableRoot(requestedRoot);
   const project = await realpath(requestedRoot);
+  async function verifyRoot(): Promise<void> {
+    const paths =
+      relative(requestedRoot, project) === '' ? [requestedRoot] : [project, requestedRoot];
+    for (const path of paths) {
+      const info = await lstat(path);
+      if (!info.isDirectory() || info.dev !== selected.dev || info.ino !== selected.ino) {
+        throw new Error(
+          `selected project root changed during TypeScript evidence validation: ${requestedRoot}`,
+        );
+      }
+    }
+  }
+
+  // The directory reached by realpath must match the one selected before canonicalization.
+  await verifyRoot();
   const fileDigests = new Map<string, string>();
 
   async function captureText(file: string): Promise<string> {
@@ -79,7 +98,9 @@ export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScr
     if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || /\.d\.[cm]?ts$/u.test(file)) continue;
     if (!(await belongsToRoot(dirname(file)))) continue;
     sources.push(file);
-    fileDigests.set(file, sha256(await readRegularFile(file)));
+    const bytes = await readRegularFile(file);
+    fileDigests.set(file, sha256(bytes));
+    inspectSource?.(evidencePath(project, file), bytes, manifest.packageType);
   }
 
   const entries = [...fileDigests].map(([file, digest]) => {
@@ -91,6 +112,7 @@ export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScr
   });
   entries.sort(([left], [right]) => compareStrings(left, right));
 
+  await verifyRoot();
   return {
     project,
     manifest,
@@ -98,5 +120,6 @@ export async function readTypeScriptInputs(projectRoot: string): Promise<TypeScr
     sources,
     fileDigests,
     inputSha256: sha256(JSON.stringify(entries)),
+    verifyRoot,
   };
 }
