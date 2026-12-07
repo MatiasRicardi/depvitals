@@ -17,7 +17,7 @@ export type RawProjectConfig = {
 
 export { ProjectConfigError, type ProjectConfigErrorCode } from './projectConfigError.js';
 
-const CONFIG_FILENAME = 'depvitals.config.json';
+export const CONFIG_FILENAME = 'depvitals.config.json';
 
 /**
  * Read exactly the canonical config entry in the selected root. No parents, alternatives or rule
@@ -35,6 +35,7 @@ export async function readRawProjectConfig(projectRoot: string): Promise<RawProj
 /** Preserve canonical-entry checks and errors while sharing this read's entry names. */
 async function readRawConfigWithEntries(
   projectRoot: string,
+  readText: (file: string) => Promise<string> = (file) => readFile(file, 'utf8'),
 ): Promise<{ raw: RawProjectConfig; rootEntries: readonly string[] }> {
   const root = resolve(projectRoot);
   const path = join(root, CONFIG_FILENAME);
@@ -66,7 +67,7 @@ async function readRawConfigWithEntries(
 
   let text: string;
   try {
-    text = await readFile(path, 'utf8');
+    text = await readText(path);
   } catch (error) {
     throw unreadable(path, error);
   }
@@ -142,15 +143,19 @@ export type ProjectConfig = {
 };
 
 /** Read once, validate all path/name rules, and return no partial configuration on failure. */
-export async function readProjectConfig(projectRoot: string): Promise<ProjectConfig> {
-  return (await readProjectConfigSnapshot(projectRoot)).config;
+export async function readProjectConfig(
+  projectRoot: string,
+  readText?: (file: string) => Promise<string>,
+): Promise<ProjectConfig> {
+  return (await readProjectConfigSnapshot(projectRoot, readText)).config;
 }
 
 /** Per-scan policy and entry names; not an atomic filesystem snapshot or a global cache. */
 export async function readProjectConfigSnapshot(
   projectRoot: string,
+  readText?: (file: string) => Promise<string>,
 ): Promise<{ config: ProjectConfig; rootEntries: readonly string[] }> {
-  const { raw, rootEntries } = await readRawConfigWithEntries(projectRoot);
+  const { raw, rootEntries } = await readRawConfigWithEntries(projectRoot, readText);
   const path = join(resolve(projectRoot), CONFIG_FILENAME);
   return {
     config: Object.freeze({

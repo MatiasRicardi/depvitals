@@ -112,12 +112,18 @@ export class ProjectManifestError extends Error {
  * unexpected structure.
  * @throws {SourceFilesError} when the selected root is linked or is not a directory.
  */
-export async function loadProjectManifest(projectRoot: string): Promise<ProjectManifest> {
-  return (await loadProjectManifestData(projectRoot)).manifest;
+export async function loadProjectManifest(
+  projectRoot: string,
+  readText?: (file: string) => Promise<string>,
+): Promise<ProjectManifest> {
+  return (await loadProjectManifestData(projectRoot, readText)).manifest;
 }
 
 /** Read and validate root metadata once while retaining raw detector fields. */
-export async function loadProjectManifestData(projectRoot: string): Promise<ProjectManifestData> {
+export async function loadProjectManifestData(
+  projectRoot: string,
+  readText?: (file: string) => Promise<string>,
+): Promise<ProjectManifestData> {
   const root = resolve(projectRoot);
   const packageJsonPath = join(root, MANIFEST_FILENAME);
 
@@ -131,7 +137,7 @@ export async function loadProjectManifestData(projectRoot: string): Promise<Proj
     }
     throw error;
   }
-  const text = await readManifestText(packageJsonPath);
+  const text = await readManifestText(packageJsonPath, readText);
 
   return parseManifest(root, packageJsonPath, text);
 }
@@ -151,12 +157,13 @@ export async function loadPackageTypeHint(directory: string): Promise<PackageTyp
 /** Read module mode and bounded ownership together, with the same mandatory manifest guard. */
 export async function loadPackageScope(
   directory: string,
+  readText?: (file: string) => Promise<string>,
 ): Promise<PackageScopeMetadata | undefined> {
   const packageJsonPath = join(resolve(directory), MANIFEST_FILENAME);
 
   let text: string;
   try {
-    text = await readManifestText(packageJsonPath);
+    text = await readManifestText(packageJsonPath, readText);
   } catch (error) {
     if (error instanceof ProjectManifestError && error.code === 'missing') return undefined;
     throw error;
@@ -187,7 +194,10 @@ export async function loadPackageScope(
  * no scope; a present entry that cannot be read (including disappearance after lstat) is an error.
  * This checks stable filesystem entries, not adversarial replacement between calls.
  */
-export async function readManifestText(packageJsonPath: string): Promise<string> {
+export async function readManifestText(
+  packageJsonPath: string,
+  readText: (file: string) => Promise<string> = (file) => readFile(file, 'utf8'),
+): Promise<string> {
   let info;
   try {
     info = await lstat(packageJsonPath);
@@ -201,7 +211,7 @@ export async function readManifestText(packageJsonPath: string): Promise<string>
     );
   }
   try {
-    const text = await readFile(packageJsonPath, 'utf8');
+    const text = await readText(packageJsonPath);
     return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   } catch (error) {
     throw new ProjectManifestError(

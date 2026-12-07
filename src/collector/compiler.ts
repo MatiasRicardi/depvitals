@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { compileFunction } from 'node:vm';
 
 import type * as TypeScript from 'typescript';
+
+import { compilerConfigName, readCompilerConfig, sha256, type TypeScriptInputs } from './inputs.js';
 
 type Compiler = typeof TypeScript & {
   isInExpressionContext(node: TypeScript.Node): boolean;
@@ -25,7 +25,6 @@ type Compiler = typeof TypeScript & {
 };
 
 const supportedVersion = '5.9.3';
-export const compilerConfigName = 'tsconfig.json';
 
 export type CompilerIdentity = {
   readonly name: 'typescript';
@@ -163,21 +162,6 @@ const unsupportedOptions = [
   'typeRoots',
 ];
 
-/** Read one exact regular root config and leave its interpretation to the selected compiler. */
-async function readConfig(project: string): Promise<string> {
-  const file = join(project, compilerConfigName);
-  try {
-    if (!(await readdir(project)).includes(compilerConfigName) || !(await lstat(file)).isFile()) {
-      throw new Error('Expected a regular config file');
-    }
-    return new TextDecoder('utf-8', { fatal: true }).decode(await readFile(file));
-  } catch (cause) {
-    throw new Error('Select a project with a regular root tsconfig.json encoded as UTF-8', {
-      cause,
-    });
-  }
-}
-
 export function failDiagnostic(api: Compiler, diagnostics: readonly TypeScript.Diagnostic[]): void {
   const error = diagnostics.find(({ category }) => category === api.DiagnosticCategory.Error);
   if (error === undefined) return;
@@ -244,17 +228,22 @@ function scopedConfigHost(api: Compiler, project: string): TypeScript.ParseConfi
   };
 }
 
-function sha256(bytes: Buffer): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-export async function openCompilerProgram(project: string): Promise<{
+export async function openCompilerProgram(
+  project: string,
+  inputs?: Pick<TypeScriptInputs, 'configBytes' | 'fileDigests'>,
+): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
   readonly program: TypeScript.Program;
   readonly verifySources: () => void;
 }> {
-  const config = await readConfig(project);
+  const configBytes = inputs?.configBytes ?? (await readCompilerConfig(project));
+  let config: string;
+  try {
+    config = new TextDecoder('utf-8', { fatal: true }).decode(configBytes);
+  } catch (cause) {
+    throw new Error('The root tsconfig.json must be valid UTF-8', { cause });
+  }
   const { api, identity } = loadCompiler(project);
   const filename = join(project, compilerConfigName);
   const decoded = api.parseConfigFileTextToJson(filename, config);
@@ -324,7 +313,7 @@ export async function openCompilerProgram(project: string): Promise<{
       assertProjectSource(project, file);
       const bytes = readFileSync(file);
       const digest = sha256(bytes);
-      const previous = sourceDigests.get(file);
+      const previous = sourceDigests.get(file) ?? inputs?.fileDigests.get(file);
       if (previous !== undefined && previous !== digest) {
         throw new Error('Source changed while building the TypeScript Program');
       }
