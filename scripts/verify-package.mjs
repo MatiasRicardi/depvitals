@@ -81,8 +81,15 @@ const REPORT_EXAMPLE_FILES = [
     'explain-typescript-used',
     'explain-typescript-excluded',
   ].map((name) => `schemas/examples/v3/${name}.json`),
+  [
+    'scan-clean',
+    'scan-findings',
+    'scan-diagnostics',
+    'explain-typescript-used',
+    'explain-typescript-excluded',
+  ].map((name) => `schemas/examples/v4/${name}.json`),
 ];
-const REPORT_SCHEMA_FILES = [1, 2, 3].map((version) => `schemas/report-v${version}.schema.json`);
+const REPORT_SCHEMA_FILES = [1, 2, 3, 4].map((version) => `schemas/report-v${version}.schema.json`);
 const EDITOR_SCHEMA_FILE = 'schemas/depvitals-config.schema.json';
 const SCHEMA_FILES = [
   ...REPORT_SCHEMA_FILES,
@@ -91,6 +98,7 @@ const SCHEMA_FILES = [
   'schemas/examples/README.md',
   'schemas/examples/v2/README.md',
   'schemas/examples/v3/README.md',
+  'schemas/examples/v4/README.md',
   ...REPORT_EXAMPLE_FILES.flat(),
 ];
 
@@ -377,6 +385,32 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     'junction',
   );
   const verify = (paths) => run(process.execPath, [verifier, ...paths], project);
+  const verifierV4 = join(verifierDirectory, 'verify-report-v4.mjs');
+  copyFileSync(join(recipe, 'verify-report-v4.mjs'), verifierV4);
+  const stagedV4 = join(project, 'node_modules', 'depvitals', 'schemas', 'examples', 'v4');
+  const v4Artifacts = makeTempDir('v4-artifacts');
+  const [v4Report, v4Diagnostics, v4Status] = outputPaths(v4Artifacts);
+  for (const [name, expected] of [
+    ['scan-clean', 0],
+    ['scan-findings', 1],
+    ['scan-diagnostics', 1],
+  ]) {
+    copyFileSync(join(stagedV4, name + '.json'), v4Report);
+    writeFileSync(v4Diagnostics, '');
+    writeFileSync(v4Status, `${expected}\n`);
+    const selected = run(
+      process.execPath,
+      [verifierV4, v4Report, v4Diagnostics, v4Status],
+      project,
+    );
+    check(
+      `staged v4 verifier preserves installed ${name} status`,
+      selected.status === expected,
+      selected.stderr,
+    );
+    const crossed = verify([v4Report, v4Diagnostics, v4Status]);
+    check(`default v3 verifier rejects installed v4 ${name}`, crossed.status === 2, crossed.stderr);
+  }
 
   for (const row of [
     {
