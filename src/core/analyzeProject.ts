@@ -56,7 +56,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { discoverSourceFiles, isAuthoredTypeScriptSource } from '../scanner/sourceFiles.js';
+import { discoverSourceFiles, isTypeScriptSource } from '../scanner/sourceFiles.js';
 import {
   collectModuleSpecifiers,
   createSourcePositioner,
@@ -241,7 +241,6 @@ export async function analyzeProjectDetailed(
     config.ignorePaths,
     context.configEvidence,
     typescriptEvidence,
-    ignored,
   );
   const artifact = typescriptEvidence?.artifact;
   const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
@@ -380,7 +379,6 @@ async function collectUsage(
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
   typescriptEvidence?: ScanContext['typescriptEvidence'],
-  ignored?: ReadonlySet<string>,
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -416,7 +414,7 @@ async function collectUsage(
     const verifySource =
       typescriptEvidence !== undefined &&
       nodeScope?.nested === false &&
-      isAuthoredTypeScriptSource(relativeFile)
+      isTypeScriptSource(relativeFile)
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);
@@ -465,11 +463,7 @@ async function collectUsage(
     typescriptEvidence?.verifySourceInventory(verifiedSourcePaths);
   }
   for (const claim of typescriptEvidence?.artifact.claims ?? []) {
-    if (
-      verifiedSourcePaths?.has(claim.file) &&
-      manifest.declaredDependencyNames.has(claim.owner) &&
-      !ignored?.has(claim.owner)
-    ) {
+    if (verifiedSourcePaths?.has(claim.file) && manifest.declaredDependencyNames.has(claim.owner)) {
       add(claim.owner, { kind: 'typescript-resolution', ...claim });
     }
   }

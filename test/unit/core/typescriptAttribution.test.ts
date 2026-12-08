@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { encodeTypeScriptEvidence } from '../../../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../../../src/collector/inputs.js';
@@ -19,6 +19,25 @@ import {
 import { createScanContext } from '../../../src/core/scanContext.js';
 import { createJsonReport } from '../../../src/reporters/jsonReporter.js';
 import { formatTerminalExplanation } from '../../../src/reporters/terminalReporter.js';
+import type * as evidenceReader from '../../../src/scanner/typescriptEvidence.js';
+
+const validation = vi.hoisted(() => ({
+  after: undefined as (() => Promise<void>) | undefined,
+}));
+
+vi.mock('../../../src/scanner/typescriptEvidence.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof evidenceReader>();
+  return {
+    ...actual,
+    readBoundTypeScriptEvidence: async (
+      ...args: Parameters<typeof actual.readBoundTypeScriptEvidence>
+    ): ReturnType<typeof actual.readBoundTypeScriptEvidence> => {
+      const bound = await actual.readBoundTypeScriptEvidence(...args);
+      await validation.after?.();
+      return bound;
+    },
+  };
+});
 
 const source = [
   'import { demo } from "demo";',
@@ -181,9 +200,9 @@ describe('TypeScript attribution in the analysis pipeline', () => {
       expect(excluded.exitCode).toBe(0);
       expect(excluded.packages[0]).toMatchObject({
         status: 'excluded',
-        underlyingFindings: ['unusedDevDependencies'],
+        underlyingFindings: [],
         findings: [],
-        evidence: [],
+        evidence: [{ kind: 'typescript-resolution', ...claim('ignored', '@types/ignored') }],
       });
       for (const [owner, group] of [
         ['@types/peer', 'peerDependencies'],
@@ -211,6 +230,32 @@ describe('TypeScript attribution in the analysis pipeline', () => {
       expect(() => createJsonReport({ mode: 'explain', result: node }, '0.7.0')).toThrow(
         'requires JSON report v4',
       );
+    });
+  });
+
+  it('uses the manifest, policy and tsconfig captured with the validated fingerprint', async () => {
+    await fixture(async (root, path, inputSha256) => {
+      await writeArtifact(path, inputSha256, [ordinary]);
+      validation.after = async () => {
+        await writeFile(join(root, 'package.json'), '{"name":"replacement","type":"commonjs"}');
+        await writeFile(join(root, 'depvitals.config.json'), '{"ignorePaths":["src"]}');
+        await writeFile(join(root, 'tsconfig.json'), '{"compilerOptions":{"module":"Node16"}}');
+      };
+      try {
+        const context = await createScanContext(root, { typescriptEvidencePath: path });
+        expect(context.manifest.name).toBe('attribution-fixture');
+        expect(context.config.ignorePaths).toEqual([]);
+        expect(
+          context.configEvidence.some(
+            ({ packageName, evidence }) =>
+              packageName === '@types/ordered' && evidence.detector === 'typescript',
+          ),
+        ).toBe(true);
+        const result = await analyzeProjectDetailed(context);
+        expect(projectPackageExplanation(result, '@types/demo').packages[0].status).toBe('used');
+      } finally {
+        validation.after = undefined;
+      }
     });
   });
 

@@ -47,6 +47,27 @@ The verifier enforces a subset of the [v3 semantic rules](../../../schemas/READM
 TypeScript config selector ownership is part of that subset. Matching a normalized source
 specifier to the enclosing package's name is outside the verifier's checks.
 
+## TypeScript evidence freshness for v0.8 CI
+
+For builds with the v0.8 opt-in flag, pin TypeScript 5.9.3 in the project's
+lockfile. Run the collector after the locked install, then pass its output to
+the scan in the same job and checkout.
+
+```bash
+set -e
+npm ci --ignore-scripts --include=dev
+evidence_dir=$(mktemp -d)
+trap 'rm -rf "$evidence_dir"' EXIT
+./node_modules/.bin/depvitals-collect-typescript . --output "$evidence_dir/evidence.json"
+./node_modules/.bin/depvitals . --typescript-evidence "$evidence_dir/evidence.json" --format json
+```
+
+Regenerate the evidence after reinstalling dependencies or changing the
+compiler, dependency tree, or covered project inputs. Cache the package
+manager's downloads as usual and collect a fresh evidence file in each job
+that uses it. The scan checks the local source and configuration fingerprint.
+The collector attests to the installed declarations at collection time.
+
 ## Keep v2 or upgrade to v3
 
 To keep consuming v2, install `depvitals@0.6.1` and Ajv 6.15.0, and keep the capture,

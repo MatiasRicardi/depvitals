@@ -11,7 +11,7 @@ import {
   typeScriptEvidenceTextLimit,
 } from '../collector/artifact.js';
 import type { TypeScriptCollection } from '../collector/collect.js';
-import { readTypeScriptInputs, sha256 } from '../collector/inputs.js';
+import { readTypeScriptInputs, sha256, type TypeScriptInputs } from '../collector/inputs.js';
 import { compareTypeScriptClaims, evidencePath, type TypeScriptClaim } from '../core/evidence.js';
 import { collectTypeScriptReferences, createSourcePositioner } from './moduleSpecifiers.js';
 
@@ -22,6 +22,10 @@ export type TypeScriptEvidence = TypeScriptCollection & {
 
 export type BoundTypeScriptEvidence = {
   readonly artifact: TypeScriptEvidence;
+  readonly projectInputs: Pick<
+    TypeScriptInputs,
+    'manifest' | 'rawManifest' | 'policy' | 'rootEntries' | 'configBytes'
+  >;
   readonly verifySource: (file: string, bytes: Buffer) => void;
   readonly verifySourceInventory: (files: ReadonlySet<string>) => void;
 };
@@ -92,13 +96,20 @@ export async function readBoundTypeScriptEvidence(
       );
     }
     const sourceDigests = new Map(
-      inputs.sources.map((file) => [
+      inputs.coveredSources.map((file) => [
         evidencePath(inputs.project, file),
         inputs.fileDigests.get(file),
       ]),
     );
     return {
       artifact,
+      projectInputs: {
+        manifest: inputs.manifest,
+        rawManifest: inputs.rawManifest,
+        policy: inputs.policy,
+        rootEntries: inputs.rootEntries,
+        configBytes: inputs.configBytes,
+      },
       verifySource(file, bytes) {
         if (sourceDigests.get(file) !== sha256(bytes)) {
           throw new Error(
