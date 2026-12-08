@@ -223,10 +223,10 @@
                           "minimum": 1
                         }
                       },
-                      "additionalProperties": false
+                      "additionalProperties": true
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": true
                 },
                 {
                   "type": "object",
@@ -254,7 +254,7 @@
                       "minimum": 0
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": true
                 },
                 {
                   "type": "object",
@@ -278,7 +278,7 @@
                       "enum": ["eslint", "jest", "typescript"]
                     }
                   },
-                  "additionalProperties": false,
+                  "additionalProperties": true,
                   "allOf": [
                     {
                       "if": {

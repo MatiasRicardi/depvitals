@@ -16,6 +16,9 @@ The compiler's installed resolution is attested by the selected artifact.
 The report verifier checks the document and its internal consistency.
 
 The v3 findings, counts, status and query semantics below also apply to v4.
+Consumers ignore unknown properties on inherited source, script and config
+evidence, including ordinary source positions. The TypeScript resolution
+header, compiler metadata, evidence rows and their positions are closed.
 TypeScript evidence follows source, script and config evidence. Within that
 kind, order rows by project-relative path, numeric offset, reference,
 specifier, owner and declaration path, all strings in UTF-16 code-unit order.

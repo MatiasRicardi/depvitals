@@ -134,6 +134,49 @@ describe('staged v4 report', () => {
     });
   });
 
+  it('ignores additive properties on inherited evidence and retains semantic identity', async () => {
+    const clean = JSON.parse(await readExample('scan-clean')) as Example;
+    const demo = clean.packages[1];
+    const source = firstFact(demo);
+    const annotatedSource = {
+      ...source,
+      extraInfo: 'annotation',
+      position: { ...source.position, extraInfo: 'annotation' },
+    };
+    const evidence = [
+      annotatedSource,
+      {
+        kind: 'script',
+        file: 'package.json',
+        pointer: '/scripts/test',
+        command: 'demo',
+        via: 'direct',
+        occurrence: 0,
+        extraInfo: 'annotation',
+      },
+      {
+        kind: 'config',
+        file: 'package.json',
+        pointer: '/jest/preset',
+        value: 'demo',
+        detector: 'jest',
+        extraInfo: 'annotation',
+      },
+    ];
+    await sandbox(async (verify) => {
+      const annotated = { ...clean, packages: [clean.packages[0], { ...demo, evidence }] };
+      expect(await verify(4, JSON.stringify(annotated), '', '0\n')).toMatchObject({
+        status: 0,
+        stderr: '',
+      });
+
+      evidence.splice(1, 0, { ...annotatedSource, extraInfo: 'different annotation' });
+      const duplicate = await verify(4, JSON.stringify(annotated), '', '0\n');
+      expect(duplicate.status).toBe(2);
+      expect(duplicate.stderr).toContain('Duplicate semantic evidence');
+    });
+  });
+
   it('matches source discovery for dotfiles and pins the fixed excluded directories', async () => {
     const clean = JSON.parse(await readExample('scan-clean')) as Example;
     expect(clean.scope.excludedDirectories).toEqual(sourceDiscoveryDefaults().excludedDirectories);
@@ -169,6 +212,9 @@ describe('staged v4 report', () => {
       },
       'header includes claims': (report) => {
         Object.assign(report.typescriptResolution ?? {}, { claims: [] });
+      },
+      'unknown compiler field': (report) => {
+        Object.assign(report.typescriptResolution?.compiler ?? {}, { extraInfo: 'annotation' });
       },
       'wrong owner': (report) => {
         firstFact(report.packages[0]).owner = '@types/elsewhere';
