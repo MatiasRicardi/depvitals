@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
 
+import { sourceDiscoveryDefaults } from '../src/scanner/sourceFiles.js';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const ajvPath = dirname(createRequire(import.meta.url).resolve('ajv/package.json'));
 
@@ -24,7 +26,7 @@ type Package = { name: string; declaredIn: string[]; evidence: Fact[] };
 type Example = {
   typescriptResolution?: { config: string; compiler: { entrySha256: string } };
   packages: [Package, Package, ...Package[]];
-  scope: { ignorePaths: string[]; sourceExtensions: string[] };
+  scope: { ignorePaths: string[]; sourceExtensions: string[]; excludedDirectories: string[] };
   counts: { unusedDevDependencies: number };
 };
 
@@ -129,6 +131,30 @@ describe('staged v4 report', () => {
       expect(
         (await verify(4, await readExample('explain-typescript-used'), '', '0\n')).status,
       ).toBe(2);
+    });
+  });
+
+  it('matches source discovery for dotfiles and pins the fixed excluded directories', async () => {
+    const clean = JSON.parse(await readExample('scan-clean')) as Example;
+    expect(clean.scope.excludedDirectories).toEqual(sourceDiscoveryDefaults().excludedDirectories);
+    await sandbox(async (verify) => {
+      const fact = firstFact(clean.packages[0]);
+      fact.file = 'src/.hidden.ts';
+      expect((await verify(4, JSON.stringify(clean), '', '0\n')).status).toBe(0);
+
+      for (const file of ['.ts', 'src/.ts', 'node_modules/pkg/main.ts']) {
+        fact.file = file;
+        const result = await verify(4, JSON.stringify(clean), '', '0\n');
+        expect(result.status, file).toBe(2);
+        expect(result.stderr).toContain('outside the effective scan scope');
+      }
+
+      clean.scope.excludedDirectories = clean.scope.excludedDirectories.filter(
+        (name) => name !== 'node_modules',
+      );
+      const tampered = await verify(4, JSON.stringify(clean), '', '0\n');
+      expect(tampered.status).toBe(2);
+      expect(tampered.stderr).toContain('fixed v4 scan scope');
     });
   });
 

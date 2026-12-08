@@ -1,6 +1,7 @@
 // Standalone v4 consumer. The archived v3 verifier keeps its own contract.
 import { readFileSync } from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
+import { posix } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const artifactDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -11,6 +12,19 @@ const declarationOrder = [
   'devDependencies',
   'peerDependencies',
   'optionalDependencies',
+];
+// Fixed scanner scope for the v4 producer. The verifier is copied independently of its internals.
+const fixedExcludedDirectories = [
+  '.cache',
+  '.git',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'build',
+  'coverage',
+  'dist',
+  'node_modules',
+  'out',
 ];
 const evidenceKindOrder = ['source', 'script', 'config', 'typescript-resolution'];
 const referenceOrder = ['import', 'export-from', 'dynamic-import', 'require'];
@@ -95,7 +109,13 @@ function verifyEvidenceOwnership(pkg, verifyTypeScriptEvidence) {
 
 function createTypeScriptEvidenceVerifier(scope) {
   const byOccurrence = new Map();
-  const excludedDirectories = new Set(scope.excludedDirectories);
+  if (
+    scope.excludedDirectories.length !== fixedExcludedDirectories.length ||
+    !fixedExcludedDirectories.every((name, index) => name === scope.excludedDirectories[index])
+  ) {
+    throw new Error('Excluded directories disagree with the fixed v4 scan scope.');
+  }
+  const excludedDirectories = new Set(fixedExcludedDirectories);
   const extensions = new Set(scope.sourceExtensions);
   let claims = 0;
   return (evidence, pkg) => {
@@ -113,7 +133,7 @@ function createTypeScriptEvidenceVerifier(scope) {
       throw new Error('Node builtin evidence requires the @types/node owner.');
     }
     if (
-      !extensions.has(file.slice(file.lastIndexOf('.'))) ||
+      !extensions.has(posix.extname(file)) ||
       file
         .split('/')
         .slice(0, -1)
