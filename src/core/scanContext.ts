@@ -16,7 +16,7 @@ import {
   collectTypescriptTypeUsage,
 } from '../detectors/typescriptConfig.js';
 import { loadProjectManifestData, type ProjectManifest } from '../scanner/projectManifest.js';
-import type { TypeScriptEvidence } from '../scanner/typescriptEvidence.js';
+import type { BoundTypeScriptEvidence } from '../scanner/typescriptEvidence.js';
 import { compareEvidence, compareStrings, type ConfigOccurrence } from './evidence.js';
 
 export type ScanContext = {
@@ -28,7 +28,7 @@ export type ScanContext = {
   readonly jestConfigBarrier: boolean;
   readonly tsconfigSkipped: boolean;
   readonly configEvidence: readonly ConfigOccurrence[];
-  readonly typescriptEvidence?: TypeScriptEvidence;
+  readonly typescriptEvidence?: BoundTypeScriptEvidence;
 };
 
 /** Validate root/manifest, then strict policy, then collect only the selected detector sources. */
@@ -43,7 +43,7 @@ export async function createScanContext(
       ? undefined
       : await (
           await import('../scanner/typescriptEvidence.js')
-        ).readTypeScriptEvidence(manifest.root, options.typescriptEvidencePath);
+        ).readBoundTypeScriptEvidence(manifest.root, options.typescriptEvidencePath);
   const eslintPrecedence = legacyEslintPrecedenceFromEntries(rootEntries);
   const jestConfigBarrier = hasRootJestConfigEntries(rootEntries);
   const configEvidence: ConfigOccurrence[] = [];

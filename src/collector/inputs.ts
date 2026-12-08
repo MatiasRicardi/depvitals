@@ -10,7 +10,11 @@ import {
   loadProjectManifest,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { assertReadableRoot, discoverSourceFiles } from '../scanner/sourceFiles.js';
+import {
+  assertReadableRoot,
+  discoverSourceFiles,
+  isAuthoredTypeScriptSource,
+} from '../scanner/sourceFiles.js';
 import { isPortableEvidencePath } from './artifact.js';
 
 export const compilerConfigName = 'tsconfig.json';
@@ -95,7 +99,7 @@ export async function readTypeScriptInputs(
 
   const sources: string[] = [];
   for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
-    if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || /\.d\.[cm]?ts$/u.test(file)) continue;
+    if (!isAuthoredTypeScriptSource(file)) continue;
     if (!(await belongsToRoot(dirname(file)))) continue;
     sources.push(file);
     const bytes = await readRegularFile(file);

@@ -82,6 +82,11 @@ export type SourceDiscoveryOptions = {
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
+/** The authored TypeScript inventory covered by a compiler evidence fingerprint. */
+export function isAuthoredTypeScriptSource(file: string): boolean {
+  return /\.(?:[cm]?ts|tsx)$/u.test(file) && !/\.d\.[cm]?ts$/u.test(file);
+}
+
 /**
  * Why source discovery could not run.
  *

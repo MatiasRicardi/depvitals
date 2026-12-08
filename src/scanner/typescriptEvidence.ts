@@ -11,13 +11,19 @@ import {
   typeScriptEvidenceTextLimit,
 } from '../collector/artifact.js';
 import type { TypeScriptCollection } from '../collector/collect.js';
-import { readTypeScriptInputs } from '../collector/inputs.js';
-import { compareTypeScriptClaims, type TypeScriptClaim } from '../core/evidence.js';
+import { readTypeScriptInputs, sha256 } from '../collector/inputs.js';
+import { compareTypeScriptClaims, evidencePath, type TypeScriptClaim } from '../core/evidence.js';
 import { collectTypeScriptReferences, createSourcePositioner } from './moduleSpecifiers.js';
 
 export type TypeScriptEvidence = TypeScriptCollection & {
   readonly artifactVersion: 1;
   readonly inputSha256: string;
+};
+
+export type BoundTypeScriptEvidence = {
+  readonly artifact: TypeScriptEvidence;
+  readonly verifySource: (file: string, bytes: Buffer) => void;
+  readonly verifySourceInventory: (files: ReadonlySet<string>) => void;
 };
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -28,6 +34,14 @@ export async function readTypeScriptEvidence(
   projectRoot: string,
   artifactPath: string,
 ): Promise<TypeScriptEvidence> {
+  return (await readBoundTypeScriptEvidence(projectRoot, artifactPath)).artifact;
+}
+
+/** Carry the validated fingerprints forward to the ordinary source scan. */
+export async function readBoundTypeScriptEvidence(
+  projectRoot: string,
+  artifactPath: string,
+): Promise<BoundTypeScriptEvidence> {
   const path = resolve(artifactPath);
   try {
     const artifact = parseTypeScriptEvidence(await readArtifact(path));
@@ -77,7 +91,30 @@ export async function readTypeScriptEvidence(
         'project inputs changed during validation. Regenerate the artifact for this project',
       );
     }
-    return artifact;
+    const sourceDigests = new Map(
+      inputs.sources.map((file) => [
+        evidencePath(inputs.project, file),
+        inputs.fileDigests.get(file),
+      ]),
+    );
+    return {
+      artifact,
+      verifySource(file, bytes) {
+        if (sourceDigests.get(file) !== sha256(bytes)) {
+          throw new Error(
+            `Invalid TypeScript evidence at ${path}: source ${file} changed before analysis. Regenerate the artifact for this project`,
+          );
+        }
+      },
+      verifySourceInventory(files) {
+        // Each scanned path has already been matched to its expected digest.
+        if (files.size !== sourceDigests.size) {
+          throw new Error(
+            `Invalid TypeScript evidence at ${path}: source inventory changed before analysis. Regenerate the artifact for this project`,
+          );
+        }
+      },
+    };
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     throw new Error(`Invalid TypeScript evidence at ${path}: ${message}`, { cause });

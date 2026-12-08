@@ -80,6 +80,7 @@ async function fixture(
   try {
     await mkdir(join(root, 'src'));
     await writeFile(join(root, 'src/main.ts'), source);
+    await writeFile(join(root, 'src/helper.ts'), 'export const helper = true;');
     await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
@@ -237,6 +238,28 @@ describe('TypeScript attribution in the analysis pipeline', () => {
       );
     });
   });
+
+  it.each(['claimed edit', 'unclaimed edit', 'added source', 'deleted source'] as const)(
+    'rejects a %s between artifact validation and source analysis',
+    async (change) => {
+      await fixture(async (root, path, inputSha256) => {
+        await writeArtifact(path, inputSha256, [ordinary]);
+        const context = await createScanContext(root, { typescriptEvidencePath: path });
+        if (change === 'claimed edit') {
+          await writeFile(join(root, 'src/main.ts'), source + '\nexport {};');
+        } else if (change === 'unclaimed edit') {
+          await writeFile(join(root, 'src/helper.ts'), 'export const helper = false;');
+        } else if (change === 'added source') {
+          await writeFile(join(root, 'src/added.ts'), 'export {};');
+        } else {
+          await rm(join(root, 'src/main.ts'));
+        }
+        await expect(analyzeProjectDetailed(context)).rejects.toThrow(
+          /Invalid TypeScript evidence.*changed before analysis/u,
+        );
+      });
+    },
+  );
 
   it('deduplicates exact TypeScript facts without collapsing different declaration paths', () => {
     const first: TypeScriptResolutionEvidence = {
