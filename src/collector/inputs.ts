@@ -3,14 +3,20 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { readProjectConfig } from '../config/readProjectConfig.js';
+import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
 import { compareStrings, evidencePath } from '../core/evidence.js';
 import {
   loadPackageScope,
-  loadProjectManifest,
+  loadProjectManifestData,
   type ProjectManifest,
+  type ProjectManifestData,
 } from '../scanner/projectManifest.js';
-import { assertReadableRoot, discoverSourceFiles } from '../scanner/sourceFiles.js';
+import {
+  assertReadableRoot,
+  discoverSourceFiles,
+  isTypeScriptDeclaration,
+  isTypeScriptSource,
+} from '../scanner/sourceFiles.js';
 import { isPortableEvidencePath } from './artifact.js';
 
 export const compilerConfigName = 'tsconfig.json';
@@ -18,8 +24,12 @@ export const compilerConfigName = 'tsconfig.json';
 export type TypeScriptInputs = {
   readonly project: string;
   readonly manifest: ProjectManifest;
+  readonly rawManifest: ProjectManifestData['raw'];
+  readonly policy: ProjectConfig;
+  readonly rootEntries: readonly string[];
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
+  readonly coveredSources: readonly string[];
   readonly fileDigests: ReadonlyMap<string, string>;
   readonly inputSha256: string;
   readonly verifyRoot: () => Promise<void>;
@@ -77,8 +87,8 @@ export async function readTypeScriptInputs(
     return bytes.toString('utf8');
   }
 
-  const manifest = await loadProjectManifest(project, captureText);
-  const policy = await readProjectConfig(project, captureText);
+  const { manifest, raw: rawManifest } = await loadProjectManifestData(project, captureText);
+  const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
   const configBytes = await readCompilerConfig(project);
   fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
 
@@ -94,13 +104,17 @@ export async function readTypeScriptInputs(
   }
 
   const sources: string[] = [];
+  const coveredSources: string[] = [];
   for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
-    if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || /\.d\.[cm]?ts$/u.test(file)) continue;
+    if (!isTypeScriptSource(file)) continue;
     if (!(await belongsToRoot(dirname(file)))) continue;
-    sources.push(file);
+    coveredSources.push(file);
     const bytes = await readRegularFile(file);
     fileDigests.set(file, sha256(bytes));
-    inspectSource?.(evidencePath(project, file), bytes, manifest.packageType);
+    if (!isTypeScriptDeclaration(file)) {
+      sources.push(file);
+      inspectSource?.(evidencePath(project, file), bytes, manifest.packageType);
+    }
   }
 
   const entries = [...fileDigests].map(([file, digest]) => {
@@ -116,8 +130,12 @@ export async function readTypeScriptInputs(
   return {
     project,
     manifest,
+    rawManifest,
+    policy,
+    rootEntries,
     configBytes,
     sources,
+    coveredSources,
     fileDigests,
     inputSha256: sha256(JSON.stringify(entries)),
     verifyRoot,

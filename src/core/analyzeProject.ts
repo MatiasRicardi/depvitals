@@ -56,7 +56,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { discoverSourceFiles } from '../scanner/sourceFiles.js';
+import { discoverSourceFiles, isTypeScriptSource } from '../scanner/sourceFiles.js';
 import {
   collectModuleSpecifiers,
   createSourcePositioner,
@@ -115,6 +115,11 @@ export type ScanDiagnostics = {
 };
 
 /** Complete internal scan facts. Presentation projects explicit fields instead of serializing this object. */
+type TypeScriptResolution = Omit<
+  NonNullable<ScanContext['typescriptEvidence']>['artifact'],
+  'claims'
+>;
+
 export type DetailedAnalysisResult = {
   readonly projectRoot: string;
   readonly manifest: ProjectManifest;
@@ -123,6 +128,7 @@ export type DetailedAnalysisResult = {
   readonly findings: AnalysisFindings;
   readonly packages: readonly PackageFact[];
   readonly diagnostics?: ScanDiagnostics;
+  readonly typescriptResolution?: TypeScriptResolution;
 };
 
 /**
@@ -228,10 +234,16 @@ export async function analyzeProjectDetailed(
   context: ScanContext,
   options: { readonly diagnostics?: boolean } = {},
 ): Promise<DetailedAnalysisResult> {
-  const { manifest, config } = context;
-  const usage = await collectUsage(manifest, config.ignorePaths, context.configEvidence);
-  const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
+  const { manifest, config, typescriptEvidence } = context;
   const ignored = new Set(config.ignoreDependencies);
+  const usage = await collectUsage(
+    manifest,
+    config.ignorePaths,
+    context.configEvidence,
+    typescriptEvidence,
+  );
+  const artifact = typescriptEvidence?.artifact;
+  const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
   const findings = applyDependencyPolicy(underlyingFindings, ignored);
   return {
     projectRoot: manifest.root,
@@ -240,6 +252,16 @@ export async function analyzeProjectDetailed(
     underlyingFindings,
     findings,
     packages: packageFacts(manifest, usage.evidence, ignored, underlyingFindings, findings),
+    ...(artifact === undefined
+      ? {}
+      : {
+          typescriptResolution: {
+            artifactVersion: artifact.artifactVersion,
+            compiler: artifact.compiler,
+            config: artifact.config,
+            inputSha256: artifact.inputSha256,
+          },
+        }),
     ...(options.diagnostics
       ? {
           diagnostics: scanDiagnostics(
@@ -292,6 +314,7 @@ export type PackageExplanation = {
   readonly packages: readonly [PackageFact];
   readonly query: { readonly packageName: string; readonly known: boolean };
   readonly exitCode: 0 | 1;
+  readonly typescriptResolution?: TypeScriptResolution;
 };
 
 /** Project only completed scan facts. This function performs no collection or resolution. */
@@ -334,6 +357,9 @@ export function projectPackageExplanation(
     counts,
     packages: [pkg],
     query: { packageName, known },
+    ...(result.typescriptResolution === undefined
+      ? {}
+      : { typescriptResolution: result.typescriptResolution }),
     exitCode: !known || Object.values(counts).some((count) => count > 0) ? 1 : 0,
   };
 }
@@ -352,6 +378,7 @@ async function collectUsage(
   manifest: ProjectManifest,
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
+  typescriptEvidence?: ScanContext['typescriptEvidence'],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -365,6 +392,7 @@ async function collectUsage(
 
   // External package roots referenced by source files, collapsed to their package root.
   const sourceUsedNames = new Set<string>();
+  const verifiedSourcePaths = typescriptEvidence === undefined ? undefined : new Set<string>();
   // Seed the selected root so scope lookup never consults a parent outside the scan.
   const scopeByDirectory = new Map<string, OwnedPackageScope>([
     [
@@ -382,12 +410,21 @@ async function collectUsage(
     const nodeScope = isVue
       ? undefined
       : await packageScopeForDirectory(directory, scopeByDirectory);
-    const occurrences = await readAndExtract(file, nodeScope?.packageType, isVue);
+    const relativeFile = evidencePath(manifest.root, file);
+    const verifySource =
+      typescriptEvidence !== undefined &&
+      nodeScope?.nested === false &&
+      isTypeScriptSource(relativeFile)
+        ? (bytes: Buffer): void => {
+            typescriptEvidence.verifySource(relativeFile, bytes);
+            verifiedSourcePaths?.add(relativeFile);
+          }
+        : undefined;
+    const occurrences = await readAndExtract(file, nodeScope?.packageType, isVue, verifySource);
     if (occurrences === undefined) continue;
     const scope = nodeScope ?? (await packageScopeForDirectory(directory, scopeByDirectory));
     sourceFilesScanned += 1;
     if (scope.nested) nestedPackageSourceFiles += 1;
-    const relativeFile = evidencePath(manifest.root, file);
 
     for (const occurrence of occurrences) {
       const specifier = occurrence.specifier;
@@ -421,6 +458,14 @@ async function collectUsage(
     // Config facts cannot enlarge the external inventory with undeclared packages.
     if (manifest.declaredDependencyNames.has(fact.packageName))
       add(fact.packageName, fact.evidence);
+  }
+  if (verifiedSourcePaths !== undefined) {
+    typescriptEvidence?.verifySourceInventory(verifiedSourcePaths);
+  }
+  for (const claim of typescriptEvidence?.artifact.claims ?? []) {
+    if (verifiedSourcePaths?.has(claim.file) && manifest.declaredDependencyNames.has(claim.owner)) {
+      add(claim.owner, { kind: 'typescript-resolution', ...claim });
+    }
   }
   return {
     sourceUsedNames,
@@ -546,11 +591,12 @@ async function readAndExtract(
   file: string,
   packageType: string | undefined,
   isVue: boolean,
+  verifySource?: (bytes: Buffer) => void,
 ): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
-  let source: string;
+  let contents: string | Buffer;
 
   try {
-    source = await readFile(file, 'utf8');
+    contents = await readFile(file, verifySource === undefined ? 'utf8' : null);
   } catch (error) {
     throw new AnalysisError(
       `Could not read source file ${file}: ${messageOf(error)}`,
@@ -558,6 +604,9 @@ async function readAndExtract(
       error,
     );
   }
+
+  if (typeof contents !== 'string') verifySource?.(contents);
+  const source = typeof contents === 'string' ? contents : contents.toString('utf8');
 
   /**
    * Determine the narrow Node source mode needed for top-level `await`.

@@ -17,6 +17,9 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { encodeTypeScriptEvidence } from '../src/collector/artifact.js';
+import { readTypeScriptInputs } from '../src/collector/inputs.js';
+import { readTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
 import { openCompilerProgram } from '../src/collector/compiler.js';
 import { collectTypeScriptDeclarations } from '../src/collector/index.js';
 
@@ -99,6 +102,29 @@ const tsSource = [
 ].join('');
 
 describe('isolated TypeScript collection', () => {
+  it('invalidates attribution after a local declaration changes compiler resolution', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(root, 'src/main.ts', 'import { api } from "plain";');
+      await write(root, 'src/ambient.d.ts', 'declare const unrelated: string;');
+      const provider = packagePath(root, '@types/plain', 'npm');
+      await write(provider, 'package.json', '{"name":"@types/plain","types":"index.d.ts"}');
+      await write(provider, 'index.d.ts', 'export declare const api: string;');
+
+      const inputs = await readTypeScriptInputs(root);
+      const first = await collectTypeScriptDeclarations(root);
+      expect(first.claims).toMatchObject([{ owner: '@types/plain', file: 'src/main.ts' }]);
+      const artifact = join(scratch, 'evidence.json');
+      await writeFile(artifact, encodeTypeScriptEvidence(first, inputs.inputSha256));
+      await expect(readTypeScriptEvidence(root, artifact)).resolves.toMatchObject(first);
+
+      await write(root, 'src/ambient.d.ts', 'declare module "plain" { export const api: string; }');
+      const updated = await collectTypeScriptDeclarations(root);
+      expect(updated.claims).toEqual([]);
+      await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
+    });
+  });
+
   it.each(['npm', 'pnpm'] as const)(
     'attributes exact references from the %s layout',
     async (layout) => {

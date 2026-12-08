@@ -23,7 +23,16 @@ export async function readRootTsconfig(
   const path = join(root, ROOT_TSCONFIG_FILENAME);
   try {
     if (!(await lstat(path)).isFile()) return { kind: 'skipped' };
-    const text = UTF8.decode(await readFile(path));
+    return parseRootTsconfig(await readFile(path));
+  } catch {
+    return { kind: 'skipped' };
+  }
+}
+
+/** Interpret the exact tsconfig bytes already selected by the evidence reader. */
+export function parseRootTsconfig(bytes: Buffer): RootTsconfig {
+  try {
+    const text = UTF8.decode(bytes);
     return readDocument(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     return { kind: 'skipped' };

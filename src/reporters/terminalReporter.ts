@@ -172,6 +172,8 @@ function renderEvidence(evidence: Evidence): string {
       return `  source ${file}:${String(evidence.position.line)}:${String(evidence.position.column)} ${evidence.reference} ${quoteTerminalValue(evidence.specifier)}`;
     case 'script':
       return `  script ${file}#${quoteTerminalValue(evidence.pointer)} ${evidence.via} ${quoteTerminalValue(evidence.command)} (occurrence ${String(evidence.occurrence)})`;
+    case 'typescript-resolution':
+      return `  typescript-resolution ${file}:${String(evidence.position.line)}:${String(evidence.position.column)} ${evidence.reference} ${quoteTerminalValue(evidence.specifier)} → ${quoteTerminalValue(evidence.owner)} ${quoteTerminalValue(evidence.declaration)}`;
     case 'config':
       return `  config ${file}#${quoteTerminalValue(evidence.pointer)} ${evidence.detector} ${quoteTerminalValue(evidence.value)}`;
   }

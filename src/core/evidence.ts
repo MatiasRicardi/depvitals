@@ -61,7 +61,18 @@ export type ConfigOccurrence = {
   readonly packageName: string;
   readonly evidence: ConfigEvidence;
 };
-export type Evidence = SourceEvidence | ScriptEvidence | ConfigEvidence;
+export type TypeScriptResolutionEvidence = {
+  readonly kind: 'typescript-resolution';
+  readonly file: string;
+  readonly reference: 'import' | 'export-from' | 'import-equals' | 'process';
+  readonly specifier: string;
+  readonly position: SourceEvidence['position'];
+  readonly owner: string;
+  readonly declaration: string;
+};
+export type TypeScriptClaim = Omit<TypeScriptResolutionEvidence, 'kind'>;
+export type Evidence =
+  SourceEvidence | ScriptEvidence | ConfigEvidence | TypeScriptResolutionEvidence;
 export type PackageFact = {
   name: string;
   status: PackageStatus;
@@ -110,7 +121,18 @@ export function jsonPointer(...tokens: readonly string[]): string {
   return tokens.map((token) => '/' + token.replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 }
 
-const EVIDENCE_KINDS = ['source', 'script', 'config'] as const;
+const EVIDENCE_KINDS = ['source', 'script', 'config', 'typescript-resolution'] as const;
+
+export function compareTypeScriptClaims(left: TypeScriptClaim, right: TypeScriptClaim): number {
+  return (
+    compareStrings(left.file, right.file) ||
+    left.position.offset - right.position.offset ||
+    compareStrings(left.reference, right.reference) ||
+    compareStrings(left.specifier, right.specifier) ||
+    compareStrings(left.owner, right.owner) ||
+    compareStrings(left.declaration, right.declaration)
+  );
+}
 
 export function compareEvidence(a: Evidence, b: Evidence): number {
   const common =
@@ -139,6 +161,13 @@ export function compareEvidence(a: Evidence, b: Evidence): number {
       compareStrings(a.pointer, b.pointer) ||
       CONFIG_DETECTORS.indexOf(a.detector) - CONFIG_DETECTORS.indexOf(b.detector) ||
       compareStrings(a.value, b.value)
+    );
+  }
+  if (a.kind === 'typescript-resolution' && b.kind === 'typescript-resolution') {
+    return (
+      compareTypeScriptClaims(a, b) ||
+      a.position.line - b.position.line ||
+      a.position.column - b.position.column
     );
   }
   return 0;
@@ -173,6 +202,18 @@ export function evidenceIdentity(evidence: Evidence): string {
         evidence.pointer,
         evidence.value,
         evidence.detector,
+      ]);
+    case 'typescript-resolution':
+      return JSON.stringify([
+        evidence.kind,
+        evidence.file,
+        evidence.reference,
+        evidence.specifier,
+        evidence.position.offset,
+        evidence.position.line,
+        evidence.position.column,
+        evidence.owner,
+        evidence.declaration,
       ]);
   }
 }

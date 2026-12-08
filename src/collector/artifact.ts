@@ -1,6 +1,6 @@
 /** Version 1 limits, portable fields and deterministic JSON encoding. */
-import { compareStrings } from '../core/evidence.js';
-import type { TypeScriptClaim, TypeScriptCollection } from './collect.js';
+import { compareTypeScriptClaims, type TypeScriptClaim } from '../core/evidence.js';
+import type { TypeScriptCollection } from './collect.js';
 
 export const typeScriptEvidenceByteLimit = 8 * 1024 * 1024;
 export const typeScriptEvidenceClaimLimit = 50_000;
@@ -50,17 +50,6 @@ export function isPortableEvidencePath(path: string): boolean {
     // eslint-disable-next-line no-control-regex -- Portable paths exclude control characters.
     !/[\\:\u0000-\u001f\u007f-\u009f]/u.test(path) &&
     path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
-  );
-}
-
-export function compareTypeScriptClaims(left: TypeScriptClaim, right: TypeScriptClaim): number {
-  return (
-    compareStrings(left.file, right.file) ||
-    left.position.offset - right.position.offset ||
-    compareStrings(left.reference, right.reference) ||
-    compareStrings(left.specifier, right.specifier) ||
-    compareStrings(left.owner, right.owner) ||
-    compareStrings(left.declaration, right.declaration)
   );
 }
 

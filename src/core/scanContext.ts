@@ -1,6 +1,6 @@
 /** Internal per-invocation inputs. No global cache or atomic filesystem snapshot is implied. */
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
-import { readRootTsconfig } from '../config/readRootTsconfig.js';
+import { parseRootTsconfig, readRootTsconfig } from '../config/readRootTsconfig.js';
 import {
   collectEslintConfigUsage,
   legacyEslintPrecedenceFromEntries,
@@ -16,6 +16,7 @@ import {
   collectTypescriptTypeUsage,
 } from '../detectors/typescriptConfig.js';
 import { loadProjectManifestData, type ProjectManifest } from '../scanner/projectManifest.js';
+import type { BoundTypeScriptEvidence } from '../scanner/typescriptEvidence.js';
 import { compareEvidence, compareStrings, type ConfigOccurrence } from './evidence.js';
 
 export type ScanContext = {
@@ -27,12 +28,29 @@ export type ScanContext = {
   readonly jestConfigBarrier: boolean;
   readonly tsconfigSkipped: boolean;
   readonly configEvidence: readonly ConfigOccurrence[];
+  readonly typescriptEvidence?: BoundTypeScriptEvidence;
 };
 
 /** Validate root/manifest, then strict policy, then collect only the selected detector sources. */
-export async function createScanContext(projectRoot: string): Promise<ScanContext> {
-  const { manifest, raw } = await loadProjectManifestData(projectRoot);
-  const { config, rootEntries } = await readProjectConfigSnapshot(manifest.root);
+export async function createScanContext(
+  projectRoot: string,
+  options: { readonly typescriptEvidencePath?: string } = {},
+): Promise<ScanContext> {
+  const typescriptEvidence =
+    options.typescriptEvidencePath === undefined
+      ? undefined
+      : await (
+          await import('../scanner/typescriptEvidence.js')
+        ).readBoundTypeScriptEvidence(projectRoot, options.typescriptEvidencePath);
+  const bound = typescriptEvidence?.projectInputs;
+  const { manifest, raw } =
+    bound === undefined
+      ? await loadProjectManifestData(projectRoot)
+      : { manifest: bound.manifest, raw: bound.rawManifest };
+  const { config, rootEntries } =
+    bound === undefined
+      ? await readProjectConfigSnapshot(manifest.root)
+      : { config: bound.policy, rootEntries: bound.rootEntries };
   const eslintPrecedence = legacyEslintPrecedenceFromEntries(rootEntries);
   const jestConfigBarrier = hasRootJestConfigEntries(rootEntries);
   const configEvidence: ConfigOccurrence[] = [];
@@ -52,7 +70,10 @@ export async function createScanContext(projectRoot: string): Promise<ScanContex
     const occurrences = collectJestConfigUsage(raw['jest'], manifest.declaredDependencyNames);
     for (const occurrence of occurrences) configEvidence.push(occurrence);
   }
-  const tsconfig = await readRootTsconfig(manifest.root, rootEntries);
+  const tsconfig =
+    bound === undefined
+      ? await readRootTsconfig(manifest.root, rootEntries)
+      : parseRootTsconfig(bound.configBytes);
   const declaredNames = manifest.declaredDependencyNames;
   for (const occurrence of collectTypescriptConfigUsage(tsconfig, declaredNames)) {
     configEvidence.push(occurrence);
@@ -73,5 +94,6 @@ export async function createScanContext(projectRoot: string): Promise<ScanContex
     jestConfigBarrier,
     tsconfigSkipped: tsconfig.kind === 'skipped',
     configEvidence,
+    ...(typescriptEvidence === undefined ? {} : { typescriptEvidence }),
   };
 }

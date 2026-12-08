@@ -82,6 +82,15 @@ export type SourceDiscoveryOptions = {
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
+/** Eligible extensions for fingerprinting, including project-local declarations. */
+export function isTypeScriptSource(file: string): boolean {
+  return /\.(?:[cm]?ts|tsx)$/u.test(file);
+}
+
+export function isTypeScriptDeclaration(file: string): boolean {
+  return /\.d\.[cm]?ts$/u.test(file);
+}
+
 /**
  * Why source discovery could not run.
  *

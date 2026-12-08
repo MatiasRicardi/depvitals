@@ -277,7 +277,7 @@ describe('version 1 TypeScript evidence', () => {
 
   it.each([
     ['src/not-in-program.ts', 'inputs changed during collection'],
-    ['src/local.d.ts', 'source changed during collection'],
+    ['src/local.d.ts', 'inputs changed during collection'],
   ])(
     'preserves the previous artifact when %s changes before publication',
     async (changed, diagnostic) => {
