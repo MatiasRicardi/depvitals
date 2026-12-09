@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 4,
+  "tool": {
+    "name": "depvitals",
+    "version": "0.8.0"
+  },
+  "mode": "scan",
+  "project": {
+    "root": "/example/project"
+  },
+  "scope": {
+    "sourceExtensions": [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx", ".vue"],
+    "excludedDirectories": [
+      ".cache",
+      ".git",
+      ".next",
+      ".nuxt",
+      ".turbo",
+      "build",
+      "coverage",
+      "dist",
+      "node_modules",
+      "out"
+    ],
+    "ignorePaths": [],
+    "ignoreDependencies": []
+  },
+  "findings": {
+    "unusedDependencies": [],
+    "unusedDevDependencies": [],
+    "missingDependencies": []
+  },
+  "counts": {
+    "unusedDependencies": 0,
+    "unusedDevDependencies": 0,
+    "missingDependencies": 0
+  },
+  "packages": [
+    {
+      "name": "@types/demo",
+      "status": "used",
+      "declaredIn": ["devDependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "typescript-resolution",
+          "file": "src/main.ts",
+          "reference": "import",
+          "specifier": "demo",
+          "position": {
+            "offset": 26,
+            "line": 1,
+            "column": 27
+          },
+          "owner": "@types/demo",
+          "declaration": "index.d.ts"
+        }
+      ]
+    },
+    {
+      "name": "demo",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "source",
+          "file": "src/main.ts",
+          "reference": "import",
+          "specifier": "demo",
+          "position": {
+            "offset": 26,
+            "line": 1,
+            "column": 27
+          }
+        }
+      ]
+    }
+  ],
+  "query": null,
+  "typescriptResolution": {
+    "artifactVersion": 1,
+    "compiler": {
+      "name": "typescript",
+      "version": "5.9.3",
+      "entrySha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675"
+    },
+    "config": "tsconfig.json",
+    "inputSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

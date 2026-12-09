@@ -1,5 +1,39 @@
 # DepVitals JSON report formats
 
+## Report v4 semantic contract
+
+[Report v4](report-v4.schema.json) describes the explicit TypeScript evidence
+workflow staged for DepVitals v0.8.0. See the [v4 examples](examples/v4/README.md).
+Default scans and explanations use v3. An explicitly selected valid evidence
+artifact yields v4, including when it contains zero claims.
+
+The closed `typescriptResolution` header records the evidence artifact version,
+name and version of the selected compiler, compiler entry SHA-256, exact root
+config name, and project input SHA-256. Each `typescript-resolution` occurrence
+records the original UTF-16 source position, reference and specifier, exact
+declared `@types` owner, and the declaration path relative to that owner.
+The compiler's installed resolution is attested by the selected artifact.
+The report verifier checks the document and its internal consistency.
+
+The v3 findings, counts, status and query semantics below also apply to v4.
+Consumers ignore unknown properties on inherited source, script and config
+evidence, including ordinary source positions. The TypeScript resolution
+header, compiler metadata, evidence rows and their positions are closed.
+TypeScript evidence follows source, script and config evidence. Within that
+kind, order rows by project-relative path, numeric offset, reference,
+specifier, owner and declaration path, all strings in UTF-16 code-unit order.
+Keep distinct declaration paths for one occurrence and owner. Reject
+duplicate rows and conflicting owners across packages. TypeScript evidence
+can establish usage for its declared owner. Ordinary source evidence
+establishes missing findings. Exact dependency exclusions filter final
+findings, and excluded packages can retain genuine evidence.
+
+Use the separately selected [v4 verifier](../docs/examples/ci/verify-report-v4.mjs)
+with Ajv 6.15.0 and the installed schema. It accepts scan artifacts and preserves
+status 0 for clean outcomes and 1 for findings or operational failure.
+Malformed, cross-version and inconsistent artifacts return 2.
+Validate explanation documents against their selected schema.
+
 ## Report v3 semantic contract
 
 The [Draft 7 report v3 schema](report-v3.schema.json) and its
