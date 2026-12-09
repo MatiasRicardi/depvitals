@@ -30,6 +30,7 @@ export type ParsedCommand =
       format?: 'terminal' | 'json';
       explain?: string;
       diagnostics?: true;
+      typescriptEvidencePath?: string;
     }
   | { kind: 'error'; message: string };
 
@@ -64,14 +65,16 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
   let format: 'terminal' | 'json' | undefined;
   let explain: string | undefined;
   let diagnostics = false;
+  let typescriptEvidencePath: string | undefined;
   const paths: string[] = [];
   const error = (body: string): ParsedCommand => ({ kind: 'error', message: body + '\n' + HINT });
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? '';
-    if (arg === '--format' || arg === '--explain') {
+    if (arg === '--format' || arg === '--explain' || arg === '--typescript-evidence') {
       if (
         (arg === '--format' && format !== undefined) ||
-        (arg === '--explain' && explain !== undefined)
+        (arg === '--explain' && explain !== undefined) ||
+        (arg === '--typescript-evidence' && typescriptEvidencePath !== undefined)
       ) {
         return error(`Option ${arg} may be specified only once.`);
       }
@@ -84,12 +87,14 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
             `Invalid value for --format: ${escapeControlCharacters(value)}. Expected terminal or json.`,
           );
         format = value;
-      } else {
+      } else if (arg === '--explain') {
         if (!isExactPackageRoot(value))
           return error(
             'Invalid value for --explain: expected an exact package root (name or @scope/name), at most 214 characters.',
           );
         explain = value;
+      } else {
+        typescriptEvidencePath = resolve(cwd, value);
       }
       index += 1;
     } else if (arg === '--diagnostics') {
@@ -108,6 +113,7 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
     ...(format === undefined ? {} : { format }),
     ...(explain === undefined ? {} : { explain }),
     ...(diagnostics ? { diagnostics: true } : {}),
+    ...(typescriptEvidencePath === undefined ? {} : { typescriptEvidencePath }),
   };
 }
 

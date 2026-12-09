@@ -1044,7 +1044,7 @@ describe('compiled diagnostic scans', () => {
     const help = child(['--help']);
     expect(help.status).toBe(0);
     expect(help.stdout).toContain(
-      '  depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics]\n',
+      '  depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics] [--typescript-evidence <path>]\n',
     );
     expect(help.stdout).toContain(
       '  --diagnostics        Include scan scope diagnostics (full scans only)\n',
