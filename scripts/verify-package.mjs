@@ -430,6 +430,16 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
   const typed = join(project, 'typed.ts');
   const vue = join(project, 'View.vue');
   const typedSource = 'import type { Shape } from "fixture-types";\n';
+  const importOffset = typedSource.indexOf('"fixture-types"');
+  const expectedTypeScriptEvidence = {
+    kind: 'typescript-resolution',
+    file: 'typed.ts',
+    reference: 'import',
+    specifier: 'fixture-types',
+    position: { offset: importOffset, line: 1, column: importOffset + 1 },
+    owner: '@types/fixture-types',
+    declaration: 'index.d.ts',
+  };
   writeFileSync(
     manifestPath,
     JSON.stringify({
@@ -476,13 +486,20 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     const owner = report.packages.find(({ name }) => name === '@types/fixture-types');
     const vuePackage = report.packages.find(({ name }) => name === 'vue-runtime');
     check(
-      `live v4 scan ${name} binds declared and Vue provenance`,
+      `live v4 scan ${name} emits valid JSON with Vue provenance`,
       stderr === '' &&
         validateV4(report) &&
         report.diagnostics.sourceFilesScanned === 2 &&
-        owner?.evidence.some(({ kind }) => kind === 'typescript-resolution') &&
         vuePackage?.evidence.some(({ file }) => file === 'View.vue'),
       JSON.stringify(validateV4.errors),
+    );
+    const typeScriptEvidence = owner?.evidence.filter(
+      ({ kind }) => kind === 'typescript-resolution',
+    );
+    check(
+      `live v4 scan ${name} attributes the exact fixture import`,
+      isDeepStrictEqual(typeScriptEvidence, [expectedTypeScriptEvidence]),
+      JSON.stringify({ expected: [expectedTypeScriptEvidence], actual: typeScriptEvidence }),
     );
     check(`live default consumer rejects v4 ${name}`, verify(paths).status === 2);
     if (name === 'clean') {
