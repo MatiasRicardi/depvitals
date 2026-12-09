@@ -106,6 +106,7 @@ async function collectNotice(
     command.format === 'json' ||
     command.diagnostics === true ||
     command.explain !== undefined ||
+    command.typescriptEvidencePath !== undefined ||
     result.stdout.length === 0 ||
     result.stderr.length > 0
   )

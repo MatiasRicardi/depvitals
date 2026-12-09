@@ -47,11 +47,22 @@ The verifier enforces a subset of the [v3 semantic rules](../../../schemas/READM
 TypeScript config selector ownership is part of that subset. Matching a normalized source
 specifier to the enclosing package's name is outside the verifier's checks.
 
-## TypeScript evidence freshness for v0.8 CI
+## Opt in to TypeScript evidence on v0.8
 
-For builds with the v0.8 opt-in flag, pin TypeScript 5.9.3 in the project's
-lockfile. Run the collector after the locked install, then pass its output to
-the scan in the same job and checkout.
+For the v0.8 workflow, pin DepVitals 0.8.0, Ajv 6.15.0 and TypeScript 5.9.3
+in the project's dev dependencies and commit the generated lockfile.
+Before publication, use the local tarball for DepVitals.
+
+Copy [check-dependencies-v4.yml](check-dependencies-v4.yml) to
+`.github/workflows/check-dependencies-v4.yml`. Place
+[capture-report-v4.sh](capture-report-v4.sh) and
+[verify-report-v4.mjs](verify-report-v4.mjs) under `.github/depvitals/`.
+The recipe collects evidence after the locked install and consumes it in the
+same job and checkout. It preserves the scan status and uploads the report,
+diagnostic and status files. The v4 verifier reads those files against the
+installed schema.
+
+For direct use in CI:
 
 ```bash
 set -e

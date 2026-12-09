@@ -22,6 +22,7 @@
  */
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -411,6 +412,103 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     const crossed = verify([v4Report, v4Diagnostics, v4Status]);
     check(`default v3 verifier rejects installed v4 ${name}`, crossed.status === 2, crossed.stderr);
   }
+
+  const validateV4 = new Ajv().compile(
+    JSON.parse(
+      readFileSync(join(project, 'node_modules/depvitals/schemas/report-v4.schema.json'), 'utf8'),
+    ),
+  );
+  const localCompiler = join(project, 'node_modules/typescript');
+  cpSync(dirname(require.resolve('typescript/package.json')), localCompiler, { recursive: true });
+  const provider = join(project, 'node_modules/@types/fixture-types');
+  mkdirSync(provider, { recursive: true });
+  writeFileSync(
+    join(provider, 'package.json'),
+    '{"name":"@types/fixture-types","types":"index.d.ts"}',
+  );
+  writeFileSync(join(provider, 'index.d.ts'), 'export interface Shape { name: string }');
+  const typed = join(project, 'typed.ts');
+  const vue = join(project, 'View.vue');
+  const typedSource = 'import type { Shape } from "fixture-types";\n';
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({
+      ...JSON.parse(cleanManifest),
+      type: 'module',
+      dependencies: { 'fixture-types': '1', 'vue-runtime': '1' },
+      devDependencies: {
+        ...JSON.parse(cleanManifest).devDependencies,
+        '@types/fixture-types': '1',
+      },
+    }),
+  );
+  writeFileSync(tsconfigPath, '{"compilerOptions":{"module":"Node16"}}');
+  writeFileSync(vue, '<script>import "vue-runtime";</script>');
+
+  for (const [name, status] of [
+    ['clean', 0],
+    ['findings', 1],
+    ['fatal', 1],
+  ]) {
+    writeFileSync(typed, status === 0 ? typedSource : typedSource + 'import "missing";\n');
+    if (name === 'fatal') writeFileSync(tsconfigPath, '{}');
+    const directory = join(artifacts, 'live-v4-' + name);
+    const capture = run(
+      'bash',
+      [join(recipe, 'capture-report-v4.sh'), directory, '--diagnostics'],
+      project,
+      npmEnv,
+    );
+    check(`live v4 recipe captures ${name}`, capture.status === 0 && capture.stderr === '');
+    const paths = outputPaths(directory);
+    const verified = run(process.execPath, [verifierV4, ...paths], project);
+    check(`live v4 verifier preserves ${name}`, verified.status === status, verified.stderr);
+    const stdout = readFileSync(paths[0], 'utf8');
+    const stderr = readFileSync(paths[1], 'utf8');
+    if (name === 'fatal') {
+      check(
+        'live v4 collector failure preserves empty stdout and diagnostic',
+        stdout === '' && stderr.includes('Node16'),
+      );
+      continue;
+    }
+    const report = JSON.parse(stdout);
+    const owner = report.packages.find(({ name }) => name === '@types/fixture-types');
+    const vuePackage = report.packages.find(({ name }) => name === 'vue-runtime');
+    check(
+      `live v4 scan ${name} binds declared and Vue provenance`,
+      stderr === '' &&
+        validateV4(report) &&
+        report.diagnostics.sourceFilesScanned === 2 &&
+        owner?.evidence.some(({ kind }) => kind === 'typescript-resolution') &&
+        vuePackage?.evidence.some(({ file }) => file === 'View.vue'),
+      JSON.stringify(validateV4.errors),
+    );
+    check(`live default consumer rejects v4 ${name}`, verify(paths).status === 2);
+    if (name === 'clean') {
+      const explained = runInstalledCli(resolveInstalledBin(project), project, [
+        '--typescript-evidence',
+        join(directory, 'depvitals-typescript-evidence.json'),
+        '--format',
+        'json',
+        '--explain',
+        '@types/fixture-types',
+      ]);
+      const doc = JSON.parse(explained.stdout || 'null');
+      check(
+        'installed explanation emits valid v4 and retains query-local status',
+        explained.status === 0 &&
+          explained.stderr === '' &&
+          validateV4(doc) &&
+          doc.query.packageName === '@types/fixture-types' &&
+          doc.packages.length === 1,
+      );
+    }
+  }
+  for (const file of [typed, vue, tsconfigPath, localCompiler, provider]) {
+    rmSync(file, { recursive: true, force: true });
+  }
+  writeFileSync(manifestPath, cleanManifest);
 
   for (const row of [
     {

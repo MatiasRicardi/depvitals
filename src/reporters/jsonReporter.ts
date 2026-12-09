@@ -25,12 +25,11 @@ export type JsonReportInput =
   | { readonly mode: 'explain'; readonly result: PackageExplanation; readonly diagnostics?: never };
 
 type ReportEvidence = Exclude<Evidence, { kind: 'typescript-resolution' }>;
-type ReportPackage = Omit<PackageFact, 'evidence'> & {
-  readonly evidence: readonly ReportEvidence[];
+type ReportPackage<Fact extends Evidence> = Omit<PackageFact, 'evidence'> & {
+  readonly evidence: readonly Fact[];
 };
 
-export type JsonReport = {
-  readonly schemaVersion: 3;
+type ReportBody<Fact extends Evidence> = {
   readonly tool: { readonly name: 'depvitals'; readonly version: string };
   readonly mode: 'scan' | 'explain';
   readonly project: { readonly root: string };
@@ -42,17 +41,51 @@ export type JsonReport = {
   };
   readonly findings: AnalysisFindings;
   readonly counts: Readonly<Record<FindingCategory, number>>;
-  readonly packages: readonly ReportPackage[];
+  readonly packages: readonly ReportPackage<Fact>[];
   readonly query: { readonly packageName: string; readonly known: boolean } | null;
   readonly diagnostics?: ScanDiagnostics;
 };
 
-/** The caller injects actual metadata version; only completed scan/query facts are accepted. */
+export type JsonReport = { readonly schemaVersion: 3 } & ReportBody<ReportEvidence>;
+
+export type JsonReportV4 = { readonly schemaVersion: 4 } & ReportBody<Evidence> & {
+    readonly typescriptResolution: NonNullable<DetailedAnalysisResult['typescriptResolution']>;
+  };
+
+/** Retain the v3 projection for ordinary commands. */
 export function createJsonReport(input: JsonReportInput, version: string): JsonReport {
-  const { result } = input;
-  if (result.typescriptResolution !== undefined) {
+  if (input.result.typescriptResolution !== undefined) {
     throw new Error('Selected TypeScript evidence requires JSON report v4');
   }
+  return { schemaVersion: 3, ...projectReport(input, version, legacyEvidenceRecord) };
+}
+
+export function createJsonReportV4(input: JsonReportInput, version: string): JsonReportV4 {
+  const provenance = input.result.typescriptResolution;
+  if (provenance === undefined) throw new Error('Report v4 requires selected TypeScript evidence');
+  const { artifactVersion, compiler, config, inputSha256 } = provenance;
+  return {
+    schemaVersion: 4,
+    ...projectReport(input, version, evidenceRecord),
+    typescriptResolution: {
+      artifactVersion,
+      compiler: {
+        name: compiler.name,
+        version: compiler.version,
+        entrySha256: compiler.entrySha256,
+      },
+      config,
+      inputSha256,
+    },
+  };
+}
+
+function projectReport<Fact extends Evidence>(
+  input: JsonReportInput,
+  version: string,
+  projectEvidence: (evidence: Evidence) => Fact,
+): ReportBody<Fact> {
+  const { result } = input;
   const defaults = sourceDiscoveryDefaults();
   const findings = {
     unusedDependencies: names(result.findings.unusedDependencies),
@@ -60,7 +93,6 @@ export function createJsonReport(input: JsonReportInput, version: string): JsonR
     missingDependencies: names(result.findings.missingDependencies),
   };
   return {
-    schemaVersion: 3,
     tool: { name: 'depvitals', version },
     mode: input.mode,
     project: { root: result.projectRoot },
@@ -78,7 +110,7 @@ export function createJsonReport(input: JsonReportInput, version: string): JsonR
     },
     packages: [...result.packages]
       .sort((a, b) => compareStrings(a.name, b.name))
-      .map(packageRecord),
+      .map((pkg) => packageRecord(pkg, projectEvidence)),
     query:
       input.mode === 'explain'
         ? { packageName: input.result.query.packageName, known: input.result.query.known }
@@ -97,7 +129,11 @@ export function createJsonReport(input: JsonReportInput, version: string): JsonR
 
 /** Exactly one pretty-printed document and one LF; no process I/O, error envelope or banner. */
 export function formatJsonReport(input: JsonReportInput, version: string): string {
-  return JSON.stringify(createJsonReport(input, version), null, 2) + '\n';
+  const report =
+    input.result.typescriptResolution === undefined
+      ? createJsonReport(input, version)
+      : createJsonReportV4(input, version);
+  return JSON.stringify(report, null, 2) + '\n';
 }
 
 function names(values: readonly string[]): string[] {
@@ -106,7 +142,10 @@ function names(values: readonly string[]): string[] {
 function ordered<T extends string>(values: readonly T[], order: readonly T[]): T[] {
   return [...values].sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
-function packageRecord(pkg: PackageFact): ReportPackage {
+function packageRecord<Fact extends Evidence>(
+  pkg: PackageFact,
+  projectEvidence: (evidence: Evidence) => Fact,
+): ReportPackage<Fact> {
   return {
     name: pkg.name,
     status: pkg.status,
@@ -114,13 +153,34 @@ function packageRecord(pkg: PackageFact): ReportPackage {
     excluded: pkg.excluded,
     underlyingFindings: ordered(pkg.underlyingFindings, FINDING_CATEGORIES),
     findings: ordered(pkg.findings, FINDING_CATEGORIES),
-    evidence: sortedUniqueEvidence(pkg.evidence).map(evidenceRecord),
+    evidence: sortedUniqueEvidence(pkg.evidence).map(projectEvidence),
   };
 }
-function evidenceRecord(fact: Evidence): ReportEvidence {
+function legacyEvidenceRecord(fact: Evidence): ReportEvidence {
+  if (fact.kind === 'typescript-resolution') {
+    throw new Error('TypeScript resolution facts require JSON report v4');
+  }
+  return evidenceRecord(fact);
+}
+
+function evidenceRecord(fact: ReportEvidence): ReportEvidence;
+function evidenceRecord(fact: Evidence): Evidence;
+function evidenceRecord(fact: Evidence): Evidence {
   switch (fact.kind) {
     case 'typescript-resolution':
-      throw new Error('TypeScript resolution facts require JSON report v4');
+      return {
+        kind: 'typescript-resolution',
+        file: fact.file,
+        reference: fact.reference,
+        specifier: fact.specifier,
+        position: {
+          offset: fact.position.offset,
+          line: fact.position.line,
+          column: fact.position.column,
+        },
+        owner: fact.owner,
+        declaration: fact.declaration,
+      };
     case 'source':
       return {
         kind: 'source',

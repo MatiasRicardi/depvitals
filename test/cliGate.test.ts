@@ -70,7 +70,7 @@ const HELP =
     'A simple, lightweight dependency health checker for Node.js projects.',
     '',
     'Usage:',
-    '  depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics]',
+    '  depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics] [--typescript-evidence <path>]',
     '',
     'Arguments:',
     '  project          Project directory to analyze (default: current directory)',
@@ -79,6 +79,7 @@ const HELP =
     '  --format <format>    Output format: terminal or json (default: terminal)',
     '  --explain <package>  Explain one exact package root (default: full scan)',
     '  --diagnostics        Include scan scope diagnostics (full scans only)',
+    '  --typescript-evidence <path>  Use a validated TypeScript evidence artifact',
     '  -h, --help       Show help',
     '  -v, --version    Show version',
   ].join('\n') + '\n';
