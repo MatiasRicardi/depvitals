@@ -85,6 +85,7 @@ describe('classifyPackageSpecifier', () => {
     it('rejects import aliases', () => {
       expect(classifyPackageSpecifier('#alias')).toEqual({ kind: 'unsupported' });
       expect(classifyPackageSpecifier('#internal/utils')).toEqual({ kind: 'unsupported' });
+      expect(classifyPackageSpecifier('~/components/Widget.vue')).toEqual({ kind: 'unsupported' });
     });
 
     it('rejects URI-like schemes', () => {

@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 
 import { runCliEntry } from './entry.js';
+import { handleOutputError } from './outputError.js';
 
 /**
  * Thin executable adapter for the CLI.
@@ -22,11 +23,6 @@ const version = JSON.parse(
   readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
 ) as { version: string };
 
-// A pipeline consumer may close its end after reading enough output. The scan status still applies.
-function handleOutputError(error: NodeJS.ErrnoException): void {
-  // macOS pipe-backed stdio may report ENOTCONN after the reader disconnects.
-  if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN') throw error;
-}
 process.stdout.on('error', handleOutputError);
 process.stderr.on('error', handleOutputError);
 

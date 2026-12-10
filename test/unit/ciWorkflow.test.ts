@@ -23,9 +23,6 @@ describe('CI action integrity', () => {
     );
     const verify = workflow.split('  verify:')[1]?.split('  package-smoke:')[0] ?? '';
     expect(verify).toContain('runs-on: ${{ matrix.os }}');
-    for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
-      expect(verify).toContain(`- os: ${os}`);
-    }
     const npxStep = verify
       .split('      - name: Verify latest published CLI with npx')[1]
       ?.split('      - name:')[0];
@@ -33,6 +30,26 @@ describe('CI action integrity', () => {
     expect(npxStep).not.toMatch(/^\s*(?:if|continue-on-error):/m);
     expect(workflow).toContain('needs: [verify, package-smoke]');
     expect(workflow).toContain('name: CI');
+  });
+
+  it('covers Node.js 22, 24 and 26 on each platform and the exact minimum on Linux', () => {
+    const workflow = readFileSync(
+      new URL('../../.github/workflows/ci.yml', import.meta.url),
+      'utf8',
+    );
+    const verify = workflow.split('  verify:')[1]?.split('  package-smoke:')[0] ?? '';
+    const entries = [
+      ...verify.matchAll(/^ +- os: (\S+)\n +node-version: '([^']+)'(?:\n +(coverage: true))?/gm),
+    ];
+    for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
+      const versions = entries.filter((entry) => entry[1] === os).map((entry) => entry[2]);
+      expect(versions.sort()).toEqual(
+        os === 'ubuntu-latest' ? ['22', '22.13.0', '24', '26'] : ['22', '24', '26'],
+      );
+    }
+    expect(
+      entries.filter((entry) => entry[3] !== undefined).map((entry) => entry.slice(1, 3)),
+    ).toEqual([['ubuntu-latest', '22']]);
   });
 
   it('provides Python and validates required Linux timer APIs before tests', () => {

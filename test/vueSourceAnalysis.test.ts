@@ -87,6 +87,23 @@ function sourcePosition(quotedSpecifier: string): { offset: number; line: number
 }
 
 describe('Vue source analysis through the compiled CLI', () => {
+  it('keeps local tilde aliases out of dependency findings', async () => {
+    await project(
+      {
+        'package.json': '{"dependencies":{"vue":"1"}}',
+        'App.vue':
+          '<script setup lang="ts">import "~/components/Widget.vue"; import "vue";</script>',
+      },
+      (root) => {
+        const result = json(root, 0, []);
+        expect(result.findings.missingDependencies).toEqual([]);
+        expect(result.packages.map(({ name, status }) => [name, status])).toEqual([
+          ['vue', 'used'],
+        ]);
+      },
+    );
+  });
+
   it('reports original v3 evidence and counts one nested component for a script pair', async () => {
     await project(files, async (root, scratch) => {
       const outside = join(scratch, 'Outside.vue');

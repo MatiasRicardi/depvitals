@@ -69,6 +69,9 @@ export function classifyPackageSpecifier(specifier: string): PackageSpecifier {
     return { kind: 'internal' };
   }
 
+  // Treat the explicit tilde-directory alias as unsupported without resolving it.
+  if (specifier.startsWith('~/')) return { kind: 'unsupported' };
+
   // Any other URI-like scheme (file:, data:, http:, https:, npm:, bun:, drive letters like C:).
   if (SCHEME_PATTERN.test(specifier)) {
     return { kind: 'unsupported' };

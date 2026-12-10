@@ -24,7 +24,7 @@ type Compiler = typeof TypeScript & {
   ): readonly string[];
 };
 
-const supportedVersion = '5.9.3';
+export const supportedVersion = '5.9.3';
 
 export type CompilerIdentity = {
   readonly name: 'typescript';
