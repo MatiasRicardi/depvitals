@@ -173,15 +173,20 @@ describe('public TypeScript evidence CLI', () => {
       const args = [root, '--format', 'json', '--typescript-evidence'];
       const missing = run(scratch, [...args, 'missing']);
       expect(missing).toMatchObject({ status: 1, stdout: '' });
-      expect(missing.stderr).toContain('Invalid TypeScript evidence at');
+      expect(
+        missing.stderr.startsWith(`Invalid TypeScript evidence at ${join(scratch, 'missing')}:`),
+      ).toBe(true);
       await writeFile(join(root, 'main.ts'), 'export {};');
       const stale = run(scratch, [...args, path]);
       expect(stale).toMatchObject({ status: 1, stdout: '' });
+      expect(stale.stderr.startsWith(`Invalid TypeScript evidence at ${path}:`)).toBe(true);
       expect(stale.stderr).toContain('fingerprint changed');
       await writeFile(path, '{');
       const malformed = run(scratch, [...args, path]);
       expect(malformed).toMatchObject({ status: 1, stdout: '' });
-      expect(malformed.stderr).toContain('Invalid TypeScript evidence at');
+      expect(malformed.stderr.startsWith(`Invalid TypeScript evidence at ${path}:`)).toBe(true);
+      const explained = run(scratch, [...args, path, '--explain', '@types/plain']);
+      expect(explained).toMatchObject({ status: 1, stdout: '', stderr: malformed.stderr });
     });
   });
 
@@ -203,6 +208,25 @@ describe('public TypeScript evidence CLI', () => {
       expect(stderr).not.toHaveBeenCalled();
       expect(updateNotice).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['--help', 'EPIPE'],
+    ['--version', 'ENOTCONN'],
+  ] as const)('keeps collector %s successful on disconnected output (%s)', (flag, code) => {
+    const collector = fileURLToPath(new URL('../dist/collector/index.js', import.meta.url));
+    const disconnect = `process.stdout.write = () => {
+      queueMicrotask(() => process.stdout.emit('error',
+        Object.assign(new Error('disconnect'), {code:${JSON.stringify(code)}})));
+      return true;
+    };`;
+    const result = spawnSync(
+      process.execPath,
+      ['--import', 'data:text/javascript,' + encodeURIComponent(disconnect), collector, flag],
+      { encoding: 'utf8', timeout: 10000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({ status: 0, signal: null, stdout: '', stderr: '' });
   });
 
   it.each([

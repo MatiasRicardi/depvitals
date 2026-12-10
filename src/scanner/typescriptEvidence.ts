@@ -14,6 +14,7 @@ import type { TypeScriptCollection } from '../collector/collect.js';
 import { readTypeScriptInputs, sha256, type TypeScriptInputs } from '../collector/inputs.js';
 import { compareTypeScriptClaims, evidencePath, type TypeScriptClaim } from '../core/evidence.js';
 import { collectTypeScriptReferences, createSourcePositioner } from './moduleSpecifiers.js';
+import { TypeScriptEvidenceError } from './typescriptEvidenceError.js';
 
 export type TypeScriptEvidence = TypeScriptCollection & {
   readonly artifactVersion: 1;
@@ -112,23 +113,25 @@ export async function readBoundTypeScriptEvidence(
       },
       verifySource(file, bytes) {
         if (sourceDigests.get(file) !== sha256(bytes)) {
-          throw new Error(
-            `Invalid TypeScript evidence at ${path}: source ${file} changed before analysis. Regenerate the artifact for this project`,
+          throw new TypeScriptEvidenceError(
+            path,
+            `source ${file} changed before analysis. Regenerate the artifact for this project`,
           );
         }
       },
       verifySourceInventory(files) {
         // Each scanned path has already been matched to its expected digest.
         if (files.size !== sourceDigests.size) {
-          throw new Error(
-            `Invalid TypeScript evidence at ${path}: source inventory changed before analysis. Regenerate the artifact for this project`,
+          throw new TypeScriptEvidenceError(
+            path,
+            'source inventory changed before analysis. Regenerate the artifact for this project',
           );
         }
       },
     };
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(`Invalid TypeScript evidence at ${path}: ${message}`, { cause });
+    throw new TypeScriptEvidenceError(path, message, { cause });
   }
 }
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { constants, realpathSync } from 'node:fs';
+import { constants, readFileSync, realpathSync } from 'node:fs';
 import { lstat, open, realpath, rename, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { handleOutputError } from '../cli/outputError.js';
 import { CONFIG_FILENAME } from '../config/readProjectConfig.js';
 import { escapeControlCharacters } from '../reporters/terminalReporter.js';
 import {
@@ -13,11 +14,23 @@ import {
   typeScriptEvidenceByteLimit,
 } from './artifact.js';
 import { collectFromInputs } from './collect.js';
+import { supportedVersion } from './compiler.js';
 import { compilerConfigName, readTypeScriptInputs } from './inputs.js';
 
 export { collectTypeScriptDeclarations } from './collect.js';
 
 const usage = 'Usage: depvitals-collect-typescript <project> --output <path>';
+const help = [
+  'DepVitals TypeScript evidence collector',
+  '',
+  usage,
+  '',
+  `Requires project-local TypeScript ${supportedVersion} and a standalone root tsconfig.json using Node16.`,
+  'Run this command against a project and compiler you trust.',
+  '',
+  '  -h, --help     Show help',
+  '  -v, --version  Show version',
+].join('\n');
 
 function parseArguments(args: readonly string[]): { project: string; output: string } {
   const [first, second, third] = args;
@@ -130,6 +143,18 @@ async function writeArtifact(
 
 async function runCollector(args: readonly string[]): Promise<number> {
   try {
+    const [flag] = args;
+    if (args.length === 1 && (flag === '--help' || flag === '-h')) {
+      process.stdout.write(help + '\n');
+      return 0;
+    }
+    if (args.length === 1 && (flag === '--version' || flag === '-v')) {
+      const { version } = JSON.parse(
+        readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+      ) as { version: string };
+      process.stdout.write(version + '\n');
+      return 0;
+    }
     const { project, output } = parseArguments(args);
     const inputs = await readTypeScriptInputs(project);
     await assertOutput(inputs.project, output);
@@ -154,5 +179,7 @@ function isExecutableEntry(filename: string | undefined): boolean {
 }
 
 if (isExecutableEntry(process.argv[1])) {
+  process.stdout.on('error', handleOutputError);
+  process.stderr.on('error', handleOutputError);
   process.exitCode = await runCollector(process.argv.slice(2));
 }

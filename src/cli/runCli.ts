@@ -34,6 +34,7 @@ import {
 } from '../reporters/terminalReporter.js';
 import { ProjectManifestError } from '../scanner/projectManifest.js';
 import { SourceFilesError } from '../scanner/sourceFiles.js';
+import { TypeScriptEvidenceError } from '../scanner/typescriptEvidenceError.js';
 
 import { formatJsonReport } from '../reporters/jsonReporter.js';
 import { parseCliArgs, type ParsedCommand } from './parseCliArgs.js';
@@ -160,20 +161,25 @@ async function runScan(
 }
 
 /**
- * Whether the thrown value is a scanner error the CLI knows how to render. Only the existing typed
- * error classes plus configuration errors count; everything else is treated as an
- * unexpected internal failure.
+ * Operational errors from project inputs and analysis have actionable diagnostics.
+ * Other errors use the unexpected-failure fallback.
  */
 function isOperationalError(
   error: unknown,
 ): error is
-  ProjectManifestError | SourceFilesError | AnalysisError | EslintRcJsonError | ProjectConfigError {
+  | ProjectManifestError
+  | SourceFilesError
+  | AnalysisError
+  | EslintRcJsonError
+  | ProjectConfigError
+  | TypeScriptEvidenceError {
   return (
     error instanceof ProjectManifestError ||
     error instanceof SourceFilesError ||
     error instanceof AnalysisError ||
     error instanceof EslintRcJsonError ||
-    error instanceof ProjectConfigError
+    error instanceof ProjectConfigError ||
+    error instanceof TypeScriptEvidenceError
   );
 }
 

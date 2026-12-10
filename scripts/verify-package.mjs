@@ -114,6 +114,7 @@ const REQUIRED_FILES = [
   'package/README.md',
   'package/LICENSE',
   'package/dist/cli/index.js',
+  'package/dist/cli/outputError.js',
   'package/dist/collector/artifact.js',
   'package/dist/collector/collect.js',
   'package/dist/collector/compiler.js',
@@ -126,6 +127,7 @@ const REQUIRED_FILES = [
   'package/dist/config/ignoreDependencies.js',
   'package/dist/config/projectConfigError.js',
   'package/dist/scanner/typescriptEvidence.js',
+  'package/dist/scanner/typescriptEvidenceError.js',
 ];
 
 /** Development-only trees that must never enter the published package. */
@@ -386,8 +388,12 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     'junction',
   );
   const verify = (paths) => run(process.execPath, [verifier, ...paths], project);
-  const verifierV4 = join(verifierDirectory, 'verify-report-v4.mjs');
+  const v4RecipeDirectory = join(project, '.github/depvitals');
+  mkdirSync(v4RecipeDirectory, { recursive: true });
+  const verifierV4 = join(v4RecipeDirectory, 'verify-report-v4.mjs');
+  const captureV4 = join(v4RecipeDirectory, 'capture-report-v4.sh');
   copyFileSync(join(recipe, 'verify-report-v4.mjs'), verifierV4);
+  copyFileSync(join(recipe, 'capture-report-v4.sh'), captureV4);
   const stagedV4 = join(project, 'node_modules', 'depvitals', 'schemas', 'examples', 'v4');
   const v4Artifacts = makeTempDir('v4-artifacts');
   const [v4Report, v4Diagnostics, v4Status] = outputPaths(v4Artifacts);
@@ -445,13 +451,17 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     JSON.stringify({
       ...JSON.parse(cleanManifest),
       type: 'module',
+      scripts: { postinstall: manifest.scripts.postinstall },
       dependencies: { 'fixture-types': '1', 'vue-runtime': '1' },
       devDependencies: {
         ...JSON.parse(cleanManifest).devDependencies,
         '@types/fixture-types': '1',
+        ajv: '6.15.0',
+        typescript: '5.9.3',
       },
     }),
   );
+  writeFileSync(configPath, '{"ignoreDependencies":["depvitals","typescript"]}');
   writeFileSync(tsconfigPath, '{"compilerOptions":{"module":"Node16"}}');
   writeFileSync(vue, '<script>import "vue-runtime";</script>');
 
@@ -463,12 +473,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     writeFileSync(typed, status === 0 ? typedSource : typedSource + 'import "missing";\n');
     if (name === 'fatal') writeFileSync(tsconfigPath, '{}');
     const directory = join(artifacts, 'live-v4-' + name);
-    const capture = run(
-      'bash',
-      [join(recipe, 'capture-report-v4.sh'), directory, '--diagnostics'],
-      project,
-      npmEnv,
-    );
+    const capture = run('bash', [captureV4, directory, '--diagnostics'], project, npmEnv);
     check(`live v4 recipe captures ${name}`, capture.status === 0 && capture.stderr === '');
     const paths = outputPaths(directory);
     const verified = run(process.execPath, [verifierV4, ...paths], project);
@@ -489,7 +494,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       `live v4 scan ${name} emits valid JSON with Vue provenance`,
       stderr === '' &&
         validateV4(report) &&
-        report.diagnostics.sourceFilesScanned === 2 &&
+        report.diagnostics.sourceFilesScanned === 3 &&
         vuePackage?.evidence.some(({ file }) => file === 'View.vue'),
       JSON.stringify(validateV4.errors),
     );
@@ -500,6 +505,17 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       `live v4 scan ${name} attributes the exact fixture import`,
       isDeepStrictEqual(typeScriptEvidence, [expectedTypeScriptEvidence]),
       JSON.stringify({ expected: [expectedTypeScriptEvidence], actual: typeScriptEvidence }),
+    );
+    check(
+      `live v4 scan ${name} applies the documented CI-only tools policy`,
+      isDeepStrictEqual(report.scope.ignoreDependencies, ['depvitals', 'typescript']) &&
+        isDeepStrictEqual(report.findings.unusedDevDependencies, []) &&
+        report.packages
+          .find(({ name }) => name === 'ajv')
+          ?.evidence.some(
+            ({ kind, file }) =>
+              kind === 'source' && file === '.github/depvitals/verify-report-v4.mjs',
+          ),
     );
     check(`live default consumer rejects v4 ${name}`, verify(paths).status === 2);
     if (name === 'clean') {
@@ -522,7 +538,15 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       );
     }
   }
-  for (const file of [typed, vue, tsconfigPath, localCompiler, provider]) {
+  for (const file of [
+    typed,
+    vue,
+    tsconfigPath,
+    configPath,
+    localCompiler,
+    provider,
+    v4RecipeDirectory,
+  ]) {
     rmSync(file, { recursive: true, force: true });
   }
   writeFileSync(manifestPath, cleanManifest);
@@ -1484,6 +1508,27 @@ require('real');`,
         collectorUsage.stdout === '' &&
         collectorUsage.stderr.includes('depvitals-collect-typescript <project> --output <path>'),
       collectorUsage.stderr,
+    );
+
+    const collectorHelp = runInstalledCli(collectorBin, consumerDir, ['--help']);
+    check(
+      'installed collector help explains the supported configuration',
+      collectorHelp.status === 0 &&
+        collectorHelp.stderr === '' &&
+        collectorHelp.stdout.includes(
+          'Usage: depvitals-collect-typescript <project> --output <path>',
+        ) &&
+        collectorHelp.stdout.includes('TypeScript 5.9.3') &&
+        collectorHelp.stdout.includes('Node16'),
+      collectorHelp.stderr,
+    );
+    const collectorVersion = runInstalledCli(collectorBin, consumerDir, ['--version']);
+    check(
+      'installed collector version matches the package',
+      collectorVersion.status === 0 &&
+        collectorVersion.stderr === '' &&
+        collectorVersion.stdout === rootVersion + '\n',
+      collectorVersion.stderr,
     );
 
     console.log('\nValidating the installed CLI...');

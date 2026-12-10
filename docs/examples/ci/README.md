@@ -53,6 +53,24 @@ For the v0.8 workflow, pin DepVitals 0.8.0, Ajv 6.15.0 and TypeScript 5.9.3
 in the project's dev dependencies and commit the generated lockfile.
 Before publication, use the local tarball for DepVitals.
 
+The collector requires project-local TypeScript 5.9.3 and a standalone root
+`tsconfig.json` with `"module": "Node16"` and Node16 module resolution. Projects
+using a different compiler configuration can use the default v3 scan.
+
+If DepVitals and TypeScript are installed only for this workflow, add them
+to the root `depvitals.config.json` so the CI-only calls do not produce unused
+findings. Merge these entries into any existing `ignoreDependencies` array.
+
+```json
+{
+  "ignoreDependencies": ["depvitals", "typescript"]
+}
+```
+
+Keep packages out of this list when your project already credits them through
+actual npm scripts, such as a dependency check or `tsc --noEmit`. The copied
+verifier imports Ajv directly, so it supplies source evidence for Ajv.
+
 Copy [check-dependencies-v4.yml](check-dependencies-v4.yml) to
 `.github/workflows/check-dependencies-v4.yml`. Place
 [capture-report-v4.sh](capture-report-v4.sh) and
@@ -62,7 +80,7 @@ same job and checkout. It preserves the scan status and uploads the report,
 diagnostic and status files. The v4 verifier reads those files against the
 installed schema.
 
-For direct use in CI:
+For a direct CI scan without the verifier, only DepVitals and TypeScript are needed:
 
 ```bash
 set -e
