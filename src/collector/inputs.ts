@@ -21,6 +21,18 @@ import { isPortableEvidencePath } from './artifact.js';
 
 export const compilerConfigName = 'tsconfig.json';
 
+export class TypeScriptInputError extends Error {}
+
+export function isFileSystemError(error: unknown): error is NodeJS.ErrnoException {
+  return (
+    error instanceof Error &&
+    'errno' in error &&
+    typeof error.errno === 'number' &&
+    'syscall' in error &&
+    typeof error.syscall === 'string'
+  );
+}
+
 export type TypeScriptInputs = {
   readonly project: string;
   readonly manifest: ProjectManifest;
@@ -41,7 +53,9 @@ export function sha256(bytes: Buffer | string): string {
 
 async function readRegularFile(file: string): Promise<Buffer> {
   if (!(await lstat(file)).isFile() || relative(file, await realpath(file)) !== '') {
-    throw new Error(`TypeScript evidence input must be a regular file without symlinks: ${file}`);
+    throw new TypeScriptInputError(
+      `TypeScript evidence input must be a regular file without symlinks: ${file}`,
+    );
   }
   return readFile(file);
 }
@@ -49,11 +63,12 @@ async function readRegularFile(file: string): Promise<Buffer> {
 export async function readCompilerConfig(project: string): Promise<Buffer> {
   try {
     if (!(await readdir(project)).includes(compilerConfigName)) {
-      throw new Error('Missing root tsconfig.json');
+      throw new TypeScriptInputError('Missing root tsconfig.json');
     }
     return await readRegularFile(join(project, compilerConfigName));
   } catch (cause) {
-    throw new Error('Select a project with a regular root tsconfig.json', { cause });
+    if (!(cause instanceof TypeScriptInputError) && !isFileSystemError(cause)) throw cause;
+    throw new TypeScriptInputError('Select a project with a regular root tsconfig.json', { cause });
   }
 }
 
@@ -70,7 +85,7 @@ export async function readTypeScriptInputs(
     for (const path of paths) {
       const info = await lstat(path);
       if (!info.isDirectory() || info.dev !== selected.dev || info.ino !== selected.ino) {
-        throw new Error(
+        throw new TypeScriptInputError(
           `selected project root changed during TypeScript evidence validation: ${requestedRoot}`,
         );
       }
@@ -120,7 +135,7 @@ export async function readTypeScriptInputs(
   const entries = [...fileDigests].map(([file, digest]) => {
     const path = evidencePath(project, file);
     if (!isPortableEvidencePath(path)) {
-      throw new Error(`TypeScript evidence input has a non-portable path: ${path}`);
+      throw new TypeScriptInputError(`TypeScript evidence input has a non-portable path: ${path}`);
     }
     return [path, digest] as const;
   });

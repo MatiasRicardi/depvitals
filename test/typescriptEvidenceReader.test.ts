@@ -5,15 +5,19 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { runCli } from '../src/cli/runCli.js';
 import { typeScriptEvidenceByteLimit } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
+import type * as moduleSpecifiers from '../src/scanner/moduleSpecifiers.js';
 import {
   parseTypeScriptEvidence,
   readTypeScriptEvidence,
   type TypeScriptEvidence,
 } from '../src/scanner/typescriptEvidence.js';
+import { TypeScriptEvidenceError } from '../src/scanner/typescriptEvidenceError.js';
 
 const readHooks = vi.hoisted(() => ({
+  beforeBind: undefined as (() => void) | undefined,
   beforeRealpath: undefined as ((path: string) => Promise<void>) | undefined,
   afterRead: undefined as ((path: string) => Promise<void>) | undefined,
 }));
@@ -30,6 +34,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const result = await actual.readFile(path, encoding);
       await readHooks.afterRead?.(path);
       return result;
+    },
+  };
+});
+
+vi.mock('../src/scanner/moduleSpecifiers.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof moduleSpecifiers>();
+  return {
+    ...actual,
+    collectTypeScriptReferences: (
+      ...args: Parameters<typeof actual.collectTypeScriptReferences>
+    ) => {
+      readHooks.beforeBind?.();
+      return actual.collectTypeScriptReferences(...args);
     },
   };
 });
@@ -234,6 +251,53 @@ describe('version 1 TypeScript evidence reader', () => {
       await expect(readTypeScriptEvidence(root, path)).rejects.toThrow(/utf-8/iu);
       await writeFile(path, '\uFEFF' + JSON.stringify(artifact));
       await expect(readTypeScriptEvidence(root, path)).rejects.toThrow('without BOM');
+    });
+  });
+
+  it.each(['package.json', 'tsconfig.json', file, 'reference binding'])(
+    'reports an internal failure in %s as unexpected',
+    async (input) => {
+      await fixture(async (root, path, _artifact, scratch) => {
+        const bug = new TypeError('internal reader failure');
+        readHooks.afterRead = (readPath) => {
+          if (readPath === join(root, input)) throw bug;
+          return Promise.resolve();
+        };
+        if (input === 'reference binding')
+          readHooks.beforeBind = () => {
+            throw bug;
+          };
+        try {
+          await expect(readTypeScriptEvidence(root, path)).rejects.toBe(bug);
+          const result = await runCli([root, '--typescript-evidence', path, '--format', 'json'], {
+            cwd: scratch,
+            version: '0.8.0',
+          });
+          expect(result).toEqual({
+            exitCode: 1,
+            stdout: '',
+            stderr: `Unexpected error while analyzing project ${root}: ${bug.message}\n`,
+          });
+        } finally {
+          readHooks.afterRead = undefined;
+          readHooks.beforeBind = undefined;
+        }
+      });
+    },
+  );
+
+  it('preserves the evidence diagnostic for expected project-input errors', async () => {
+    await fixture(async (root, path) => {
+      await writeFile(join(root, 'package.json'), '{');
+      await expect(readTypeScriptEvidence(root, path)).rejects.toThrow(TypeScriptEvidenceError);
+      await expect(readTypeScriptEvidence(root, path)).rejects.toThrow('is not valid JSON');
+    });
+    await fixture(async (root, path) => {
+      await rm(join(root, 'tsconfig.json'));
+      await expect(readTypeScriptEvidence(root, path)).rejects.toThrow(TypeScriptEvidenceError);
+      await expect(readTypeScriptEvidence(root, path)).rejects.toThrow(
+        'regular root tsconfig.json',
+      );
     });
   });
 

@@ -54,8 +54,15 @@ in the project's dev dependencies and commit the generated lockfile.
 Before publication, use the local tarball for DepVitals.
 
 The collector requires project-local TypeScript 5.9.3 and a standalone root
-`tsconfig.json` with `"module": "Node16"` and Node16 module resolution. Projects
-using a different compiler configuration can use the default v3 scan.
+`tsconfig.json` with `"module": "Node16"` and Node16 module resolution.
+The root config cannot use `extends` or `references`. The collector also rejects
+these `compilerOptions` when present:
+
+- `allowJs`, `baseUrl`, `checkJs`, `customConditions`, `moduleSuffixes`, `noResolve`
+- `paths`, `plugins`, `preserveSymlinks`, `resolvePackageJsonExports`
+- `resolvePackageJsonImports`, `rootDirs`, `typeRoots`
+
+Use the default v3 scan if your project needs any of these settings.
 
 If DepVitals and TypeScript are installed only for this workflow, add them
 to the root `depvitals.config.json` so the CI-only calls do not produce unused
@@ -69,7 +76,9 @@ findings. Merge these entries into any existing `ignoreDependencies` array.
 
 Keep packages out of this list when your project already credits them through
 actual npm scripts, such as a dependency check or `tsc --noEmit`. The copied
-verifier imports Ajv directly, so it supplies source evidence for Ajv.
+verifier supplies source evidence for Ajv when the file is in scan scope. If an
+`ignorePaths` rule excludes its path (for example, `.github`) and the verifier
+is your only use of Ajv, add `ajv` to `ignoreDependencies` too.
 
 Copy [check-dependencies-v4.yml](check-dependencies-v4.yml) to
 `.github/workflows/check-dependencies-v4.yml`. Place
