@@ -139,11 +139,18 @@ depvitals --format json --explain demo-missing ./project
 ```
 
 An explanation reports one exact package. Its exit status follows that package's result. Use a full
-scan to enforce a project-wide check. The current build emits `schemaVersion: 3` for every completed
-JSON scan and explanation. Validate these reports with the [report v3 schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md#report-v3-semantic-contract),
-shipped under `schemas/`. `tool.version` identifies the CLI package version.
+scan to enforce a project-wide check. Default JSON scans and explanations use report v3, including
+Vue. In v0.8.0, selecting a valid `--typescript-evidence <path>` artifact uses report v4 even when
+the artifact has no claims. Use `schemaVersion` to select the matching [schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md).
+`tool.version` identifies the CLI package version.
 For v0.6.1, use the [tagged report v2 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/schemas).
 For the historical v0.5.0 producer, use its [report v1 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas).
+
+## Vue single-file components in v0.8.0
+
+The default scan reads supported inline JavaScript and TypeScript in lowercase `.vue` files.
+Run the usual scan and use `--explain` to find the original component, line and column for an
+import. See the [Vue walkthrough and supported syntax](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#vue-single-file-components).
 
 ## TypeScript type declarations
 
@@ -162,6 +169,16 @@ provides the project files and explains when a type list is eligible. To try it 
 use the local tarball procedure in the CI guide. The
 [pinned Puppeteer Stream example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#public-example-puppeteer-stream)
 shows the same behavior for both Node and Chrome types in a public project.
+
+### Optional compiler evidence in v0.8.0
+
+The explicit workflow can credit a declared `@types` package when the selected project's
+TypeScript compiler resolves a supported source reference to that declaration. It requires
+project-local TypeScript **5.9.3** and a supported standalone root `tsconfig.json` using Node16.
+Generate the artifact with `depvitals-collect-typescript`, then pass its path to a scan or
+explanation with `--typescript-evidence`. Run the collector on a project and compiler you trust.
+Regenerate the artifact after changes to covered inputs, the compiler or the installed dependency tree.
+See the [commands, supported inputs and walkthrough](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#compiler-backed-typescript-evidence-in-v080).
 
 ## CI with a fixed version
 
@@ -194,6 +211,9 @@ Use `--diagnostics` to include scope facts. Notices alone do
 not fail a check. For a historical JSON v1 workflow, pair the exact `depvitals@0.5.0` pin with its
 [tagged v1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
 
+For the opt-in workflow, use the [v4 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#opt-in-to-typescript-evidence-on-v08).
+It runs the collector after the locked install and verifies the scan with the installed v4 schema.
+
 ## Optional configuration
 
 Requires DepVitals **0.3.0 or newer**. Create `depvitals.config.json` at the scanned project root:
@@ -214,7 +234,7 @@ configuration; the CLI rejects unknown keys and still enforces complete literal-
 
 ## Scope and privacy
 
-Scans cover JS/TS, JSX/TSX and declaration files, literal ESM/CommonJS references, supported
+Scans cover JS/TS, JSX/TSX, declaration files and supported inline Vue scripts, literal ESM/CommonJS references, supported
 script commands and bounded ESLint/Jest hints. The selected root's `tsconfig.json` can credit an
 exact declared package through `extends` or an eligible explicit `compilerOptions.types` list.
 `--explain` shows the selector. Only source evidence creates missing findings.
@@ -223,6 +243,8 @@ automatic fixes are outside the scope. See the
 [TypeScript configuration rules](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#root-typescript-configuration)
 and [v0.6.0 release notes](https://github.com/MatiasRicardi/depvitals/blob/main/docs/releases/v0.6.0.md).
 
-Core analysis is offline and never executes or modifies the project or inspects `node_modules`. After completed interactive scans, an optional update check requests public metadata for **DepVitals itself**, caches it outside the project and uploads no project data. CI, non-TTY, help/version and failed scans skip it. JSON scans and all explanations also skip it before any cache or network access. The `--diagnostics` mode bypasses it in both output formats, including interactive terminals. Set `DEPVITALS_NO_UPDATE_CHECK=1` to disable it; see [privacy and shell examples](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#update-notice-and-privacy).
+Scanning is offline and read-only in both modes. The explicit collector loads the trusted
+project's installed TypeScript compiler, reads declarations and writes the selected artifact.
+Scans consume the optional artifact as data and skip installed packages. After completed interactive scans, an optional update check requests public metadata for **DepVitals itself**, caches it outside the project and uploads no project data. CI, non-TTY, help/version and failed scans skip it. JSON scans and all explanations also skip it before any cache or network access. The `--diagnostics` and `--typescript-evidence` modes also bypass it in both output formats. Set `DEPVITALS_NO_UPDATE_CHECK=1` to disable it; see [privacy and shell examples](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#update-notice-and-privacy).
 
 [Technical reference](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md) · [Contributing](https://github.com/MatiasRicardi/depvitals/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/MatiasRicardi/depvitals/blob/main/CHANGELOG.md) · [MIT license](https://github.com/MatiasRicardi/depvitals/blob/main/LICENSE)

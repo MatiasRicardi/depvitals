@@ -1,6 +1,7 @@
 # Fixed-version DepVitals checks in GitHub Actions
 
-This recipe targets DepVitals builds that emit report schema v3. It uses Node.js 22
+The default recipe consumes report v3, including default Vue scans on DepVitals v0.8.0.
+The separate TypeScript evidence recipe consumes report v4. Both use Node.js 22
 (minimum 22.13.0), npm and an Ubuntu Actions runner.
 
 ## Install the pinned versions
@@ -87,7 +88,10 @@ Copy [check-dependencies-v4.yml](check-dependencies-v4.yml) to
 The recipe collects evidence after the locked install and consumes it in the
 same job and checkout. It preserves the scan status and uploads the report,
 diagnostic and status files. The v4 verifier reads those files against the
-installed schema.
+installed schema. A completed v4 scan keeps exit 0 for a clean result and 1 for findings.
+A failed collection or scan preserves exit 1 with an empty report and a diagnostic.
+The verifier returns 2 for malformed or crossed scan artifacts. Validate explanations
+against the matching schema.
 
 For a direct CI scan without the verifier, only DepVitals and TypeScript are needed:
 
@@ -104,7 +108,9 @@ Regenerate the evidence after reinstalling dependencies or changing the
 compiler, dependency tree, or covered project inputs. Cache the package
 manager's downloads as usual and collect a fresh evidence file in each job
 that uses it. The scan checks the local source and configuration fingerprint.
-The collector attests to the installed declarations at collection time.
+The collector attests to the installed declarations at collection time. Run it with a
+project and local compiler you trust. See the [installed walkthrough](../../reference.md#walkthrough-with-fallback-declarations-and-a-bundled-control)
+for a positive case and a bundled-declaration control.
 
 ## Keep v2 or upgrade to v3
 
