@@ -6,14 +6,15 @@ The separate TypeScript evidence recipe consumes report v4. Both use Node.js 22
 
 ## Install the pinned versions
 
-Install the exact published v3 producer and verifier dependency, then commit the generated
-lockfile with the copied recipe.
+Once v0.8.0 is published, install the exact default v3 producer with Vue support and the
+verifier dependency, then commit the generated lockfile with the copied recipe.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.7.0 ajv@6.15.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.0 ajv@6.15.0
 ```
 
 Before publication, use the [local tarball instructions](#pre-release-local-consumer).
+For a pinned v0.7.0 workflow without Vue scanning, use its [tagged v3 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.7.0/docs/examples/ci).
 
 The artifact verifier uses the installed report schema and the pinned Ajv dev dependency.
 For a direct CLI check, the DepVitals package and this script suffice. Run
@@ -122,7 +123,7 @@ npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
 ```
 
 To upgrade, use the [exact v3 pins](#install-the-pinned-versions) for
-`depvitals@0.7.0` and `ajv@6.15.0`. Commit the regenerated lockfile with both
+`depvitals@0.8.0` and `ajv@6.15.0`. Commit the regenerated lockfile with both
 pins and the v3 capture script, verifier and workflow from the matching release.
 Verify the locked install with `npm ci --ignore-scripts --include=dev` and run
 the copied workflow to exercise the artifact verifier.

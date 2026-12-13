@@ -626,12 +626,17 @@ EOF
 
 For an offline replay, set `TYPESCRIPT_PACKAGE` to the absolute path of the exact TypeScript
 5.9.3 npm tarball. The fixture excludes its compiler from final findings because only the separate collector uses it.
-Collect fresh evidence outside the selected root, scan and explain.
+Each run creates a fresh evidence directory outside the selected root. The collector must
+succeed before the scan or explanation starts.
 
 ```sh
-./tools/node_modules/.bin/depvitals-collect-typescript ./types-demo --output ./fallback-evidence.json
-./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence ./fallback-evidence.json --format json > fallback-report.json
-./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence ./fallback-evidence.json --explain @types/demo-runtime
+(
+  evidence_dir=$(mktemp -d ./fallback.XXXXXX) || exit 1
+  evidence="$evidence_dir/evidence.json"
+  ./tools/node_modules/.bin/depvitals-collect-typescript ./types-demo --output "$evidence" &&
+    ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --format json > fallback-report.json &&
+    ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --explain @types/demo-runtime
+)
 ```
 
 The three commands exit 0. The v4 report and explanation credit `@types/demo-runtime` for the
@@ -647,18 +652,22 @@ EOF
 printf 'export const label: string;\n' > fixtures/runtime/index.d.ts
 npm pack --ignore-scripts --pack-destination types-demo ./fixtures/runtime
 (cd types-demo && npm install --ignore-scripts --save-exact ./demo-runtime-1.0.1.tgz)
-./tools/node_modules/.bin/depvitals-collect-typescript ./types-demo --output ./bundled-evidence.json
 ```
 
-The new collector run exits 0 and writes an artifact with zero claims. The next two commands
-each exit 1. Run them separately if the shell stops on nonzero status.
+The collector exits 0 and writes an artifact with zero claims. The scan and explanation each
+exit 1 because the separate types package is unused. The block allows the expected scan status
+so it can run the explanation.
 
 ```sh
-./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence ./bundled-evidence.json --format json > bundled-report.json
-```
-
-```sh
-./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence ./bundled-evidence.json --explain @types/demo-runtime
+(
+  evidence_dir=$(mktemp -d ./bundled.XXXXXX) || exit 1
+  evidence="$evidence_dir/evidence.json"
+  ./tools/node_modules/.bin/depvitals-collect-typescript ./types-demo --output "$evidence" || exit $?
+  scan_status=0
+  ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --format json > bundled-report.json || scan_status=$?
+  test "$scan_status" -eq 1 && test -s bundled-report.json || exit 1
+  ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --explain @types/demo-runtime
+)
 ```
 
 The completed scan still uses report v4. The explanation reports the separate `@types/demo-runtime`

@@ -182,11 +182,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For report v3, install the exact published producer and commit the npm lockfile.
-For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
+For default report v3 with Vue support, install DepVitals v0.8.0 once published and commit
+the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.7.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.0
 ```
 
 Add this entry to `scripts` in `package.json`:
