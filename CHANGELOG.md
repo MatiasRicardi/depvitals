@@ -11,6 +11,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Scan supported inline JavaScript and TypeScript in Vue 3 single-file components.
   Report Vue dependency evidence with its original source position in scan and explain output.
+- Add the optional TypeScript evidence collector for project-local TypeScript 5.9.3.
+  Pass a fresh artifact with `--typescript-evidence` to credit compiler-resolved, declared
+  `@types` packages. Opted-in JSON uses report v4 and its own CI verifier. Default JSON stays
+  on v3. See the [v0.8.0 release notes](docs/releases/v0.8.0.md).
+
+### Fixed
+
+- Keep `~/` imports out of missing dependency findings.
 
 ## [0.7.0]
 

@@ -3,9 +3,15 @@
 ## Report v4 semantic contract
 
 [Report v4](report-v4.schema.json) describes the explicit TypeScript evidence
-workflow staged for DepVitals v0.8.0. See the [v4 examples](examples/v4/README.md).
+workflow in DepVitals v0.8.0. See the [v4 examples](examples/v4/README.md).
 Default scans and explanations use v3. An explicitly selected valid evidence
-artifact yields v4, including when it contains zero claims.
+artifact yields v4, including when it contains zero claims. The collector writes a separate
+artifact with `artifactVersion: 1`. Select the report schema with `schemaVersion` and use
+`tool.version` to identify the producing CLI.
+
+See the [collector workflow](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#compiler-backed-typescript-evidence-in-v080)
+for configuration, freshness and trust requirements. An invalid selected artifact produces
+an operational diagnostic with exit 1 and empty stdout.
 
 The closed `typescriptResolution` header records the evidence artifact version,
 name and version of the selected compiler, compiler entry SHA-256, exact root
@@ -38,7 +44,8 @@ Validate explanation documents against their selected schema.
 
 The [Draft 7 report v3 schema](report-v3.schema.json) and its
 [examples](examples/v3/README.md) describe the format for `schemaVersion: 3`.
-The current CLI and active CI recipe use report v3. V3 inherits the v2 envelope,
+Default JSON commands and the default CI recipe use report v3. Vue evidence uses the
+ordinary source shape with positions in the original component. V3 inherits the v2 envelope,
 diagnostics, findings, ordering and evidence identity rules.
 
 Both TypeScript evidence variants use `kind: "config"`, `detector: "typescript"`

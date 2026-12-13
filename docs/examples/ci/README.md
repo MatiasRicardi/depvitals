@@ -1,18 +1,20 @@
 # Fixed-version DepVitals checks in GitHub Actions
 
-This recipe targets DepVitals builds that emit report schema v3. It uses Node.js 22
+The default recipe consumes report v3, including default Vue scans on DepVitals v0.8.0.
+The separate TypeScript evidence recipe consumes report v4. Both use Node.js 22
 (minimum 22.13.0), npm and an Ubuntu Actions runner.
 
 ## Install the pinned versions
 
-Install the exact published v3 producer and verifier dependency, then commit the generated
-lockfile with the copied recipe.
+Once v0.8.0 is published, install the exact default v3 producer with Vue support and the
+verifier dependency, then commit the generated lockfile with the copied recipe.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.7.0 ajv@6.15.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.0 ajv@6.15.0
 ```
 
 Before publication, use the [local tarball instructions](#pre-release-local-consumer).
+For a pinned v0.7.0 workflow without Vue scanning, use its [tagged v3 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.7.0/docs/examples/ci).
 
 The artifact verifier uses the installed report schema and the pinned Ajv dev dependency.
 For a direct CLI check, the DepVitals package and this script suffice. Run
@@ -87,7 +89,10 @@ Copy [check-dependencies-v4.yml](check-dependencies-v4.yml) to
 The recipe collects evidence after the locked install and consumes it in the
 same job and checkout. It preserves the scan status and uploads the report,
 diagnostic and status files. The v4 verifier reads those files against the
-installed schema.
+installed schema. A completed v4 scan keeps exit 0 for a clean result and 1 for findings.
+A failed collection or scan preserves exit 1 with an empty report and a diagnostic.
+The verifier returns 2 for malformed or crossed scan artifacts. Validate explanations
+against the matching schema.
 
 For a direct CI scan without the verifier, only DepVitals and TypeScript are needed:
 
@@ -104,7 +109,9 @@ Regenerate the evidence after reinstalling dependencies or changing the
 compiler, dependency tree, or covered project inputs. Cache the package
 manager's downloads as usual and collect a fresh evidence file in each job
 that uses it. The scan checks the local source and configuration fingerprint.
-The collector attests to the installed declarations at collection time.
+The collector attests to the installed declarations at collection time. Run it with a
+project and local compiler you trust. See the [installed walkthrough](../../reference.md#walkthrough-with-fallback-declarations-and-a-bundled-control)
+for a positive case and a bundled-declaration control.
 
 ## Keep v2 or upgrade to v3
 
@@ -116,7 +123,7 @@ npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
 ```
 
 To upgrade, use the [exact v3 pins](#install-the-pinned-versions) for
-`depvitals@0.7.0` and `ajv@6.15.0`. Commit the regenerated lockfile with both
+`depvitals@0.8.0` and `ajv@6.15.0`. Commit the regenerated lockfile with both
 pins and the v3 capture script, verifier and workflow from the matching release.
 Verify the locked install with `npm ci --ignore-scripts --include=dev` and run
 the copied workflow to exercise the artifact verifier.

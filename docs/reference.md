@@ -4,12 +4,13 @@ This reference describes the current checkout. See the [README](../README.md) fo
 
 ## Findings and evidence
 
-| Evidence                                  | Suppresses unused for declared packages | Creates missing findings |
-| ----------------------------------------- | --------------------------------------- | ------------------------ |
-| Supported source imports/exports/requires | Yes                                     | Yes                      |
-| Recognized `package.json` script command  | Yes                                     | No                       |
-| Supported static configuration hint       | Yes                                     | No                       |
-| Arbitrary text or unsupported pattern     | No                                      | No                       |
+| Evidence                                     | Suppresses unused for declared packages | Creates missing findings |
+| -------------------------------------------- | --------------------------------------- | ------------------------ |
+| Supported source imports/exports/requires    | Yes                                     | Yes                      |
+| Recognized `package.json` script command     | Yes                                     | No                       |
+| Supported static configuration hint          | Yes                                     | No                       |
+| Explicit compiler-backed TypeScript evidence | Yes, for its declared `@types` owner    | No                       |
+| Arbitrary text or unsupported pattern        | No                                      | No                       |
 
 Unused findings apply separately to `dependencies` and `devDependencies`. Missing means a source-referenced external package is undeclared in all four groups, including `peerDependencies` and `optionalDependencies`. Those last two groups are never reported unused. Installation state is not checked; an installed but undeclared package can still be missing.
 
@@ -17,12 +18,12 @@ A clean report means no issues were found through supported evidence. It does no
 
 ## CLI and JSON reports
 
-The current build supports JSON v3 reports, package explanations and optional full-scan diagnostics.
+The current build supports default JSON v3 reports, opt-in JSON v4 reports, package explanations and optional full-scan diagnostics.
 Check the installed version with standalone `--version`. JSON reports and explanations have been
 available since v0.4.0; `--diagnostics` was added in v0.5.0.
 
 ```text
-depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics]
+depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics] [--typescript-evidence <path>]
 depvitals --help
 depvitals --version
 ```
@@ -39,6 +40,8 @@ depvitals --version
   or after the path/format option. It cannot be combined with `--explain`. `--diagnostics=true`,
   `--no-diagnostics` and `-d` are invalid. `--diagnostics true` selects the directory `true`;
   the word is not a boolean value. `--format --diagnostics` is a missing-format-value error.
+- Use `--typescript-evidence <path>` once for scan or explain. A relative evidence path is
+  resolved from the invoking directory. The flag bypasses the update check.
 - Help (`-h`, `--help`) and version (`-v`, `--version`) must be used alone. They skip the project.
 
 | Invocation result                                | Exit | stdout                  | stderr                                   |
@@ -75,8 +78,11 @@ error produces empty stdout, including with `--format json`. The package ships t
 [Draft 7 report v3 schema](../schemas/report-v3.schema.json),
 [v3 semantic contract](../schemas/README.md#report-v3-semantic-contract) and
 [normative v3 examples](../schemas/examples/v3/README.md). Consumers validate the report and its
-cross-field counts, finding and package relationships. Every completed scan or explanation emits
-`schemaVersion: 3`. `tool.version` identifies the installed CLI package. Use the
+cross-field counts, finding and package relationships. A completed scan or explanation emits
+`schemaVersion: 3` by default. A valid explicitly selected TypeScript evidence artifact selects
+`schemaVersion: 4`, including an artifact with zero claims. See the
+[v4 schema](../schemas/report-v4.schema.json), [semantic contract](../schemas/README.md#report-v4-semantic-contract)
+and [examples](../schemas/examples/v4/README.md). `tool.version` identifies the installed CLI package. Use the
 [tagged v0.5.0 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas)
 with that historical v1 producer.
 
@@ -286,7 +292,7 @@ The custom static scanner has tested structural handling for functions, arrows, 
 
 For ordinary/async/generator function signatures, single-identifier and parenthesized arrows (including async arrows), and object/class methods (including async and generator methods), a parameter binding named `require` suppresses module evidence from calls owned by that function's parameter initializers and body, including inherited nested scopes. Defaults, rest and destructuring bound names are supported; a property key (`{ require: load }`) or annotation type named `require` is not a binding. Global calls outside the owner and real imports/reexports remain evidence. This bounded parameter rule does not resolve local variable declarations, imported aliases, reassignment, or eval/with. Expression-arrow boundaries restore the surrounding scope; computed method keys are evaluated in that surrounding scope, and a method/property name `require` alone does not bind the name.
 
-Package subpaths collapse to their roots: `lodash/chunk` becomes `lodash`, and `@scope/ui/button` becomes `@scope/ui`. Node builtins with or without `node:` and relative/absolute file paths do not create missing findings. URI schemes and unsupported `#` aliases are not resolved into packages.
+Package subpaths collapse to their roots: `lodash/chunk` becomes `lodash`, and `@scope/ui/button` becomes `@scope/ui`. Node builtins with or without `node:` and relative/absolute file paths do not create missing findings. URI schemes and unsupported `#`, `@/` and `~/` aliases supply no package evidence.
 
 A source reference is internal when its nearest package scope has a matching name and supported exact `exports` metadata. The supported subset is a direct root `./...` target string or a map consisting entirely of exact subpath keys with safe direct string targets. For example, `self-pkg/feature` is internal for `{ "name": "self-pkg", "exports": { "./feature": "./feature.js" } }`; `self-pkg/missing-key` stays external. Names and raw subpaths match case-sensitively before package-root normalization. Targets need not exist and are never loaded to establish ownership. Conditions, arrays, patterns, mixed maps and unsafe/unsupported lexical paths (including traversal, node_modules segments, backslashes, percent-encoded forms and URL/query/fragment forms) do not prove ownership. An unsupported entry leaves the whole exports map unsupported. A child manifest without name/exports blocks root ownership; child source cannot borrow the root scope's exports to suppress a reference to the root package. Only the root dependency inventory is used. A declared self dependency can remain unused when its only source references are internal.
 
@@ -295,6 +301,41 @@ Discovery skips symlinked entries and rejects a symlinked project root. It prune
 The selected root is validated before manifest or detector reads. Root and required nested `package.json` entries must be regular files checked with `lstat`; symlinks (including dangling links), directories and other non-regular entries fail operationally without reading their contents. Only an absent nested manifest inherits the parent scope. A present unreadable or invalid manifest fails instead. These checks cover stable filesystem entries; they are not a general filesystem sandbox or a guarantee against replacement between checks and reads. Optional `.eslintrc.json` keeps its separate skip and presence-barrier rules.
 
 For source-mode purposes, `.mjs`/`.mts` are modules and `.cjs`/`.cts` are scripts. An explicit nearest `type: "module"` or `type: "commonjs"` controls `.js`; a child manifest without `type` starts its own ambiguous scope. For ambiguous `.js`, bounded static detection recognizes static imports/exports, `import.meta` and supported unambiguous top-level `await` operands, including awaited regexes. Dynamic import alone is not a module signal. This follows the selected subset of [Node syntax detection](https://nodejs.org/download/release/v22.23.3/docs/api/packages.html#syntax-detection), enabled by default since Node 22.7.0. JSX/TypeScript extensions retain the existing explicit package-type policy. Detection is not a universal Node resolver: it does not model runtime flags or lexical redeclarations of CommonJS wrapper names. Calls, indexing, tags, unary `+`/`-` and flag-like identifier divisors (for example, the `g` in `await / value /g`) remain script-compatible absent a separate module signal. Without a flag-like divisor, binary continuations such as `===` after an awaited regex establish module grammar. This bounded choice does not resolve bindings to decide between otherwise ambiguous expressions. Source is read once; ambiguous `.js` gets a lexical probe and a definitive extraction, without execution or catch-and-retry on lexical failures.
+
+### Vue single-file components
+
+DepVitals reads top-level inline `<script>` and `<script setup>` blocks with absent, `js` or
+`ts` language. A pair of eligible nonempty blocks must use matching language attributes.
+External `src` blocks contribute no direct evidence. Standalone files are scanned through
+ordinary discovery. Templates, styles, custom blocks and unsupported script languages supply
+no dependency evidence. A malformed boundary or supported script that cannot be scanned safely
+can fail the scan with exit 1 and empty stdout.
+
+In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
+before publication. The default below selects the v0.8.0 npm release once available.
+
+```sh
+mkdir -p tools vue-demo
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.0}"
+cat > vue-demo/package.json <<'EOF'
+{"dependencies":{"demo-vue-dep":"1.0.0"}}
+EOF
+cat > vue-demo/App.vue <<'EOF'
+<template><div /></template>
+<script setup lang="ts">
+import "demo-vue-dep";
+</script>
+EOF
+```
+
+```sh
+./tools/node_modules/.bin/depvitals ./vue-demo --format json --diagnostics > vue-report.json
+./tools/node_modules/.bin/depvitals ./vue-demo --explain demo-vue-dep
+```
+
+Both commands exit 0. The v3 scan counts one source file. The explanation shows
+`source "App.vue":3:8 import "demo-vue-dep"`. The fixture demonstrates static evidence without
+installing or executing the component's dependency.
 
 ### Corrected source boundaries
 
@@ -519,9 +560,122 @@ With v3, the two packages leave `unusedDevDependencies`. The full scan still exi
 because the snapshot has other findings. If your shell stops on a nonzero exit,
 run the scan and explanations separately.
 
+## Compiler-backed TypeScript evidence in v0.8.0
+
+Use a project-local TypeScript **5.9.3** in a supported npm or pnpm `node_modules` layout.
+The collector requires a standalone root `tsconfig.json` with `"module": "Node16"` and Node16
+resolution, which TypeScript can infer. See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
+before setting up the workflow. The default v3 path remains available for other configurations.
+
+The collector supports static imports, re-exports, external import-equals and eligible runtime
+references to the Node `process` global in root-owned `.ts`, `.tsx`, `.mts` and `.cts` source.
+An exact declared `@types` package must own the compiler-resolved declaration. Bundled declarations,
+implicit visibility and unresolved or ambiguous references supply no compiler-backed evidence.
+Local declarations can be part of the fingerprint. Vue uses ordinary source evidence.
+
+The standalone collector loads the project's installed compiler. Use a project and compiler you
+trust. It writes a version 1 artifact with the compiler version and entry digest, the selected
+root config, a fingerprint of covered project inputs and the attributed references. The artifact
+contains source paths, positions, specifiers, owners and declaration paths. The scan checks the
+artifact and current covered inputs without loading the compiler or resolving installed packages.
+Regenerate the artifact after changing covered files, changing the compiler or reinstalling or
+changing dependencies. The installed dependency tree is attested at collection time.
+
+Collection exits 0 with an artifact and empty stdout and stderr on success. A failed collection
+prints a diagnostic and exits 1. Missing, invalid or stale scan evidence exits 1 with empty stdout.
+Use `depvitals-collect-typescript --help` to see the command syntax. The commands below use POSIX
+shells. On Windows, invoke the corresponding `.cmd` files with Windows command syntax.
+
+### Walkthrough with fallback declarations and a bundled control
+
+From the directory created in the [Vue walkthrough](#vue-single-file-components), build two local
+packages outside the scanned root. The runtime package starts with JavaScript only. The second
+package supplies its declarations.
+
+```sh
+mkdir -p fixtures/runtime fixtures/types types-demo
+cat > fixtures/runtime/package.json <<'EOF'
+{"name":"demo-runtime","version":"1.0.0","main":"index.js"}
+EOF
+printf 'exports.label = "demo";\n' > fixtures/runtime/index.js
+cat > fixtures/types/package.json <<'EOF'
+{"name":"@types/demo-runtime","version":"1.0.0","types":"index.d.ts"}
+EOF
+printf 'export const label: string;\n' > fixtures/types/index.d.ts
+npm pack --ignore-scripts --pack-destination types-demo ./fixtures/runtime
+npm pack --ignore-scripts --pack-destination types-demo ./fixtures/types
+cat > types-demo/package.json <<'EOF'
+{"name":"types-demo","private":true,"type":"module"}
+EOF
+cat > types-demo/tsconfig.json <<'EOF'
+{"compilerOptions":{"module":"Node16"},"files":["main.ts"]}
+EOF
+cat > types-demo/main.ts <<'EOF'
+import { label } from "demo-runtime";
+export const result = label;
+EOF
+cat > types-demo/depvitals.config.json <<'EOF'
+{"ignoreDependencies":["typescript"]}
+EOF
+(
+  cd types-demo
+  npm install --ignore-scripts --save-exact ./demo-runtime-1.0.0.tgz
+  npm install --ignore-scripts --save-dev --save-exact ./types-demo-runtime-1.0.0.tgz "${TYPESCRIPT_PACKAGE:-typescript@5.9.3}"
+)
+```
+
+For an offline replay, set `TYPESCRIPT_PACKAGE` to the absolute path of the exact TypeScript
+5.9.3 npm tarball. The fixture excludes its compiler from final findings because only the separate collector uses it.
+Each run creates a fresh evidence directory outside the selected root. The collector must
+succeed before the scan or explanation starts.
+
+```sh
+(
+  evidence_dir=$(mktemp -d ./fallback.XXXXXX) || exit 1
+  evidence="$evidence_dir/evidence.json"
+  ./tools/node_modules/.bin/depvitals-collect-typescript ./types-demo --output "$evidence" &&
+    ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --format json > fallback-report.json &&
+    ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --explain @types/demo-runtime
+)
+```
+
+The three commands exit 0. The v4 report and explanation credit `@types/demo-runtime` for the
+import in `main.ts`, line 1, column 23, with declaration `index.d.ts` relative to that owner.
+
+Now install a new build of the same runtime with its own declarations. Keep the separate
+`@types` package declared so the scan can report it as unused.
+
+```sh
+cat > fixtures/runtime/package.json <<'EOF'
+{"name":"demo-runtime","version":"1.0.1","main":"index.js","types":"index.d.ts"}
+EOF
+printf 'export const label: string;\n' > fixtures/runtime/index.d.ts
+npm pack --ignore-scripts --pack-destination types-demo ./fixtures/runtime
+(cd types-demo && npm install --ignore-scripts --save-exact ./demo-runtime-1.0.1.tgz)
+```
+
+The collector exits 0 and writes an artifact with zero claims. The scan and explanation each
+exit 1 because the separate types package is unused. The block allows the expected scan status
+so it can run the explanation.
+
+```sh
+(
+  evidence_dir=$(mktemp -d ./bundled.XXXXXX) || exit 1
+  evidence="$evidence_dir/evidence.json"
+  ./tools/node_modules/.bin/depvitals-collect-typescript ./types-demo --output "$evidence" || exit $?
+  scan_status=0
+  ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --format json > bundled-report.json || scan_status=$?
+  test "$scan_status" -eq 1 && test -s bundled-report.json || exit 1
+  ./tools/node_modules/.bin/depvitals ./types-demo --typescript-evidence "$evidence" --explain @types/demo-runtime
+)
+```
+
+The completed scan still uses report v4. The explanation reports the separate `@types/demo-runtime`
+package as unused. The ordinary import still supplies usage evidence for `demo-runtime`.
+
 ## Update notice and privacy
 
-Core scanning is offline and never executes or modifies the analyzed project. Only a completed ordinary terminal full scan can trigger the optional update check, after its report is written. Both stdout and stderr must be TTYs; recognized CI environments, opt-out, help/version, argument errors and failed scans suppress cache access, requests and notices. Findings alone do not suppress it. JSON scans, both explanation formats and all `--diagnostics` scans skip the notifier before any cache read, write or transport request, including with both streams interactive.
+Core scanning is offline and never executes or modifies the analyzed project. Only a completed ordinary terminal full scan can trigger the optional update check, after its report is written. Both stdout and stderr must be TTYs; recognized CI environments, opt-out, help/version, argument errors and failed scans suppress cache access, requests and notices. Findings alone do not suppress it. JSON scans, both explanation formats and all scans with `--diagnostics` or `--typescript-evidence` skip the notifier before any cache read, write or transport request, including with both streams interactive.
 
 The check requests public dist-tags for **DepVitals itself** from `https://registry.npmjs.org/-/package/depvitals/dist-tags`. It sends no project path, manifest, dependency list, source, authentication token or telemetry. Strict stable versions are compared; prerelease or malformed versions produce no notice. The lookup defaults to 400 ms and the whole optional check has a 1000 ms budget; cache/network failures are silent and cannot change the scan status.
 
@@ -566,6 +720,10 @@ project-relative evidence paths, sorted arrays and duplicate evidence. These che
 of the [v3 semantic rules](../schemas/README.md#report-v3-semantic-contract), leaving source
 specifier-to-package matching to the producer. Additive report fields remain accepted.
 For v2, pin `depvitals@0.6.1` with the [tagged v0.6.1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/docs/examples/ci).
+
+The separate [v4 recipe](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08) collects
+fresh TypeScript evidence and checks the installed v4 report schema. Use the matching verifier
+for each scan report and the matching schema for explanation documents.
 
 **Historical v1 compatibility.** The exact v0.4.1 verifier accepted the diagnostic scan reports
 introduced in v0.5.0 because those reports used schema version 1. The v1 verifiers reject version 2.
