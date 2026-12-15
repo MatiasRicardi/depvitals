@@ -106,9 +106,6 @@ function readAliases(options: Record<string, unknown>): TypeScriptAliases | unde
       targets.some((target) => target.split('*').length > 2)
     )
       return undefined;
-    if (baseUrl === undefined && targets.some((target) => !/^\.\.?\//u.test(target))) {
-      return undefined;
-    }
     paths.set(pattern, targets);
   }
   return { ...(baseUrl === undefined ? {} : { baseUrl }), paths };

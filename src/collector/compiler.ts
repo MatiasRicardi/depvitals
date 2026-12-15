@@ -359,7 +359,14 @@ export async function openCompilerProgram(
   };
   const program = api.createProgram({ rootNames: parsed.fileNames, options: parsed.options, host });
   if (readFailure !== undefined) throw readFailure;
-  failDiagnostic(api, program.getOptionsDiagnostics());
+  const optionDiagnostics = program.getOptionsDiagnostics();
+  // TypeScript resolves paths from the config directory even when TS5090 flags a bare target.
+  failDiagnostic(
+    api,
+    inputs?.scopedAliasResolution === true && parsed.options.baseUrl === undefined
+      ? optionDiagnostics.filter(({ code }) => code !== 5090)
+      : optionDiagnostics,
+  );
   for (const file of program.getSourceFiles()) {
     if (
       !program.isSourceFileFromExternalLibrary(file) &&

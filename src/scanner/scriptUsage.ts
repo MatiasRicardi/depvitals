@@ -415,7 +415,17 @@ export function collectNodemonExecUsage(
   if (
     !declared.has('nodemon') ||
     rootEntries.includes('nodemon.json') ||
-    !Object.values(scripts).some((script) => /^\s*nodemon[ \t]*$/u.test(script))
+    !Object.values(scripts).some((script) =>
+      splitSegments(script).some(({ tokens, unsupported }) => {
+        if (unsupported) return false;
+        const command = skipLeadingAssignments(tokens);
+        return (
+          command.length === 1 &&
+          command[0]?.value === 'nodemon' &&
+          !command[0].hasParameterExpansion
+        );
+      }),
+    )
   )
     return [];
   if (config === null || typeof config !== 'object' || !Object.hasOwn(config, 'exec')) return [];

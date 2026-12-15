@@ -114,8 +114,94 @@ describe('v0.8.1 configuration usage', () => {
   const manifest = JSON.stringify({
     dependencies: { plain: '1', '@types/plain': '1' },
     devDependencies: { nodemon: '1', 'ts-node': '1', helper: '1' },
-    scripts: { dev: 'nodemon' },
+    scripts: { dev: 'NODE_ENV=development nodemon # use manifest config' },
     nodemonConfig: { exec: 'ts-node src/index.ts helper' },
+  });
+
+  it.each([
+    ['JSX to TS', './src/view.jsx', 'src/view.ts', undefined, false],
+    ['JSX to JS', './src/view.jsx', 'src/view.js', undefined, false],
+    ['TS to declaration', './src/view.ts', 'src/view.d.ts', undefined, false],
+    ['TSX to TS', './src/view.tsx', 'src/view.ts', undefined, false],
+    ['MTS to declaration', './src/view.mts', 'src/view.d.mts', undefined, false],
+    ['CTS to declaration', './src/view.cts', 'src/view.d.cts', undefined, false],
+    ['empty base and Unicode path', 'src/mi carpeta/論文.ts', 'src/mi carpeta/論文.ts', '', false],
+    ['paths only', 'src/view', 'src/view.ts', undefined, false],
+    ['absolute in-root base', 'view', 'src/view.ts', 'absolute', false],
+    ['no implicit MTS', './src/view', 'src/view.mts', undefined, true],
+    ['no implicit CTS index', './src/view', 'src/view/index.d.cts', undefined, true],
+  ] as const)(
+    'matches supported Node alias targets: %s',
+    async (_case, target, file, base, missing) => {
+      await project(async (root) => {
+        await write(root, 'package.json', '{}');
+        await write(root, file, 'export {};');
+        await write(root, 'main.ts', 'import "local";');
+        await write(
+          root,
+          'tsconfig.json',
+          JSON.stringify({
+            compilerOptions: {
+              module: 'commonjs',
+              moduleResolution: 'node',
+              baseUrl: base === 'absolute' ? join(root, 'src') : base,
+              paths: { local: [target] },
+            },
+          }),
+        );
+        const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(missing ? 1 : 0);
+        expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+          findings: { missingDependencies: missing ? ['local'] : [] },
+        });
+      });
+    },
+  );
+
+  it('preserves external evidence when the first matching alias does not prove root ownership', async () => {
+    await project(async (root, scratch) => {
+      await write(root, 'package.json', '{"dependencies":{"broken":"1"}}');
+      await write(
+        root,
+        'main.ts',
+        'import "outside"; import "nested"; import "broken"; import "local";',
+      );
+      await write(root, 'src/view.ts', 'export {};');
+      await write(root, 'nested/package.json', '{"name":"nested"}');
+      await write(root, 'nested/view.ts', 'export {};');
+      await write(root, 'broken.ts', 'export {};');
+      await write(scratch, 'outer.ts', 'export {};');
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: {
+            module: 'commonjs',
+            moduleResolution: 'node',
+            baseUrl: '.',
+            paths: {
+              outside: ['../outer', './src/view'],
+              nested: ['./nested/view', './src/view'],
+              broken: ['./absent'],
+              local: ['./absent', './src/view'],
+            },
+          },
+        }),
+      );
+      const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+        encoding: 'utf8',
+        timeout: 10000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+        findings: { missingDependencies: ['nested', 'outside'], unusedDependencies: [] },
+      });
+    });
   });
 
   it('resolves local aliases and attributes CommonJS declarations through the opt-in scan', async () => {
@@ -199,6 +285,19 @@ describe('v0.8.1 configuration usage', () => {
       await write(root, 'plain.js', 'module.exports = {};');
       await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
       await rm(join(root, 'plain.js'));
+      const pathsOnly = {
+        module: 'commonjs',
+        moduleResolution: 'node',
+        paths: { 'local/*': ['src/*'], 'local/exact': ['src/interfaces/example'] },
+      };
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({ compilerOptions: pathsOnly, include: ['src/**/*.ts'] }),
+      );
+      await expect(collectTypeScriptDeclarations(root)).resolves.toMatchObject({
+        claims: collected.claims,
+      });
       await write(root, 'nodemon.json', '{}');
       expect(scan([])).toMatchObject({
         findings: { unusedDevDependencies: ['helper', 'ts-node'] },

@@ -392,11 +392,6 @@ async function collectUsage(
     ignorePaths,
   });
 
-  const isTypeScriptAlias =
-    typescriptAliases === undefined
-      ? undefined
-      : createTypeScriptAliasCheck(manifest.root, sourceFiles, typescriptAliases);
-
   // External package roots referenced by source files, collapsed to their package root.
   const sourceUsedNames = new Set<string>();
   const verifiedSourcePaths = typescriptEvidence === undefined ? undefined : new Set<string>();
@@ -407,6 +402,17 @@ async function collectUsage(
       { packageType: manifest.packageType, selfReference: manifest.selfReference, nested: false },
     ],
   ]);
+
+  let isTypeScriptAlias: ReturnType<typeof createTypeScriptAliasCheck> | undefined;
+  if (typescriptAliases !== undefined) {
+    const aliasFiles = new Map<string, boolean>();
+    for (const file of sourceFiles) {
+      if (extname(file) === '.vue') continue;
+      const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
+      aliasFiles.set(file, !scope.nested);
+    }
+    isTypeScriptAlias = createTypeScriptAliasCheck(manifest.root, aliasFiles, typescriptAliases);
+  }
 
   let sourceFilesScanned = 0;
   let nestedPackageSourceFiles = 0;

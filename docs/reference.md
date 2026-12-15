@@ -307,9 +307,11 @@ For source-mode purposes, `.mjs`/`.mts` are modules and `.cjs`/`.cts` are script
 For a standalone CommonJS root `tsconfig.json` with Node resolution, the
 default scan recognizes bare imports and re-exports that match a local
 `baseUrl` or `paths` target. Exact mappings take precedence over single-star
-mappings. Directory indexes and common JavaScript-to-TypeScript extension
-substitutions are supported. Candidates must already be in ordinary source
-discovery. Inherited configs, nested package source, CommonJS `require()`,
+mappings. A matched mapping uses its configured target order. Without a
+`baseUrl`, mapping targets are relative to the root config. Directory indexes
+and supported file extension substitutions follow Node resolution. A candidate
+must be a discovered root-owned file. A preceding target outside the root
+leaves the reference external. Inherited configs, nested package source, CommonJS `require()`,
 Vue scripts and runtime alias setup are outside this rule.
 
 ### Vue single-file components

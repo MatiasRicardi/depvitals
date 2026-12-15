@@ -1,19 +1,28 @@
-import { posix } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import type { TypeScriptAliases } from '../config/readRootTsconfig.js';
-import { evidencePath } from '../core/evidence.js';
 
 const suffixes = ['.ts', '.tsx', '.d.ts', '.js', '.jsx'];
-const substitutions: Readonly<Record<string, readonly string[]>> = {
-  '.js': suffixes,
-  '.jsx': ['.tsx', '.d.ts', '.jsx'],
-  '.mjs': ['.mts', '.d.mts', '.mjs'],
-  '.cjs': ['.cts', '.d.cts', '.cjs'],
-};
+const jsxSuffixes = ['.tsx', '.ts', '.d.ts', '.jsx', '.js'];
+const esmSuffixes = ['.mts', '.d.mts', '.mjs'];
+const cjsSuffixes = ['.cts', '.d.cts', '.cjs'];
+const substitutions = new Map([
+  ['.ts', suffixes],
+  ['.d.ts', suffixes],
+  ['.js', suffixes],
+  ['.tsx', jsxSuffixes],
+  ['.jsx', jsxSuffixes],
+  ['.mts', esmSuffixes],
+  ['.d.mts', esmSuffixes],
+  ['.mjs', esmSuffixes],
+  ['.cts', cjsSuffixes],
+  ['.d.cts', cjsSuffixes],
+  ['.cjs', cjsSuffixes],
+]);
 
 function mapTargets(
   specifier: string,
   paths: NonNullable<TypeScriptAliases['paths']>,
-): readonly string[] {
+): readonly string[] | undefined {
   const exact = paths.get(specifier);
   if (exact !== undefined && !specifier.includes('*')) return exact;
   let match: { prefixLength: number; captured: string; targets: readonly string[] } | undefined;
@@ -34,43 +43,66 @@ function mapTargets(
       };
     }
   }
-  if (match === undefined) return [];
+  if (match === undefined) return undefined;
   const { captured, targets } = match;
-  return targets.map((target) => target.replace('*', () => captured));
+  return captured === ''
+    ? targets
+    : targets.map((target) => target.replaceAll('*', () => captured));
 }
 
-/** Resolve only local file candidates already selected by ordinary source discovery. */
+/** Only root-owned files establish local evidence. Known or potentially external targets stop lookup. */
 export function createTypeScriptAliasCheck(
   root: string,
-  files: readonly string[],
+  files: ReadonlyMap<string, boolean>,
   aliases: TypeScriptAliases,
 ): (specifier: string) => boolean {
-  const localFiles = new Set(files.map((file) => evidencePath(root, file)));
-  const safePath = /^[A-Za-z0-9._@/-]+$/u;
-  const base = aliases.baseUrl ?? '.';
-  const portable = (path: string): boolean => safePath.test(path) && !posix.isAbsolute(path);
-  if (!portable(base) || posix.normalize(base).split('/')[0] === '..') return () => false;
-
-  function hasLocalFile(target: string): boolean {
-    if (!portable(target)) return false;
-    const file = posix.join(base, target).replace(/\/$/u, '');
-    const extension = posix.extname(file);
-    const replacements = Object.hasOwn(substitutions, extension)
-      ? substitutions[extension]
-      : undefined;
-    if (replacements !== undefined) {
-      return replacements.some((suffix) =>
-        localFiles.has(file.slice(0, -extension.length) + suffix),
-      );
-    }
-    if (extension !== '' && /\.(?:[cm]?ts|tsx)$/u.test(extension)) return localFiles.has(file);
-    return (
-      suffixes.some((suffix) => localFiles.has(file + suffix)) ||
-      suffixes.some((suffix) => localFiles.has(posix.join(file, 'index' + suffix)))
-    );
+  function localPath(from: string, path: string): string | undefined {
+    const normalized = path.replaceAll('\\', '/');
+    if (normalized.includes('\0') || (win32.isAbsolute(normalized) && !isAbsolute(normalized)))
+      return undefined;
+    const resolved = resolve(from, normalized);
+    const fromRoot = relative(root, resolved);
+    return isAbsolute(fromRoot) || fromRoot.split(sep)[0] === '..' ? undefined : resolved;
   }
 
-  return (specifier) =>
-    (aliases.paths !== undefined && mapTargets(specifier, aliases.paths).some(hasLocalFile)) ||
-    (aliases.baseUrl !== undefined && hasLocalFile(specifier));
+  const base = localPath(root, aliases.baseUrl || '.');
+  if (base === undefined) return () => false;
+  const baseDirectory = base;
+
+  function resolveTarget(target: string, explicit: boolean): boolean | undefined {
+    const file = localPath(baseDirectory, target);
+    // Do not probe the filesystem outside the scan. A later target cannot prove locality.
+    if (file === undefined) return false;
+    const extension = /\.d\.[cm]?ts$/u.exec(file)?.[0] ?? extname(file);
+    const replacements = substitutions.get(extension);
+    if (explicit && replacements !== undefined) {
+      const exact = files.get(file);
+      if (exact !== undefined) return exact;
+    }
+    const stem = extension === '' ? file : file.slice(0, -extension.length);
+    for (const suffix of replacements ?? []) {
+      const candidate = files.get(stem + suffix);
+      if (candidate !== undefined) return candidate;
+    }
+    for (const suffix of suffixes) {
+      const candidate = files.get(file + suffix);
+      if (candidate !== undefined) return candidate;
+    }
+    for (const suffix of suffixes) {
+      const candidate = files.get(join(file, 'index' + suffix));
+      if (candidate !== undefined) return candidate;
+    }
+    return undefined;
+  }
+
+  return (specifier) => {
+    const targets = aliases.paths === undefined ? undefined : mapTargets(specifier, aliases.paths);
+    if (targets === undefined)
+      return aliases.baseUrl !== undefined && resolveTarget(specifier, false) === true;
+    for (const target of targets) {
+      const resolved = resolveTarget(target, true);
+      if (resolved !== undefined) return resolved;
+    }
+    return false;
+  };
 }
