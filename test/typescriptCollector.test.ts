@@ -101,6 +101,293 @@ const tsSource = [
   'throw new Error("The analyzed source must never execute");\n',
 ].join('');
 
+describe('v0.8.1 configuration usage', () => {
+  const config = JSON.stringify({
+    compilerOptions: {
+      module: 'commonjs',
+      moduleResolution: 'node',
+      baseUrl: './',
+      paths: { 'local/*': ['src/*'], 'local/exact': ['src/interfaces/example'] },
+    },
+    include: ['src/**/*.ts'],
+  });
+  const manifest = JSON.stringify({
+    dependencies: { plain: '1', '@types/plain': '1' },
+    devDependencies: { nodemon: '1', 'ts-node': '1', helper: '1' },
+    scripts: { dev: 'NODE_ENV=development nodemon # use manifest config' },
+    nodemonConfig: { exec: 'ts-node src/index.ts helper' },
+  });
+
+  it.each([
+    ['cd child && nodemon', false],
+    ['. ./setup.sh; nodemon', false],
+    ['# run from root\nNODE_ENV=development nodemon # use manifest config', true],
+  ] as const)(
+    'attributes root Nodemon config only from the initial command: %s',
+    async (script, used) => {
+      await project(async (root) => {
+        await write(
+          root,
+          'package.json',
+          JSON.stringify({
+            devDependencies: { nodemon: '1', 'ts-node': '1' },
+            scripts: { dev: script },
+            nodemonConfig: { exec: 'ts-node index.ts' },
+          }),
+        );
+        await write(root, 'child/nodemon.json', '{"exec":"node index.js"}');
+        const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(used ? 0 : 1);
+        expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+          findings: { unusedDevDependencies: used ? [] : ['ts-node'] },
+          packages: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'ts-node',
+              status: used ? 'used' : 'unused',
+              evidence: used ? [expect.objectContaining({ detector: 'nodemon' })] : [],
+            }),
+          ]) as unknown,
+        });
+      });
+    },
+  );
+
+  it.each([
+    ['JSX to TS', './src/view.jsx', 'src/view.ts', undefined, false],
+    ['JSX to JS', './src/view.jsx', 'src/view.js', undefined, false],
+    ['TS to declaration', './src/view.ts', 'src/view.d.ts', undefined, false],
+    ['TSX to TS', './src/view.tsx', 'src/view.ts', undefined, false],
+    ['MTS to declaration', './src/view.mts', 'src/view.d.mts', undefined, false],
+    ['CTS to declaration', './src/view.cts', 'src/view.d.cts', undefined, false],
+    ['empty base and Unicode path', 'src/mi carpeta/論文.ts', 'src/mi carpeta/論文.ts', '', false],
+    ['paths only', 'src/view', 'src/view.ts', undefined, false],
+    ['absolute in-root base', 'view', 'src/view.ts', 'absolute', false],
+    ['no implicit MTS', './src/view', 'src/view.mts', undefined, true],
+    ['no implicit CTS index', './src/view', 'src/view/index.d.cts', undefined, true],
+  ] as const)(
+    'matches supported Node alias targets: %s',
+    async (_case, target, file, base, missing) => {
+      await project(async (root) => {
+        await write(root, 'package.json', '{}');
+        await write(root, file, 'export {};');
+        await write(root, 'main.ts', 'import "local";');
+        await write(
+          root,
+          'tsconfig.json',
+          JSON.stringify({
+            compilerOptions: {
+              module: 'commonjs',
+              moduleResolution: 'node',
+              baseUrl: base === 'absolute' ? join(root, 'src') : base,
+              paths: { local: [target] },
+            },
+          }),
+        );
+        const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(missing ? 1 : 0);
+        expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+          findings: { missingDependencies: missing ? ['local'] : [] },
+        });
+      });
+    },
+  );
+
+  it('preserves external evidence when the first matching alias does not prove root ownership', async () => {
+    await project(async (root, scratch) => {
+      await write(root, 'package.json', '{"dependencies":{"broken":"1"}}');
+      await write(
+        root,
+        'main.ts',
+        'import "outside"; import "nested"; import "broken"; import "local";',
+      );
+      await write(root, 'src/view.ts', 'export {};');
+      await write(root, 'nested/package.json', '{"name":"nested"}');
+      await write(root, 'nested/view.ts', 'export {};');
+      await write(root, 'broken.ts', 'export {};');
+      await write(scratch, 'outer.ts', 'export {};');
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: {
+            module: 'commonjs',
+            moduleResolution: 'node',
+            baseUrl: '.',
+            paths: {
+              outside: ['../outer', './src/view'],
+              nested: ['./nested/view', './src/view'],
+              broken: ['./absent'],
+              local: ['./absent', './src/view'],
+            },
+          },
+        }),
+      );
+      const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+        encoding: 'utf8',
+        timeout: 10000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+        findings: { missingDependencies: ['nested', 'outside'], unusedDependencies: [] },
+      });
+    });
+  });
+
+  it('checks every alias target for TypeScript and declarations before implicit JavaScript', async () => {
+    await project(async (root) => {
+      await write(root, 'package.json', '{}');
+      await write(
+        root,
+        'main.ts',
+        'import "local"; import "external"; import "exact"; import "javascript";',
+      );
+      await write(root, 'nested/package.json', '{"name":"nested"}');
+      await write(root, 'nested/local.js', 'module.exports = {};');
+      await write(root, 'nested/model/index.d.ts', 'export {};');
+      await write(root, 'src/model.ts', 'export {};');
+      await write(root, 'src/fallback.js', 'module.exports = {};');
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: {
+            module: 'commonjs',
+            moduleResolution: 'node',
+            baseUrl: '.',
+            paths: {
+              local: ['nested/local', 'src/model'],
+              external: ['src/fallback', 'nested/model'],
+              exact: ['nested/local.js', 'src/model'],
+              javascript: ['src/fallback', 'src/absent'],
+            },
+          },
+        }),
+      );
+      const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+        encoding: 'utf8',
+        timeout: 10000,
+      });
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+        findings: { missingDependencies: ['exact', 'external'] },
+      });
+    });
+  });
+
+  it('resolves local aliases and attributes CommonJS declarations through the opt-in scan', async () => {
+    await project(async (root, scratch) => {
+      await write(root, 'package.json', manifest);
+      await write(root, 'tsconfig.json', config);
+      await write(root, 'src/interfaces/example.ts', 'export type Example = string;');
+      await write(root, 'src/module/index.ts', 'export const marker = 1;');
+      await write(
+        root,
+        'src/index.ts',
+        [
+          'import type { Example } from "src/interfaces/example";',
+          'import type { Example as Alias } from "local/exact";',
+          'import { marker } from "local/module";',
+          'import type { Example as Wildcard } from "local/interfaces/example.js";',
+          'import "local/missing";',
+          'import "plain";',
+        ].join('\n'),
+      );
+      await installCompiler(root);
+      await write(root, 'node_modules/plain/package.json', '{"name":"plain","main":"index.js"}');
+      await write(root, 'node_modules/plain/index.js', 'module.exports = {};');
+      await write(
+        root,
+        'node_modules/@types/plain/package.json',
+        '{"name":"@types/plain","types":"index.d.ts"}',
+      );
+      await write(root, 'node_modules/@types/plain/index.d.ts', 'export {};');
+      const artifact = join(scratch, 'evidence.json');
+      const collected = await collectTypeScriptDeclarations(root);
+      expect(collected.claims).toEqual([
+        expect.objectContaining({
+          file: 'src/index.ts',
+          specifier: 'plain',
+          owner: '@types/plain',
+          declaration: 'index.d.ts',
+        }),
+      ]);
+      await writeFile(
+        artifact,
+        encodeTypeScriptEvidence(collected, (await readTypeScriptInputs(root)).inputSha256),
+      );
+
+      const scan = (args: readonly string[]): unknown => {
+        const result = spawnSync(process.execPath, [cli, root, '--format', 'json', ...args], {
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toBe('');
+        return JSON.parse(result.stdout) as unknown;
+      };
+      const nodemonClaim = {
+        kind: 'config',
+        detector: 'nodemon',
+        file: 'package.json',
+        pointer: '/nodemonConfig/exec',
+        value: 'ts-node',
+      };
+      const common = {
+        findings: { unusedDevDependencies: ['helper'], missingDependencies: ['local'] },
+        packages: expect.arrayContaining([
+          expect.objectContaining({ name: 'ts-node', status: 'used', evidence: [nodemonClaim] }),
+          expect.objectContaining({
+            name: 'local',
+            evidence: [expect.objectContaining({ kind: 'source', specifier: 'local/missing' })],
+          }),
+        ]) as unknown,
+      };
+      expect(scan([])).toMatchObject({
+        ...common,
+        schemaVersion: 3,
+        findings: { ...common.findings, unusedDependencies: ['@types/plain'] },
+      });
+      expect(scan(['--typescript-evidence', artifact])).toMatchObject({
+        ...common,
+        schemaVersion: 4,
+        findings: { ...common.findings, unusedDependencies: [] },
+      });
+      await write(root, 'plain.js', 'module.exports = {};');
+      await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
+      await rm(join(root, 'plain.js'));
+      const pathsOnly = {
+        module: 'commonjs',
+        moduleResolution: 'node',
+        paths: { 'local/*': ['src/*'], 'local/exact': ['src/interfaces/example'] },
+      };
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({ compilerOptions: pathsOnly, include: ['src/**/*.ts'] }),
+      );
+      await expect(collectTypeScriptDeclarations(root)).resolves.toMatchObject({
+        claims: collected.claims,
+      });
+      await write(root, 'nodemon.json', '{}');
+      expect(scan([])).toMatchObject({
+        findings: { unusedDevDependencies: ['helper', 'ts-node'] },
+      });
+      await write(root, 'tsconfig.json', config.replace('"./"', '"../"'));
+      expect(scan([])).toMatchObject({ findings: { missingDependencies: ['local', 'src'] } });
+    });
+  }, 15000);
+});
+
 describe('isolated TypeScript collection', () => {
   it('invalidates attribution after a local declaration changes compiler resolution', async () => {
     await project(async (root, scratch) => {
@@ -420,7 +707,7 @@ describe('isolated TypeScript collection', () => {
           '{"compilerOptions":{"module":"Node16","plugins":[{"name":"never-load"}]}}',
           'Unsupported tsconfig.json compiler option: plugins',
         ],
-        ['{"compilerOptions":{"module":"CommonJS"},"files":["ready.ts"]}', 'module to Node16'],
+        ['{"compilerOptions":{"module":"ESNext"},"files":["ready.ts"]}', 'module to Node16'],
         ['{"compilerOptions":{"module":"Node16"},"files":["missing.ts"]}', 'configured source'],
         ['{"compilerOptions":{"module":"Node16"},"files":["ready.ts"]}', 'TypeScript TS'],
       ] as const) {

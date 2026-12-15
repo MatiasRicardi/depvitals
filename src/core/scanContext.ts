@@ -1,6 +1,10 @@
 /** Internal per-invocation inputs. No global cache or atomic filesystem snapshot is implied. */
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
-import { parseRootTsconfig, readRootTsconfig } from '../config/readRootTsconfig.js';
+import {
+  parseRootTsconfig,
+  readRootTsconfig,
+  type TypeScriptAliases,
+} from '../config/readRootTsconfig.js';
 import {
   collectEslintConfigUsage,
   legacyEslintPrecedenceFromEntries,
@@ -16,6 +20,7 @@ import {
   collectTypescriptTypeUsage,
 } from '../detectors/typescriptConfig.js';
 import { loadProjectManifestData, type ProjectManifest } from '../scanner/projectManifest.js';
+import { collectNodemonExecUsage } from '../scanner/scriptUsage.js';
 import type { BoundTypeScriptEvidence } from '../scanner/typescriptEvidence.js';
 import { compareEvidence, compareStrings, type ConfigOccurrence } from './evidence.js';
 
@@ -27,6 +32,7 @@ export type ScanContext = {
   readonly eslintPrecedence: LegacyEslintPrecedence;
   readonly jestConfigBarrier: boolean;
   readonly tsconfigSkipped: boolean;
+  readonly typescriptAliases?: TypeScriptAliases;
   readonly configEvidence: readonly ConfigOccurrence[];
   readonly typescriptEvidence?: BoundTypeScriptEvidence;
 };
@@ -75,6 +81,9 @@ export async function createScanContext(
       ? await readRootTsconfig(manifest.root, rootEntries)
       : parseRootTsconfig(bound.configBytes);
   const declaredNames = manifest.declaredDependencyNames;
+  configEvidence.push(
+    ...collectNodemonExecUsage(manifest.scripts, raw['nodemonConfig'], rootEntries, declaredNames),
+  );
   for (const occurrence of collectTypescriptConfigUsage(tsconfig, declaredNames)) {
     configEvidence.push(occurrence);
   }
@@ -94,6 +103,9 @@ export async function createScanContext(
     jestConfigBarrier,
     tsconfigSkipped: tsconfig.kind === 'skipped',
     configEvidence,
+    ...(tsconfig.kind === 'usable' && tsconfig.aliases !== undefined
+      ? { typescriptAliases: tsconfig.aliases }
+      : {}),
     ...(typescriptEvidence === undefined ? {} : { typescriptEvidence }),
   };
 }

@@ -2,12 +2,18 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+export type TypeScriptAliases = {
+  readonly baseUrl?: string;
+  readonly paths?: ReadonlyMap<string, readonly string[]>;
+};
+
 export type RootTsconfig =
   | { readonly kind: 'absent' | 'skipped' }
   | {
       readonly kind: 'usable';
       readonly extends: string | readonly string[] | undefined;
       readonly types?: readonly string[];
+      readonly aliases?: TypeScriptAliases;
     };
 
 export const ROOT_TSCONFIG_FILENAME = 'tsconfig.json';
@@ -40,7 +46,7 @@ export function parseRootTsconfig(bytes: Buffer): RootTsconfig {
 }
 
 function readDocument(text: string): RootTsconfig {
-  const { json, ambiguousTypes } = stripJsoncTrivia(text);
+  const { json, ambiguousOptions, ambiguousTypes, ambiguousAliases } = stripJsoncTrivia(text);
   const parsed: unknown = JSON.parse(json);
   if (!isObject(parsed)) return { kind: 'skipped' };
 
@@ -54,15 +60,55 @@ function readDocument(text: string): RootTsconfig {
   }
 
   const result = { kind: 'usable', extends: extendsValue } as const;
-  if (ambiguousTypes || typeof extendsValue === 'string' || (extendsValue?.length ?? 0) > 0) {
+  if (ambiguousOptions || typeof extendsValue === 'string' || (extendsValue?.length ?? 0) > 0) {
     return result;
   }
 
   const options = parsed['compilerOptions'];
-  if (!isObject(options) || Object.hasOwn(options, 'typeRoots')) return result;
+  if (!isObject(options)) return result;
+  const types =
+    !ambiguousTypes && !Object.hasOwn(options, 'typeRoots') ? options['types'] : undefined;
+  const aliases =
+    ambiguousAliases || Object.hasOwn(parsed, 'references') ? undefined : readAliases(options);
+  return {
+    ...result,
+    ...(isStringArray(types) ? { types } : {}),
+    ...(aliases === undefined ? {} : { aliases }),
+  };
+}
 
-  const types = options['types'];
-  return isStringArray(types) ? { ...result, types } : result;
+function readAliases(options: Record<string, unknown>): TypeScriptAliases | undefined {
+  const moduleKind = options['module'];
+  const resolution = options['moduleResolution'];
+  if (
+    typeof moduleKind !== 'string' ||
+    moduleKind.toLowerCase() !== 'commonjs' ||
+    (resolution !== undefined &&
+      (typeof resolution !== 'string' || !['node', 'node10'].includes(resolution.toLowerCase()))) ||
+    ['moduleSuffixes', 'rootDirs', 'noResolve'].some((key) => Object.hasOwn(options, key))
+  )
+    return undefined;
+
+  const baseUrl = options['baseUrl'];
+  const rawPaths = options['paths'];
+  if (
+    (baseUrl !== undefined && typeof baseUrl !== 'string') ||
+    (rawPaths !== undefined && !isObject(rawPaths))
+  )
+    return undefined;
+  if (baseUrl === undefined && rawPaths === undefined) return undefined;
+
+  const paths = new Map<string, readonly string[]>();
+  for (const [pattern, targets] of Object.entries(rawPaths ?? {})) {
+    if (
+      !isStringArray(targets) ||
+      pattern.split('*').length > 2 ||
+      targets.some((target) => target.split('*').length > 2)
+    )
+      return undefined;
+    paths.set(pattern, targets);
+  }
+  return { ...(baseUrl === undefined ? {} : { baseUrl }), paths };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -77,7 +123,12 @@ function isStringArray(value: unknown): value is readonly string[] {
  * Leave JSON.parse in charge of JSON grammar, and remove only comment text and an eligible
  * trailing comma. Track relevant decoded keys before JSON.parse can collapse duplicates.
  */
-function stripJsoncTrivia(text: string): { json: string; ambiguousTypes: boolean } {
+function stripJsoncTrivia(text: string): {
+  json: string;
+  ambiguousOptions: boolean;
+  ambiguousTypes: boolean;
+  ambiguousAliases: boolean;
+} {
   const chunks: string[] = [];
   let segmentStart = 0;
   let trailingComma: number | undefined;
@@ -88,6 +139,11 @@ function stripJsoncTrivia(text: string): { json: string; ambiguousTypes: boolean
   let compilerOptionsCount = 0;
   let compilerOptionsObject = false;
   let typesCount = 0;
+  const aliasKeys = new Set<string>();
+  let ambiguousAliases = false;
+  let aliasPaths = false;
+  let optionKey: string | undefined;
+  const pathKeys = new Set<string>();
   let previous: string | undefined;
 
   for (let i = 0; i < text.length; i++) {
@@ -105,12 +161,21 @@ function stripJsoncTrivia(text: string): { json: string; ambiguousTypes: boolean
     if (ch === '}' || ch === ']') {
       if (trailingComma !== undefined) chunks[trailingComma] = '';
       if (depth === 2) compilerOptionsObject = false;
+      if (depth === 3) aliasPaths = false;
       depth--;
     } else if (ch === '{' || ch === '[') {
       if (previous === undefined) rootObject = ch === '{';
       if (depth === 1 && ch === '{' && previous === ':' && rootProperty === 'compilerOptions') {
         compilerOptionsObject = true;
       }
+      if (
+        compilerOptionsObject &&
+        depth === 2 &&
+        ch === '{' &&
+        previous === ':' &&
+        optionKey === 'paths'
+      )
+        aliasPaths = true;
       depth++;
     } else if (ch === '"') {
       const end = stringEnd(text, i);
@@ -123,12 +188,17 @@ function stripJsoncTrivia(text: string): { json: string; ambiguousTypes: boolean
           } else if (rootProperty === 'compilerOptions') {
             compilerOptionsCount++;
           }
-        } else if (
-          compilerOptionsObject &&
-          depth === 2 &&
-          JSON.parse(text.slice(i, end)) === 'types'
-        ) {
-          typesCount++;
+        } else if (compilerOptionsObject && depth === 2) {
+          optionKey = JSON.parse(text.slice(i, end)) as string;
+          if (optionKey === 'types') typesCount++;
+          if (['baseUrl', 'paths', 'module', 'moduleResolution'].includes(optionKey)) {
+            if (aliasKeys.has(optionKey)) ambiguousAliases = true;
+            aliasKeys.add(optionKey);
+          }
+        } else if (aliasPaths && depth === 3) {
+          const key = JSON.parse(text.slice(i, end)) as string;
+          if (pathKeys.has(key)) ambiguousAliases = true;
+          pathKeys.add(key);
         }
       }
       i = end - 1;
@@ -144,7 +214,12 @@ function stripJsoncTrivia(text: string): { json: string; ambiguousTypes: boolean
   }
 
   chunks.push(text.slice(segmentStart));
-  return { json: chunks.join(''), ambiguousTypes: compilerOptionsCount > 1 || typesCount > 1 };
+  return {
+    json: chunks.join(''),
+    ambiguousOptions: compilerOptionsCount > 1,
+    ambiguousTypes: typesCount > 1,
+    ambiguousAliases,
+  };
 }
 
 function commentEnd(text: string, start: number, marker: '*' | '/'): number {

@@ -4,6 +4,7 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
+import { parseRootTsconfig } from '../config/readRootTsconfig.js';
 import { compareStrings, evidencePath } from '../core/evidence.js';
 import {
   loadPackageScope,
@@ -42,6 +43,7 @@ export type TypeScriptInputs = {
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
   readonly coveredSources: readonly string[];
+  readonly scopedAliasResolution: boolean;
   readonly fileDigests: ReadonlyMap<string, string>;
   readonly inputSha256: string;
   readonly verifyRoot: () => Promise<void>;
@@ -106,6 +108,8 @@ export async function readTypeScriptInputs(
   const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
   const configBytes = await readCompilerConfig(project);
   fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
+  const rootConfig = parseRootTsconfig(configBytes);
+  const scopedAliasResolution = rootConfig.kind === 'usable' && rootConfig.aliases !== undefined;
 
   const ownership = new Map([[project, true]]);
   async function belongsToRoot(directory: string): Promise<boolean> {
@@ -121,12 +125,14 @@ export async function readTypeScriptInputs(
   const sources: string[] = [];
   const coveredSources: string[] = [];
   for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
-    if (!isTypeScriptSource(file)) continue;
-    if (!(await belongsToRoot(dirname(file)))) continue;
+    const typeScript = isTypeScriptSource(file);
+    if (!typeScript && !(scopedAliasResolution && /\.(?:[cm]?js|jsx)$/u.test(file))) continue;
+    const owned = await belongsToRoot(dirname(file));
+    if (!owned && !scopedAliasResolution) continue;
     coveredSources.push(file);
     const bytes = await readRegularFile(file);
     fileDigests.set(file, sha256(bytes));
-    if (!isTypeScriptDeclaration(file)) {
+    if (owned && typeScript && !isTypeScriptDeclaration(file)) {
       sources.push(file);
       inspectSource?.(evidencePath(project, file), bytes, manifest.packageType);
     }
@@ -151,6 +157,7 @@ export async function readTypeScriptInputs(
     configBytes,
     sources,
     coveredSources,
+    scopedAliasResolution,
     fileDigests,
     inputSha256: sha256(JSON.stringify(entries)),
     verifyRoot,

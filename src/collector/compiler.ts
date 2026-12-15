@@ -148,12 +148,10 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
 
 const unsupportedOptions = [
   'allowJs',
-  'baseUrl',
   'checkJs',
   'customConditions',
   'moduleSuffixes',
   'noResolve',
-  'paths',
   'plugins',
   'preserveSymlinks',
   'resolvePackageJsonExports',
@@ -230,7 +228,7 @@ function scopedConfigHost(api: Compiler, project: string): TypeScript.ParseConfi
 
 export async function openCompilerProgram(
   project: string,
-  inputs?: Pick<TypeScriptInputs, 'configBytes' | 'fileDigests'>,
+  inputs?: Pick<TypeScriptInputs, 'configBytes' | 'fileDigests' | 'scopedAliasResolution'>,
 ): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
@@ -267,12 +265,25 @@ export async function openCompilerProgram(
     filename,
   );
   failDiagnostic(api, parsed.errors);
+  const { module: moduleKind, moduleResolution } = parsed.options;
+  const node16 =
+    moduleKind === api.ModuleKind.Node16 &&
+    (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.Node16);
+  const commonjs =
+    moduleKind === api.ModuleKind.CommonJS &&
+    (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.Node10);
+  if (!node16 && !commonjs) {
+    throw new Error(
+      'Set tsconfig.json module to Node16 or CommonJS with matching Node16 or node resolution',
+    );
+  }
   if (
-    parsed.options.module !== api.ModuleKind.Node16 ||
-    (parsed.options.moduleResolution !== undefined &&
-      parsed.options.moduleResolution !== api.ModuleResolutionKind.Node16)
+    (parsed.options.baseUrl !== undefined || parsed.options.paths !== undefined) &&
+    inputs?.scopedAliasResolution !== true
   ) {
-    throw new Error('Set tsconfig.json module to Node16 and use Node16 module resolution');
+    throw new Error(
+      'Use baseUrl and paths with a supported standalone CommonJS config and Node resolution',
+    );
   }
   if (parsed.fileNames.length === 0) throw new Error('Root tsconfig.json selected no source files');
   for (const file of parsed.fileNames) assertProjectSource(project, file);
@@ -289,10 +300,23 @@ export async function openCompilerProgram(
     return isInside(project, realpathSync(directory));
   }
 
+  function inNodeModules(file: string): boolean {
+    return relative(project, file).split(sep).includes('node_modules');
+  }
+
+  function canRead(file: string): boolean {
+    return (
+      isInside(project, file) &&
+      (inputs?.scopedAliasResolution !== true ||
+        inNodeModules(file) ||
+        inputs.fileDigests.has(file))
+    );
+  }
+
   host.getCurrentDirectory = () => project;
   host.fileExists = (name) => {
     const file = resolve(project, name);
-    return isInside(project, file) && api.sys.fileExists(file);
+    return canRead(file) && api.sys.fileExists(file);
   };
   host.directoryExists = (name) => localDirectory(resolve(project, name));
   host.getDirectories = (name) => {
@@ -301,10 +325,13 @@ export async function openCompilerProgram(
   };
   host.readFile = (filename) => {
     const file = resolve(project, filename);
-    if (!isInside(project, file)) return undefined;
+    if (!canRead(file)) return undefined;
     try {
-      const inModules = relative(project, file).split(sep).includes('node_modules');
-      if (!/\.(?:[cm]?ts|tsx)$/u.test(file) || inModules) {
+      if (
+        inNodeModules(file) ||
+        (!/\.(?:[cm]?ts|tsx)$/u.test(file) &&
+          !(inputs?.scopedAliasResolution === true && /\.(?:[cm]?js|jsx)$/u.test(file)))
+      ) {
         if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;
         return compilerReadFile(file);
       }
@@ -332,7 +359,14 @@ export async function openCompilerProgram(
   };
   const program = api.createProgram({ rootNames: parsed.fileNames, options: parsed.options, host });
   if (readFailure !== undefined) throw readFailure;
-  failDiagnostic(api, program.getOptionsDiagnostics());
+  const optionDiagnostics = program.getOptionsDiagnostics();
+  // TypeScript resolves paths from the config directory even when TS5090 flags a bare target.
+  failDiagnostic(
+    api,
+    inputs?.scopedAliasResolution === true && parsed.options.baseUrl === undefined
+      ? optionDiagnostics.filter(({ code }) => code !== 5090)
+      : optionDiagnostics,
+  );
   for (const file of program.getSourceFiles()) {
     if (
       !program.isSourceFileFromExternalLibrary(file) &&

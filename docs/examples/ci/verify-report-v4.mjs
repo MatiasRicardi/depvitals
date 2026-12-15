@@ -29,7 +29,7 @@ const fixedExcludedDirectories = [
 const evidenceKindOrder = ['source', 'script', 'config', 'typescript-resolution'];
 const referenceOrder = ['import', 'export-from', 'dynamic-import', 'require'];
 const scriptViaOrder = ['direct', 'mapping', 'runner', 'node-preload'];
-const detectorOrder = ['eslint', 'jest', 'typescript'];
+const detectorOrder = ['eslint', 'jest', 'typescript', 'nodemon'];
 const noticeOrder = [
   'no-supported-sources',
   'nested-package-inputs',
@@ -92,6 +92,9 @@ function verifyEvidenceOwnership(pkg, verifyTypeScriptEvidence) {
     }
     if (evidence.kind !== 'config') continue;
     if (!declared) throw new Error('Config evidence requires a package declaration.');
+    if (evidence.detector === 'nodemon' && evidence.value !== pkg.name) {
+      throw new Error('Nodemon executable disagrees with its owning package.');
+    }
     if (evidence.detector === 'typescript') {
       // Draft 7 has already checked the pointer and its corresponding selector grammar.
       const owner = evidence.pointer.startsWith('/compilerOptions/types/')

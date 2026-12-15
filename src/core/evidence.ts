@@ -49,7 +49,7 @@ export type ScriptEvidence = {
   /** Script-wide accepted external candidate ordinal, before declaration filtering. */
   occurrence: number;
 };
-export const CONFIG_DETECTORS = ['eslint', 'jest', 'typescript'] as const;
+export const CONFIG_DETECTORS = ['eslint', 'jest', 'typescript', 'nodemon'] as const;
 export type ConfigEvidence = {
   kind: 'config';
   file: string;

@@ -451,11 +451,14 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     JSON.stringify({
       ...JSON.parse(cleanManifest),
       type: 'module',
-      scripts: { postinstall: manifest.scripts.postinstall },
+      scripts: { postinstall: manifest.scripts.postinstall, dev: 'nodemon' },
+      nodemonConfig: { exec: 'ts-node typed.ts' },
       dependencies: { 'fixture-types': '1', 'vue-runtime': '1' },
       devDependencies: {
         ...JSON.parse(cleanManifest).devDependencies,
         '@types/fixture-types': '1',
+        nodemon: '1',
+        'ts-node': '1',
         ajv: '6.15.0',
         typescript: '5.9.3',
       },
@@ -516,6 +519,18 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
             ({ kind, file }) =>
               kind === 'source' && file === '.github/depvitals/verify-report-v4.mjs',
           ),
+    );
+    check(
+      `live v4 scan ${name} records the Nodemon executable`,
+      isDeepStrictEqual(report.packages.find(({ name: pkg }) => pkg === 'ts-node')?.evidence, [
+        {
+          kind: 'config',
+          file: 'package.json',
+          pointer: '/nodemonConfig/exec',
+          value: 'ts-node',
+          detector: 'nodemon',
+        },
+      ]),
     );
     check(`live default consumer rejects v4 ${name}`, verify(paths).status === 2);
     if (name === 'clean') {

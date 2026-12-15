@@ -47,6 +47,7 @@ import {
   compareEvidence,
   compareStrings,
   jsonPointer,
+  type ConfigOccurrence,
   type ScriptEvidence,
 } from '../core/evidence.js';
 
@@ -403,6 +404,50 @@ export type PackageScriptOccurrence = {
   readonly packageName: string;
   readonly evidence: ScriptEvidence;
 };
+
+/** A direct, unoverridden Nodemon script can select the manifest's inert exec command. */
+export function collectNodemonExecUsage(
+  scripts: Readonly<Record<string, string>>,
+  config: unknown,
+  rootEntries: readonly string[],
+  declared: ReadonlySet<string>,
+): readonly ConfigOccurrence[] {
+  if (
+    !declared.has('nodemon') ||
+    rootEntries.includes('nodemon.json') ||
+    !Object.values(scripts).some((script) => {
+      // A preceding command can change the working directory or shell state.
+      const first = splitSegments(script).find(
+        ({ tokens, unsupported }) => unsupported || tokens.length > 0,
+      );
+      if (first === undefined || first.unsupported) return false;
+      const command = skipLeadingAssignments(first.tokens);
+      return (
+        command.length === 1 && command[0]?.value === 'nodemon' && !command[0].hasParameterExpansion
+      );
+    })
+  )
+    return [];
+  if (config === null || typeof config !== 'object' || !Object.hasOwn(config, 'exec')) return [];
+  const exec = (config as Record<string, unknown>)['exec'];
+  if (typeof exec !== 'string') return [];
+  return collectScriptCandidates(exec, declared).flatMap(({ packageName, via }) =>
+    via === 'direct' && declared.has(packageName)
+      ? [
+          {
+            packageName,
+            evidence: {
+              kind: 'config',
+              file: 'package.json',
+              pointer: '/nodemonConfig/exec',
+              value: packageName,
+              detector: 'nodemon',
+            },
+          },
+        ]
+      : [],
+  );
+}
 
 type ScriptCandidate = {
   readonly packageName: string;
