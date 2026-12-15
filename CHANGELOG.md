@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1]
+
+### Fixed
+
+- Recognize supported TypeScript `baseUrl` and `paths` imports that resolve to local
+  source in standalone CommonJS projects.
+- Credit declared executables from `nodemonConfig.exec` when a bare Nodemon script
+  uses the manifest configuration.
+- Support standalone CommonJS with Node resolution in the optional TypeScript
+  collector, including projects with `baseUrl` or `paths`.
+
 ## [0.8.0]
 
 ### Added
@@ -282,7 +293,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.0...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.1...main
+[0.8.1]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.0...v0.8.1
 [0.8.0]: docs/releases/v0.8.0.md
 [0.7.0]: docs/releases/v0.7.0.md
 [0.6.1]: docs/releases/v0.6.1.md

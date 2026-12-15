@@ -174,7 +174,7 @@ shows the same behavior for both Node and Chrome types in a public project.
 
 The explicit workflow can credit a declared `@types` package when the selected project's
 TypeScript compiler resolves a supported source reference to that declaration. It requires
-project-local TypeScript **5.9.3** and a supported standalone root `tsconfig.json` using Node16.
+project-local TypeScript **5.9.3** and a supported standalone root `tsconfig.json` using Node16 or CommonJS with Node resolution.
 Generate the artifact with `depvitals-collect-typescript`, then pass its path to a scan or
 explanation with `--typescript-evidence`. Run the collector on a project and compiler you trust.
 Regenerate the artifact after changes to covered inputs, the compiler or the installed dependency tree.
@@ -182,11 +182,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For default report v3 with Vue support, install DepVitals v0.8.0 once published and commit
+For default report v3, install DepVitals v0.8.1 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.1
 ```
 
 Add this entry to `scripts` in `package.json`:

@@ -274,11 +274,20 @@
                       "type": "string"
                     },
                     "detector": {
-                      "enum": ["eslint", "jest", "typescript"]
+                      "enum": ["eslint", "jest", "typescript", "nodemon"]
                     }
                   },
                   "additionalProperties": true,
                   "allOf": [
+                    {
+                      "if": { "properties": { "detector": { "const": "nodemon" } } },
+                      "then": {
+                        "properties": {
+                          "file": { "const": "package.json" },
+                          "pointer": { "const": "/nodemonConfig/exec" }
+                        }
+                      }
+                    },
                     {
                       "if": {
                         "properties": {

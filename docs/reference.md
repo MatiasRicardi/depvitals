@@ -302,6 +302,16 @@ The selected root is validated before manifest or detector reads. Root and requi
 
 For source-mode purposes, `.mjs`/`.mts` are modules and `.cjs`/`.cts` are scripts. An explicit nearest `type: "module"` or `type: "commonjs"` controls `.js`; a child manifest without `type` starts its own ambiguous scope. For ambiguous `.js`, bounded static detection recognizes static imports/exports, `import.meta` and supported unambiguous top-level `await` operands, including awaited regexes. Dynamic import alone is not a module signal. This follows the selected subset of [Node syntax detection](https://nodejs.org/download/release/v22.23.3/docs/api/packages.html#syntax-detection), enabled by default since Node 22.7.0. JSX/TypeScript extensions retain the existing explicit package-type policy. Detection is not a universal Node resolver: it does not model runtime flags or lexical redeclarations of CommonJS wrapper names. Calls, indexing, tags, unary `+`/`-` and flag-like identifier divisors (for example, the `g` in `await / value /g`) remain script-compatible absent a separate module signal. Without a flag-like divisor, binary continuations such as `===` after an awaited regex establish module grammar. This bounded choice does not resolve bindings to decide between otherwise ambiguous expressions. Source is read once; ambiguous `.js` gets a lexical probe and a definitive extraction, without execution or catch-and-retry on lexical failures.
 
+### Local TypeScript specifiers
+
+For a standalone CommonJS root `tsconfig.json` with Node resolution, the
+default scan recognizes bare imports and re-exports that match a local
+`baseUrl` or `paths` target. Exact mappings take precedence over single-star
+mappings. Directory indexes and common JavaScript-to-TypeScript extension
+substitutions are supported. Candidates must already be in ordinary source
+discovery. Inherited configs, nested package source, CommonJS `require()`,
+Vue scripts and runtime alias setup are outside this rule.
+
 ### Vue single-file components
 
 DepVitals reads top-level inline `<script>` and `<script setup>` blocks with absent, `js` or
@@ -312,11 +322,11 @@ no dependency evidence. A malformed boundary or supported script that cannot be 
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The default below selects the v0.8.0 npm release once available.
+before publication. The default below selects the v0.8.1 npm release once available.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.0}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.1}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -347,6 +357,14 @@ These examples describe supported recognition, not execution of the source:
 - In an ambiguous `.js`, `var await = 4, g = 2; await / require('real') /g;` keeps real division evidence. In contrast, `await /require('fake')/ === 1;` is an unambiguous awaited regex and contributes no fake call. Explicit/nearest package type and extension rules still take precedence.
 - A regex statement on the next line after a semicolon-free TypeScript `import fs = require('node:fs')` stays inert. The same holds after a completed uninitialized variable declaration such as `let value` or `let value: number`. Division in an initializer still supplies evidence from a real call.
 - In a class method, `return this.#return / require('demo-pkg') / 2;` includes the real `require`. Private member names can match keywords without changing the division boundary.
+
+## Nodemon manifest configuration
+
+If the selected manifest declares Nodemon and a script consists of a bare
+`nodemon` command, DepVitals can credit a directly named, declared executable
+in `nodemonConfig.exec`. A root `nodemon.json` takes precedence. For example,
+`"exec": "ts-node src/index.ts"` credits `ts-node` and the explanation points
+to `package.json#/nodemonConfig/exec`. Commands are scanned as static text.
 
 ## Script commands
 
@@ -563,8 +581,11 @@ run the scan and explanations separately.
 ## Compiler-backed TypeScript evidence in v0.8.0
 
 Use a project-local TypeScript **5.9.3** in a supported npm or pnpm `node_modules` layout.
-The collector requires a standalone root `tsconfig.json` with `"module": "Node16"` and Node16
-resolution, which TypeScript can infer. See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
+The collector requires a standalone root `tsconfig.json` with Node16 module and
+resolution or CommonJS with Node resolution (`node` or `node10`). TypeScript
+can infer the matching resolution. With supported CommonJS configs, `baseUrl` and
+`paths` resolve against the discovered local files and installed declarations.
+Local JavaScript candidates also enter the artifact fingerprint in that mode. See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
 before setting up the workflow. The default v3 path remains available for other configurations.
 
 The collector supports static imports, re-exports, external import-equals and eligible runtime

@@ -123,6 +123,11 @@ A package retains all four declaration memberships, status, dependency exclusion
 
 In scan mode, `query` is null. In explanation mode, exactly one package and its visible findings/counts are reported, with `{ "packageName": "...", "known": true }` or false. An absent valid query is a completed unknown record; exclusion-only names are known. Unrelated findings are omitted, but unrelated retained-input errors still prevent completion of the scan.
 
+For reports produced by DepVitals 0.8.1 or later, v3 and v4 config evidence also supports
+detector `nodemon`, after `typescript` in detector order. The file is `package.json`,
+the pointer is `/nodemonConfig/exec` and the value matches the declared owning
+package name. Update schema and verifier together when adopting this producer.
+
 Consumers should ignore unknown object properties. In addition to schema validation, check that counts equal corresponding visible array lengths, packages agree with findings/status, query identity matches its single record and all prescribed sorting/identity rules hold. Schema validation alone cannot prove these relationships or the correctness of source locations.
 
 ## Ordering and duplicate identity

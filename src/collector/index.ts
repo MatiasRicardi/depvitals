@@ -25,7 +25,7 @@ const help = [
   '',
   usage,
   '',
-  `Requires project-local TypeScript ${supportedVersion} and a standalone root tsconfig.json using Node16.`,
+  `Requires project-local TypeScript ${supportedVersion} and a standalone root tsconfig.json using Node16 or CommonJS with Node resolution.`,
   'Run this command against a project and compiler you trust.',
   '',
   '  -h, --help     Show help',

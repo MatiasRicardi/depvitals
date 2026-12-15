@@ -14,8 +14,7 @@
  * It deliberately does not:
  * - decide whether a dependency is misplaced, a misconfigured peer/optional, or a scoped
  *   dependency (that belongs to later releases);
- * - resolve specifiers against `node_modules`, `tsconfig` `paths`, `package.json#imports` or
- *   bundler aliases (Step 10 only classifies a raw specifier);
+ * - resolve specifiers against `node_modules`, `package.json#imports` or bundler aliases;
  * - render terminal output, JSON, evidence or confidence (that belongs to later steps);
  * - execute or import any analyzed source, run package scripts, or mutate the analyzed project;
  * - consult the network or the npm registry.
@@ -65,6 +64,7 @@ import {
   type PositionedModuleSpecifierOccurrence,
 } from '../scanner/moduleSpecifiers.js';
 import { classifyPackageSpecifier, isPackageSelfReference } from '../scanner/packageSpecifier.js';
+import { createTypeScriptAliasCheck } from '../scanner/typescriptAliases.js';
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
 import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
@@ -241,6 +241,7 @@ export async function analyzeProjectDetailed(
     config.ignorePaths,
     context.configEvidence,
     typescriptEvidence,
+    context.typescriptAliases,
   );
   const artifact = typescriptEvidence?.artifact;
   const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
@@ -379,6 +380,7 @@ async function collectUsage(
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
   typescriptEvidence?: ScanContext['typescriptEvidence'],
+  typescriptAliases?: ScanContext['typescriptAliases'],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -389,6 +391,11 @@ async function collectUsage(
   const sourceFiles = await discoverSourceFiles(manifest.root, {
     ignorePaths,
   });
+
+  const isTypeScriptAlias =
+    typescriptAliases === undefined
+      ? undefined
+      : createTypeScriptAliasCheck(manifest.root, sourceFiles, typescriptAliases);
 
   // External package roots referenced by source files, collapsed to their package root.
   const sourceUsedNames = new Set<string>();
@@ -413,8 +420,8 @@ async function collectUsage(
     const relativeFile = evidencePath(manifest.root, file);
     const verifySource =
       typescriptEvidence !== undefined &&
-      nodeScope?.nested === false &&
-      isTypeScriptSource(relativeFile)
+      ((nodeScope?.nested === false && isTypeScriptSource(relativeFile)) ||
+        (typescriptAliases !== undefined && !isVue))
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);
@@ -432,6 +439,13 @@ async function collectUsage(
       const classified = classifyPackageSpecifier(specifier);
 
       if (classified.kind === 'external') {
+        if (
+          !scope.nested &&
+          isTypeScriptSource(relativeFile) &&
+          occurrence.kind !== 'require' &&
+          isTypeScriptAlias?.(specifier) === true
+        )
+          continue;
         sourceUsedNames.add(classified.packageName);
         add(classified.packageName, {
           kind: 'source',
