@@ -65,7 +65,7 @@ export function createTypeScriptAliasCheck(
     return isAbsolute(fromRoot) || fromRoot.split(sep)[0] === '..' ? undefined : resolved;
   }
 
-  const base = localPath(root, aliases.baseUrl || '.');
+  const base = localPath(root, aliases.baseUrl ?? '.');
   if (base === undefined) return () => false;
   const baseDirectory = base;
 
