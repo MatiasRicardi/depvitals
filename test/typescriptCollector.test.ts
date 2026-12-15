@@ -242,6 +242,48 @@ describe('v0.8.1 configuration usage', () => {
     });
   });
 
+  it('checks every alias target for TypeScript and declarations before implicit JavaScript', async () => {
+    await project(async (root) => {
+      await write(root, 'package.json', '{}');
+      await write(
+        root,
+        'main.ts',
+        'import "local"; import "external"; import "exact"; import "javascript";',
+      );
+      await write(root, 'nested/package.json', '{"name":"nested"}');
+      await write(root, 'nested/local.js', 'module.exports = {};');
+      await write(root, 'nested/model/index.d.ts', 'export {};');
+      await write(root, 'src/model.ts', 'export {};');
+      await write(root, 'src/fallback.js', 'module.exports = {};');
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: {
+            module: 'commonjs',
+            moduleResolution: 'node',
+            baseUrl: '.',
+            paths: {
+              local: ['nested/local', 'src/model'],
+              external: ['src/fallback', 'nested/model'],
+              exact: ['nested/local.js', 'src/model'],
+              javascript: ['src/fallback', 'src/absent'],
+            },
+          },
+        }),
+      );
+      const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+        encoding: 'utf8',
+        timeout: 10000,
+      });
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+        findings: { missingDependencies: ['exact', 'external'] },
+      });
+    });
+  });
+
   it('resolves local aliases and attributes CommonJS declarations through the opt-in scan', async () => {
     await project(async (root, scratch) => {
       await write(root, 'package.json', manifest);

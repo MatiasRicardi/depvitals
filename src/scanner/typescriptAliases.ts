@@ -1,5 +1,6 @@
 import { extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import type { TypeScriptAliases } from '../config/readRootTsconfig.js';
+import { isTypeScriptSource } from './sourceFiles.js';
 
 const suffixes = ['.ts', '.tsx', '.d.ts', '.js', '.jsx'];
 const jsxSuffixes = ['.tsx', '.ts', '.d.ts', '.jsx', '.js'];
@@ -69,7 +70,11 @@ export function createTypeScriptAliasCheck(
   if (base === undefined) return () => false;
   const baseDirectory = base;
 
-  function resolveTarget(target: string, explicit: boolean): boolean | undefined {
+  function resolveTarget(
+    target: string,
+    explicit: boolean,
+    typeScriptPass: boolean,
+  ): boolean | undefined {
     const file = localPath(baseDirectory, target);
     // Do not probe the filesystem outside the scan. A later target cannot prove locality.
     if (file === undefined) return false;
@@ -81,28 +86,43 @@ export function createTypeScriptAliasCheck(
     }
     const stem = extension === '' ? file : file.slice(0, -extension.length);
     for (const suffix of replacements ?? []) {
+      if (isTypeScriptSource(suffix) !== typeScriptPass) continue;
       const candidate = files.get(stem + suffix);
       if (candidate !== undefined) return candidate;
     }
     for (const suffix of suffixes) {
+      if (isTypeScriptSource(suffix) !== typeScriptPass) continue;
       const candidate = files.get(file + suffix);
       if (candidate !== undefined) return candidate;
     }
     for (const suffix of suffixes) {
+      if (isTypeScriptSource(suffix) !== typeScriptPass) continue;
       const candidate = files.get(join(file, 'index' + suffix));
       if (candidate !== undefined) return candidate;
     }
     return undefined;
   }
 
-  return (specifier) => {
-    const targets = aliases.paths === undefined ? undefined : mapTargets(specifier, aliases.paths);
-    if (targets === undefined)
-      return aliases.baseUrl !== undefined && resolveTarget(specifier, false) === true;
+  function resolveTargets(
+    targets: readonly string[],
+    explicit: boolean,
+    typeScriptPass: boolean,
+  ): boolean | undefined {
     for (const target of targets) {
-      const resolved = resolveTarget(target, true);
+      const resolved = resolveTarget(target, explicit, typeScriptPass);
       if (resolved !== undefined) return resolved;
     }
-    return false;
+    return undefined;
+  }
+
+  return (specifier) => {
+    const mapped = aliases.paths === undefined ? undefined : mapTargets(specifier, aliases.paths);
+    if (mapped === undefined && aliases.baseUrl === undefined) return false;
+    const targets = mapped ?? [specifier];
+    const explicit = mapped !== undefined;
+    // Node10 checks TypeScript and declarations across the entire mapping before implicit JS.
+    return (
+      resolveTargets(targets, explicit, true) ?? resolveTargets(targets, explicit, false) ?? false
+    );
   };
 }
