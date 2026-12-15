@@ -362,9 +362,11 @@ These examples describe supported recognition, not execution of the source:
 
 ## Nodemon manifest configuration
 
-If the selected manifest declares Nodemon and a script consists of a bare
+If the selected manifest declares Nodemon and a script starts with a bare
 `nodemon` command, DepVitals can credit a directly named, declared executable
-in `nodemonConfig.exec`. A root `nodemon.json` takes precedence. For example,
+in `nodemonConfig.exec`. Leading assignments and comments are supported.
+Earlier commands such as `cd child` leave the configuration uncertain.
+A root `nodemon.json` takes precedence. For example,
 `"exec": "ts-node src/index.ts"` credits `ts-node` and the explanation points
 to `package.json#/nodemonConfig/exec`. Commands are scanned as static text.
 

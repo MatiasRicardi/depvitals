@@ -119,6 +119,44 @@ describe('v0.8.1 configuration usage', () => {
   });
 
   it.each([
+    ['cd child && nodemon', false],
+    ['. ./setup.sh; nodemon', false],
+    ['# run from root\nNODE_ENV=development nodemon # use manifest config', true],
+  ] as const)(
+    'attributes root Nodemon config only from the initial command: %s',
+    async (script, used) => {
+      await project(async (root) => {
+        await write(
+          root,
+          'package.json',
+          JSON.stringify({
+            devDependencies: { nodemon: '1', 'ts-node': '1' },
+            scripts: { dev: script },
+            nodemonConfig: { exec: 'ts-node index.ts' },
+          }),
+        );
+        await write(root, 'child/nodemon.json', '{"exec":"node index.js"}');
+        const result = spawnSync(process.execPath, [cli, root, '--format', 'json'], {
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(used ? 0 : 1);
+        expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+          findings: { unusedDevDependencies: used ? [] : ['ts-node'] },
+          packages: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'ts-node',
+              status: used ? 'used' : 'unused',
+              evidence: used ? [expect.objectContaining({ detector: 'nodemon' })] : [],
+            }),
+          ]) as unknown,
+        });
+      });
+    },
+  );
+
+  it.each([
     ['JSX to TS', './src/view.jsx', 'src/view.ts', undefined, false],
     ['JSX to JS', './src/view.jsx', 'src/view.js', undefined, false],
     ['TS to declaration', './src/view.ts', 'src/view.d.ts', undefined, false],

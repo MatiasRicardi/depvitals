@@ -415,17 +415,17 @@ export function collectNodemonExecUsage(
   if (
     !declared.has('nodemon') ||
     rootEntries.includes('nodemon.json') ||
-    !Object.values(scripts).some((script) =>
-      splitSegments(script).some(({ tokens, unsupported }) => {
-        if (unsupported) return false;
-        const command = skipLeadingAssignments(tokens);
-        return (
-          command.length === 1 &&
-          command[0]?.value === 'nodemon' &&
-          !command[0].hasParameterExpansion
-        );
-      }),
-    )
+    !Object.values(scripts).some((script) => {
+      // A preceding command can change the working directory or shell state.
+      const first = splitSegments(script).find(
+        ({ tokens, unsupported }) => unsupported || tokens.length > 0,
+      );
+      if (first === undefined || first.unsupported) return false;
+      const command = skipLeadingAssignments(first.tokens);
+      return (
+        command.length === 1 && command[0]?.value === 'nodemon' && !command[0].hasParameterExpansion
+      );
+    })
   )
     return [];
   if (config === null || typeof config !== 'object' || !Object.hasOwn(config, 'exec')) return [];
