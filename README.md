@@ -154,6 +154,10 @@ import. See the [Vue walkthrough and supported syntax](https://github.com/Matias
 
 ## TypeScript type declarations
 
+An unused `@types` finding means the scan found no supported evidence. The default
+scan does not run the compiler. Your build may depend on declarations through globals
+or other packages. Run the project's type check and build before removing declarations.
+
 An eligible root `tsconfig.json` with `"types": ["node"]` in `compilerOptions` credits
 a declared `@types/node` when the manifest leaves the bare `node` package undeclared.
 A scan omits the credited package from its unused findings. An explanation shows the
@@ -175,6 +179,8 @@ shows the same behavior for both Node and Chrome types in a public project.
 The explicit workflow can credit a declared `@types` package when the selected project's
 TypeScript compiler resolves a supported source reference to that declaration. It requires
 project-local TypeScript **5.9.3** and a supported standalone root `tsconfig.json` using Node16 or CommonJS with Node resolution.
+From v0.8.2, both modes accept `allowJs`. The collector includes JavaScript inputs in
+the fingerprint and attributes declarations from supported TypeScript references.
 Generate the artifact with `depvitals-collect-typescript`, then pass its path to a scan or
 explanation with `--typescript-evidence`. Run the collector on a project and compiler you trust.
 Regenerate the artifact after changes to covered inputs, the compiler or the installed dependency tree.
@@ -182,11 +188,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For default report v3, install DepVitals v0.8.1 once published and commit
+For default report v3, install DepVitals v0.8.2 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.1
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.2
 ```
 
 Add this entry to `scripts` in `package.json`:

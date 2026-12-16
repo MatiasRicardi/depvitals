@@ -149,7 +149,11 @@ async function runScan(
               },
               version,
             )
-          : formatTerminalReport(result, detailed.diagnostics),
+          : formatTerminalReport(
+              result,
+              detailed.diagnostics,
+              detailed.typescriptResolution !== undefined,
+            ),
       stderr: '',
     };
   } catch (error) {

@@ -38,7 +38,7 @@ export type BoundTypeScriptEvidence = {
   readonly artifact: TypeScriptEvidence;
   readonly projectInputs: Pick<
     TypeScriptInputs,
-    'manifest' | 'rawManifest' | 'policy' | 'rootEntries' | 'configBytes'
+    'manifest' | 'rawManifest' | 'policy' | 'rootEntries' | 'configBytes' | 'coverJavaScript'
   >;
   readonly verifySource: (file: string, bytes: Buffer) => void;
   readonly verifySourceInventory: (files: ReadonlySet<string>) => void;
@@ -188,6 +188,7 @@ export async function readBoundTypeScriptEvidence(
         policy: inputs.policy,
         rootEntries: inputs.rootEntries,
         configBytes: inputs.configBytes,
+        coverJavaScript: inputs.coverJavaScript,
       },
       verifySource(file, bytes) {
         if (sourceDigests.get(file) !== sha256(bytes)) {

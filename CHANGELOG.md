@@ -7,6 +7,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.2]
+
+### Fixed
+
+- Accept `allowJs` in supported TypeScript collector projects and invalidate
+  evidence when discovered JavaScript inputs change.
+- Clarify unused `@types` findings in terminal scans so users can check build
+  requirements before removing declarations.
+
 ## [0.8.1]
 
 ### Fixed
@@ -293,7 +302,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.1...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.2...main
+[0.8.2]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.0...v0.8.1
 [0.8.0]: docs/releases/v0.8.0.md
 [0.7.0]: docs/releases/v0.7.0.md

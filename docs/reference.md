@@ -324,11 +324,11 @@ no dependency evidence. A malformed boundary or supported script that cannot be 
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The default below selects the v0.8.1 npm release once available.
+before publication. The default below selects the v0.8.2 npm release once available.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.1}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.2}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -589,13 +589,24 @@ The collector requires a standalone root `tsconfig.json` with Node16 module and
 resolution or CommonJS with Node resolution (`node` or `node10`). TypeScript
 can infer the matching resolution. With supported CommonJS configs, `baseUrl` and
 `paths` resolve against the discovered local files and installed declarations.
-Local JavaScript candidates also enter the artifact fingerprint in that mode. See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
+Local JavaScript candidates enter the artifact fingerprint in that mode. From v0.8.2,
+`allowJs: true` also enables this coverage in either module mode without aliases.
+The fingerprint covers discovered `.js`, `.jsx`, `.mjs` and `.cjs` files even outside
+the compiler's include patterns. JavaScript participates in the compiler program
+according to the project config. Its own imports still use ordinary scan evidence.
+See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
 before setting up the workflow. The default v3 path remains available for other configurations.
 
 The collector supports static imports, re-exports, external import-equals and eligible runtime
 references to the Node `process` global in root-owned `.ts`, `.tsx`, `.mts` and `.cts` source.
 An exact declared `@types` package must own the compiler-resolved declaration. Bundled declarations,
 implicit visibility and unresolved or ambiguous references supply no compiler-backed evidence.
+For example, use of `Buffer` alone or a type referenced only by another declaration
+can still leave a required package in the unused findings. The terminal scan flags
+this limitation for unused `@types` packages. Verify the project type check and build
+before removing a package. For a confirmed requirement outside the supported evidence,
+`ignoreDependencies` can suppress the exact package finding without claiming usage.
+
 Local declarations can be part of the fingerprint. Vue uses ordinary source evidence.
 
 The standalone collector loads the project's installed compiler. Use a project and compiler you
@@ -608,6 +619,12 @@ changing dependencies. The installed dependency tree is attested at collection t
 
 Collection exits 0 with an artifact and empty stdout and stderr on success. A failed collection
 prints a diagnostic and exits 1. Missing, invalid or stale scan evidence exits 1 with empty stdout.
+Before replacing the artifact, the collector rechecks the covered inputs and holds
+an exclusive directory lock at `<output>.depvitals.lock` through the rename.
+If publication overlaps, the competing writer exits 1. Retry after the other collector
+finishes. If an interrupted process leaves a lock, confirm that no collector is using
+that output before removing the empty lock directory or choose a fresh output path.
+
 Use `depvitals-collect-typescript --help` to see the command syntax. The commands below use POSIX
 shells. On Windows, invoke the corresponding `.cmd` files with Windows command syntax.
 

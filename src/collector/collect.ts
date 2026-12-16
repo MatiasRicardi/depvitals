@@ -81,16 +81,21 @@ export async function collectTypeScriptDeclarations(
   const { collection, verifySources } = await collectFromInputs(
     await readTypeScriptInputs(projectRoot),
   );
-  verifySources();
+  await verifySources();
   return collection;
 }
 
 export async function collectFromInputs(
   inputs: TypeScriptInputs,
   output?: string,
-): Promise<{ collection: TypeScriptCollection; verifySources: () => void }> {
+): Promise<{ collection: TypeScriptCollection; verifySources: () => Promise<void> }> {
   const { project, manifest, sources } = inputs;
-  const { api, identity, program, verifySources } = await openCompilerProgram(project, inputs);
+  const {
+    api,
+    identity,
+    program,
+    verifySources: verifyCompilerSources,
+  } = await openCompilerProgram(project, inputs);
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
     throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
   }
@@ -210,5 +215,18 @@ export async function collectFromInputs(
 
     visit(file, file);
   }
-  return { collection: { compiler: identity, config: compilerConfigName, claims }, verifySources };
+  return {
+    collection: { compiler: identity, config: compilerConfigName, claims },
+    async verifySources() {
+      // The fingerprint also covers discovered files outside the compiler program.
+      const current = await readTypeScriptInputs(project);
+      await inputs.verifyRoot();
+      if (current.inputSha256 !== inputs.inputSha256) {
+        throw new Error(
+          'TypeScript evidence inputs changed during collection. Run the collector again.',
+        );
+      }
+      verifyCompilerSources();
+    },
+  };
 }

@@ -427,7 +427,7 @@ async function collectUsage(
     const verifySource =
       typescriptEvidence !== undefined &&
       ((nodeScope?.nested === false && isTypeScriptSource(relativeFile)) ||
-        (typescriptAliases !== undefined && !isVue))
+        (typescriptEvidence.projectInputs.coverJavaScript && !isVue))
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);
