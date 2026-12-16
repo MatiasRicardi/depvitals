@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
 import { constants, readFileSync, realpathSync } from 'node:fs';
-import { lstat, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, rename, rm, rmdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -113,8 +113,7 @@ async function writeArtifact(
   project: string,
   output: string,
   text: string,
-  inputSha256: string,
-  verifySources: () => void,
+  verifySources: () => Promise<void>,
 ): Promise<void> {
   const temporary = join(dirname(output), '.depvitals-evidence-' + randomUUID());
   const handle = await open(temporary, 'wx', 0o600);
@@ -127,15 +126,27 @@ async function writeArtifact(
       await handle.close();
     }
 
-    if ((await readTypeScriptInputs(project)).inputSha256 !== inputSha256) {
-      throw new Error(
-        'TypeScript evidence inputs changed during collection. Run the collector again.',
-      );
+    // Serialize the final snapshot check and rename across collector processes.
+    const lock = output + '.depvitals.lock';
+    try {
+      await mkdir(lock, { mode: 0o700 });
+    } catch (cause) {
+      if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST') {
+        throw new Error(
+          `TypeScript evidence output is locked: ${lock}. Retry when the other collector finishes.`,
+          { cause },
+        );
+      }
+      throw cause;
     }
-    await assertOutput(project, output);
-    verifySources();
-    await rename(temporary, output);
-    published = true;
+    try {
+      await verifySources();
+      await assertOutput(project, output);
+      await rename(temporary, output);
+      published = true;
+    } finally {
+      await rmdir(lock);
+    }
   } finally {
     if (!published) await rm(temporary, { force: true });
   }
@@ -160,7 +171,7 @@ async function runCollector(args: readonly string[]): Promise<number> {
     await assertOutput(inputs.project, output);
     const { collection, verifySources } = await collectFromInputs(inputs, output);
     const text = encodeTypeScriptEvidence(collection, inputs.inputSha256);
-    await writeArtifact(inputs.project, output, text, inputs.inputSha256, verifySources);
+    await writeArtifact(inputs.project, output, text, verifySources);
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

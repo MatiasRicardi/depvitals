@@ -23,10 +23,12 @@ import {
   typeScriptEvidenceClaimLimit,
 } from '../src/collector/artifact.js';
 import {
+  collectFromInputs,
   collectTypeScriptDeclarations,
   type TypeScriptClaim,
   type TypeScriptCollection,
 } from '../src/collector/collect.js';
+import { readTypeScriptInputs } from '../src/collector/inputs.js';
 
 const collector = fileURLToPath(new URL('../dist/collector/index.js', import.meta.url));
 const compilerPath = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
@@ -51,12 +53,17 @@ const fixtureCollection = {
 
 const previousEvidence = encodeTypeScriptEvidence(fixtureCollection, 'a'.repeat(64));
 
-function run(cwd: string, args: readonly string[], preload?: string): SpawnSyncReturns<string> {
+function run(
+  cwd: string,
+  args: readonly string[],
+  preload?: string,
+  timeout = 10000,
+): SpawnSyncReturns<string> {
   const options = preload === undefined ? [] : ['--import', pathToFileURL(preload).href];
   const result = spawnSync(process.execPath, [...options, collector, ...args], {
     cwd,
     encoding: 'utf8',
-    timeout: 10000,
+    timeout,
   });
   expect(result.error).toBeUndefined();
   return result;
@@ -275,17 +282,68 @@ describe('version 1 TypeScript evidence', () => {
     });
   }, 15000);
 
+  it('rechecks JavaScript outside the program and the full inventory before returning', async () => {
+    await fixture(async (_scratch, project) => {
+      await writeFile(
+        join(project, 'tsconfig.json'),
+        rootConfig.replace('"jsx"', '"allowJs":true,"jsx"'),
+      );
+      const helper = join(project, 'src/helper.js');
+      await writeFile(helper, outsideProgram);
+      const inputs = await readTypeScriptInputs(project);
+      const { verifySources } = await collectFromInputs(inputs);
+      await writeFile(helper, 'export {};');
+      await expect(verifySources()).rejects.toThrow('inputs changed during collection');
+      await writeFile(helper, outsideProgram);
+      await writeFile(join(project, 'src/new.js'), outsideProgram);
+      await expect(verifySources()).rejects.toThrow('inputs changed during collection');
+    });
+  }, 15000);
+
+  it('blocks a competing publisher until the atomic rename completes', async () => {
+    await fixture(async (scratch, project) => {
+      const output = join(scratch, 'evidence.json');
+      const preload = join(scratch, 'compete.mjs');
+      await writeFile(output, previousEvidence);
+      await writeFile(
+        preload,
+        `import fs from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const rename = fs.rename;
+fs.rename = async (from, to) => {
+  if (to === ${JSON.stringify(output)}) {
+    const other = spawnSync(process.execPath, process.argv.slice(1), {encoding:'utf8', timeout:10000});
+    if (other.status !== 1 || !other.stderr.includes('output is locked')) {
+      throw new Error('Competing collector was not blocked: ' + other.status + other.stderr);
+    }
+  }
+  return rename(from, to);
+};
+syncBuiltinESMExports();`,
+      );
+      const before = await readdir(scratch);
+      const result = run(scratch, [project, '--output', output], preload, 30000);
+      expect(result).toMatchObject({ status: 0, stdout: '', stderr: '' });
+      expect(await readFile(output, 'utf8')).not.toBe(previousEvidence);
+      expect(await readdir(scratch)).toEqual(before);
+    });
+  }, 35000);
+
   it.each([
     ['src/not-in-program.ts', 'inputs changed during collection'],
     ['src/local.d.ts', 'inputs changed during collection'],
+    ['src/outside.js', 'inputs changed during collection'],
   ])(
     'preserves the previous artifact when %s changes before publication',
     async (changed, diagnostic) => {
       await fixture(async (scratch, project) => {
         await writeFile(join(project, 'src/local.d.ts'), 'export {};');
+        const config = rootConfig.replace('"src/view.tsx"', '"src/view.tsx","src/local.d.ts"');
+        if (changed.endsWith('.js')) await writeFile(join(project, changed), outsideProgram);
         await writeFile(
           join(project, 'tsconfig.json'),
-          rootConfig.replace('"src/view.tsx"', '"src/view.tsx","src/local.d.ts"'),
+          changed.endsWith('.js') ? config.replace('"jsx"', '"allowJs":true,"jsx"') : config,
         );
         const output = join(scratch, 'evidence.json');
         const preload = join(scratch, 'change-input.mjs');

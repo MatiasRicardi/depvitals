@@ -619,6 +619,12 @@ changing dependencies. The installed dependency tree is attested at collection t
 
 Collection exits 0 with an artifact and empty stdout and stderr on success. A failed collection
 prints a diagnostic and exits 1. Missing, invalid or stale scan evidence exits 1 with empty stdout.
+Before replacing the artifact, the collector rechecks the covered inputs and holds
+an exclusive directory lock at `<output>.depvitals.lock` through the rename.
+If publication overlaps, the competing writer exits 1. Retry after the other collector
+finishes. If an interrupted process leaves a lock, confirm that no collector is using
+that output before removing the empty lock directory or choose a fresh output path.
+
 Use `depvitals-collect-typescript --help` to see the command syntax. The commands below use POSIX
 shells. On Windows, invoke the corresponding `.cmd` files with Windows command syntax.
 
