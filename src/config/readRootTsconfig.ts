@@ -13,6 +13,7 @@ export type RootTsconfig =
       readonly kind: 'usable';
       readonly extends: string | readonly string[] | undefined;
       readonly types?: readonly string[];
+      readonly allowJs?: true;
       readonly aliases?: TypeScriptAliases;
     };
 
@@ -72,6 +73,7 @@ function readDocument(text: string): RootTsconfig {
     ambiguousAliases || Object.hasOwn(parsed, 'references') ? undefined : readAliases(options);
   return {
     ...result,
+    ...(options['allowJs'] === true ? { allowJs: true as const } : {}),
     ...(isStringArray(types) ? { types } : {}),
     ...(aliases === undefined ? {} : { aliases }),
   };

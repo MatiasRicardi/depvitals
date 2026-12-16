@@ -101,6 +101,66 @@ const tsSource = [
   'throw new Error("The analyzed source must never execute");\n',
 ].join('');
 
+describe('v0.8.2 mixed projects', () => {
+  it.each([{ module: 'commonjs', moduleResolution: 'node', baseUrl: './' }, { module: 'Node16' }])(
+    'binds JavaScript inputs without emitting JS claims for $module',
+    { timeout: 30000 },
+    async (options) => {
+      await project(async (root, scratch) => {
+        await installCompiler(root);
+        await write(
+          root,
+          'package.json',
+          JSON.stringify({
+            dependencies: { plain: '1', '@types/plain': '1' },
+            devDependencies: { '@types/node': '1' },
+          }),
+        );
+        await write(
+          root,
+          'tsconfig.json',
+          JSON.stringify({ compilerOptions: { ...options, allowJs: true } }),
+        );
+        await write(root, 'main.ts', 'import "plain"; import "./helper.js";');
+        await write(root, 'helper.js', 'import "plain"; throw new Error("never execute");');
+        await write(
+          root,
+          'node_modules/@types/plain/package.json',
+          '{"name":"@types/plain","types":"index.d.ts"}',
+        );
+        await write(root, 'node_modules/@types/plain/index.d.ts', 'export {};');
+        const inputs = await readTypeScriptInputs(root);
+        const { program } = await openCompilerProgram(root, inputs);
+        expect(program.getSourceFile(join(root, 'helper.js'))?.text).toContain('never execute');
+        const collection = await collectTypeScriptDeclarations(root);
+        expect(collection.claims).toEqual([
+          expect.objectContaining({ file: 'main.ts', owner: '@types/plain' }),
+        ]);
+        const artifact = join(scratch, 'evidence.json');
+        await writeFile(artifact, encodeTypeScriptEvidence(collection, inputs.inputSha256));
+        for (const args of [[], ['--typescript-evidence', artifact]]) {
+          const scan = spawnSync(process.execPath, [cli, root, ...args], {
+            encoding: 'utf8',
+            timeout: 10000,
+          });
+          expect(scan.stderr).toBe('');
+          expect(scan.status).toBe(1);
+          expect(scan.stdout).toContain('@types/node');
+          expect(scan.stdout.includes('@types/plain')).toBe(args.length === 0);
+          expect(scan.stdout).toContain(
+            args.length === 0
+              ? 'default scan does not check compiler usage'
+              : 'ambient or transitive',
+          );
+          expect(scan.stdout.match(/Your build may still need/gu)).toHaveLength(1);
+        }
+        await appendFile(join(root, 'helper.js'), ' // changed');
+        await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
+      });
+    },
+  );
+});
+
 describe('v0.8.1 configuration usage', () => {
   const config = JSON.stringify({
     compilerOptions: {

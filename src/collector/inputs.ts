@@ -43,6 +43,7 @@ export type TypeScriptInputs = {
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
   readonly coveredSources: readonly string[];
+  readonly coverJavaScript: boolean;
   readonly scopedAliasResolution: boolean;
   readonly fileDigests: ReadonlyMap<string, string>;
   readonly inputSha256: string;
@@ -111,6 +112,9 @@ export async function readTypeScriptInputs(
   const rootConfig = parseRootTsconfig(configBytes);
   const scopedAliasResolution = rootConfig.kind === 'usable' && rootConfig.aliases !== undefined;
 
+  const coverJavaScript =
+    scopedAliasResolution || (rootConfig.kind === 'usable' && rootConfig.allowJs === true);
+
   const ownership = new Map([[project, true]]);
   async function belongsToRoot(directory: string): Promise<boolean> {
     const known = ownership.get(directory);
@@ -126,9 +130,9 @@ export async function readTypeScriptInputs(
   const coveredSources: string[] = [];
   for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
     const typeScript = isTypeScriptSource(file);
-    if (!typeScript && !(scopedAliasResolution && /\.(?:[cm]?js|jsx)$/u.test(file))) continue;
+    if (!typeScript && !(coverJavaScript && /\.(?:[cm]?js|jsx)$/u.test(file))) continue;
     const owned = await belongsToRoot(dirname(file));
-    if (!owned && !scopedAliasResolution) continue;
+    if (!owned && !coverJavaScript) continue;
     coveredSources.push(file);
     const bytes = await readRegularFile(file);
     fileDigests.set(file, sha256(bytes));
@@ -158,6 +162,7 @@ export async function readTypeScriptInputs(
     sources,
     coveredSources,
     scopedAliasResolution,
+    coverJavaScript,
     fileDigests,
     inputSha256: sha256(JSON.stringify(entries)),
     verifyRoot,

@@ -9,10 +9,11 @@
  * The `v0.1.0` output is intentionally plain. It contains exactly:
  * - the `DepVitals` heading;
  * - one section per non-empty findings category, in a fixed order;
+ * - a scope note when unused findings include type declarations;
  * - the clean-project message when there are no findings at all.
  *
  * The legacy scan deliberately does not contain colors, symbols, spinners, tables, terminal-width detection,
- * links, prompts, source locations, advice, remediation commands, dependency counts, project paths
+ * links, prompts, source locations, remediation commands, dependency counts, project paths
  * or any summary footer. Those belong to later releases, if they are added at all.
  *
  * Output contract:
@@ -81,11 +82,22 @@ export function hasDependencyIssues(result: AnalysisResult): boolean {
 export function formatTerminalReport(
   result: AnalysisResult,
   diagnostics?: ScanDiagnostics,
+  hasCompilerEvidence = false,
 ): string {
   const sections = findingsSections(result).filter((section) => section.names.length > 0);
-  const report = hasDependencyIssues(result)
+  let report = hasDependencyIssues(result)
     ? `${HEADER}\n\n${sections.map(renderSection).join('\n\n')}\n`
     : CLEAN_REPORT;
+  const isDeclaration = (name: string): boolean => name.startsWith('@types/');
+  if (
+    result.unusedDependencies.some(isDeclaration) ||
+    result.unusedDevDependencies.some(isDeclaration)
+  ) {
+    const scope = hasCompilerEvidence
+      ? 'Compiler evidence may miss ambient or transitive declarations.'
+      : 'The default scan does not check compiler usage.';
+    report += `\n${scope} Your build may still need the listed @types packages. Run your type check before removing them.\n`;
+  }
   if (diagnostics === undefined) return report;
   return (
     report +

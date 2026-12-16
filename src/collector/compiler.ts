@@ -147,7 +147,6 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
 }
 
 const unsupportedOptions = [
-  'allowJs',
   'checkJs',
   'customConditions',
   'moduleSuffixes',
@@ -228,7 +227,10 @@ function scopedConfigHost(api: Compiler, project: string): TypeScript.ParseConfi
 
 export async function openCompilerProgram(
   project: string,
-  inputs?: Pick<TypeScriptInputs, 'configBytes' | 'fileDigests' | 'scopedAliasResolution'>,
+  inputs?: Pick<
+    TypeScriptInputs,
+    'configBytes' | 'fileDigests' | 'scopedAliasResolution' | 'coverJavaScript'
+  >,
 ): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
@@ -266,6 +268,9 @@ export async function openCompilerProgram(
   );
   failDiagnostic(api, parsed.errors);
   const { module: moduleKind, moduleResolution } = parsed.options;
+  if (parsed.options.allowJs === true && inputs !== undefined && !inputs.coverJavaScript) {
+    throw new Error('Use an unambiguous root compilerOptions object for allowJs');
+  }
   const node16 =
     moduleKind === api.ModuleKind.Node16 &&
     (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.Node16);
@@ -307,9 +312,7 @@ export async function openCompilerProgram(
   function canRead(file: string): boolean {
     return (
       isInside(project, file) &&
-      (inputs?.scopedAliasResolution !== true ||
-        inNodeModules(file) ||
-        inputs.fileDigests.has(file))
+      (inputs?.coverJavaScript !== true || inNodeModules(file) || inputs.fileDigests.has(file))
     );
   }
 
@@ -330,7 +333,7 @@ export async function openCompilerProgram(
       if (
         inNodeModules(file) ||
         (!/\.(?:[cm]?ts|tsx)$/u.test(file) &&
-          !(inputs?.scopedAliasResolution === true && /\.(?:[cm]?js|jsx)$/u.test(file)))
+          !(inputs?.coverJavaScript === true && /\.(?:[cm]?js|jsx)$/u.test(file)))
       ) {
         if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;
         return compilerReadFile(file);
