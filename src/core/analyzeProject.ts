@@ -480,7 +480,7 @@ async function collectUsage(
       add(fact.packageName, fact.evidence);
   }
   if (verifiedSourcePaths !== undefined) {
-    typescriptEvidence?.verifySourceInventory(verifiedSourcePaths);
+    await typescriptEvidence?.verifySourceInventory(verifiedSourcePaths);
   }
   for (const claim of typescriptEvidence?.artifact.claims ?? []) {
     if (verifiedSourcePaths?.has(claim.file) && manifest.declaredDependencyNames.has(claim.owner)) {

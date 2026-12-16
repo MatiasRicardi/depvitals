@@ -596,7 +596,9 @@ the compiler's include patterns. JavaScript participates in the compiler program
 according to the project config. Its own imports still use ordinary scan evidence.
 With `resolveJsonModule: true` from v0.8.3, the fingerprint also covers local JSON files
 in discovery scope, including imports outside `include`. Editing unrelated JSON in that
-scope also requires collecting again. Recognized evidence artifacts are excluded from the fingerprint. Collection rejects
+scope also requires collecting again. For files in the collector's exact output format,
+the fingerprint records their paths so additions and removals invalidate saved evidence.
+Refreshing their contents alone leaves the fingerprint stable. Collection rejects
 artifacts that the compiler selects as inputs.
 Keep generated reports outside the project. A selected root outside the supported
 scope produces a diagnostic naming the file.
@@ -655,8 +657,25 @@ The checked installation credited 12 declaration packages, including `@types/exp
 `@types/morgan` and `@types/node`. Other findings produced exit 1. Transitive versions
 can vary across npm installs. To exercise JSON roots, set `compilerOptions.allowJs`
 to `true`, set the top-level `include` to `["**/*.ts", "src/**/*.json"]` and add
-`src/config/default.json` containing `{}`. Run the last three commands again.
-The two artifacts should have identical claims and distinct input fingerprints.
+`src/config/default.json` containing `{}`. Save the second run separately.
+
+```sh
+node node_modules/typescript/bin/tsc --noEmit --pretty false &&
+  depvitals-collect-typescript . --output ../mixed-evidence.json &&
+  depvitals . --typescript-evidence ../mixed-evidence.json --format json > ../mixed-report.json
+```
+
+Compare the saved artifacts from the starter directory.
+
+```sh
+node -e '
+  const assert = require("node:assert/strict");
+  const first = require("../starter-evidence.json");
+  const second = require("../mixed-evidence.json");
+  assert.deepEqual(first.claims, second.claims);
+  assert.notEqual(first.inputSha256, second.inputSha256);
+'
+```
 
 ### Walkthrough with fallback declarations and a bundled control
 

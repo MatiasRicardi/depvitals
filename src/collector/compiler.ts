@@ -231,6 +231,7 @@ export async function openCompilerProgram(
     TypeScriptInputs,
     'configBytes' | 'fileDigests' | 'scopedAliasResolution' | 'coverJavaScript'
   >,
+  output?: string,
 ): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
@@ -328,13 +329,16 @@ export async function openCompilerProgram(
   }
 
   function canRead(file: string): boolean {
-    return (
-      isInside(project, file) &&
-      (inputs === undefined ||
-        !fingerprintRequired(file) ||
-        inNodeModules(file) ||
-        inputs.fileDigests.has(file))
-    );
+    if (!isInside(project, file)) return false;
+    if (inputs === undefined || !fingerprintRequired(file) || inNodeModules(file)) return true;
+    if (inputs.fileDigests.has(file)) return true;
+    if (file.endsWith('.json') && (file === output || api.sys.fileExists(file))) {
+      readFailure ??= new Error(
+        `Unsupported JSON resolution target outside the collector fingerprint: ${file}`,
+      );
+      throw readFailure;
+    }
+    return false;
   }
 
   host.getCurrentDirectory = () => project;

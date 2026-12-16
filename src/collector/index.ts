@@ -168,7 +168,7 @@ async function runCollector(args: readonly string[]): Promise<number> {
       return 0;
     }
     const { project, output } = parseArguments(args);
-    const inputs = await readTypeScriptInputs(project);
+    const inputs = await readTypeScriptInputs(project, undefined, output);
     await assertOutput(inputs.project, output);
     const { collection, verifySources } = await collectFromInputs(inputs, output);
     const text = encodeTypeScriptEvidence(collection, inputs.inputSha256);
