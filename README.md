@@ -188,11 +188,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For default report v3, install DepVitals v0.8.2 once published and commit
+For default report v3, install DepVitals v0.8.3 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.2
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.3
 ```
 
 Add this entry to `scripts` in `package.json`:

@@ -28,6 +28,7 @@ import {
   type TypeScriptClaim,
   type TypeScriptCollection,
 } from '../src/collector/collect.js';
+import { readTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
 
 const collector = fileURLToPath(new URL('../dist/collector/index.js', import.meta.url));
@@ -237,6 +238,9 @@ describe('version 1 TypeScript evidence', () => {
       const selectedJson = run(scratch, ['./project', '--output', 'project/data.json']);
       expect(selectedJson).toMatchObject({ status: 1, stdout: '' });
       expect(selectedJson.stderr).toContain('must not replace a project input');
+      await expect(collectTypeScriptDeclarations(project)).rejects.toThrow(
+        'artifact selected as a TypeScript input',
+      );
       expect(await readFile(data, 'utf8')).toBe(previousEvidence);
       await writeFile(join(project, 'src/view.tsx'), 'const = ;');
       const outcome = run(scratch, ['./project', '--output', 'evidence.json']);
@@ -281,6 +285,53 @@ describe('version 1 TypeScript evidence', () => {
       await expect(collectTypeScriptDeclarations(project)).rejects.toThrow('50,000 claims');
     });
   }, 15000);
+
+  it('binds included and imported JSON without treating the output as an input', async () => {
+    await fixture(async (scratch, project) => {
+      await writeFile(
+        join(project, 'tsconfig.json'),
+        JSON.stringify({
+          compilerOptions: {
+            module: 'commonjs',
+            moduleResolution: 'node',
+            allowJs: true,
+            baseUrl: './',
+            resolveJsonModule: true,
+            jsx: 'preserve',
+          },
+          include: ['src/**/*', 'src/**/*.json'],
+        }),
+      );
+      await mkdir(join(project, 'src/config'));
+      const selected = join(project, 'src/config/default.json');
+      const imported = join(project, 'settings.json');
+      await writeFile(selected, '{}');
+      await writeFile(imported, '{}');
+      await writeFile(
+        join(project, 'src/view.tsx'),
+        jsxSource + 'import settings = require("../settings.json");',
+      );
+      const output = join(project, 'evidence.json');
+      const args = [project, '--output', output];
+      expect(run(scratch, args)).toMatchObject({ status: 0, stderr: '', stdout: '' });
+      const evidence = await readTypeScriptEvidence(project, output);
+      expect(evidence.claims).toEqual([
+        expect.objectContaining({ owner: '@types/demo', specifier: 'demo' }),
+      ]);
+      for (const file of [selected, imported]) {
+        await writeFile(file, '{"changed":true}');
+        await expect(readTypeScriptEvidence(project, output)).rejects.toThrow(
+          'fingerprint changed',
+        );
+        await writeFile(file, '{}');
+      }
+      await writeFile(join(project, 'depvitals.config.json'), '{"ignorePaths":["src/config"]}');
+      const rejected = run(scratch, args);
+      expect(rejected.status).toBe(1);
+      expect(rejected.stderr).toContain('Unsupported tsconfig.json input');
+      expect(rejected.stderr).toContain('default.json');
+    });
+  }, 30000);
 
   it('rechecks JavaScript outside the program and the full inventory before returning', async () => {
     await fixture(async (_scratch, project) => {

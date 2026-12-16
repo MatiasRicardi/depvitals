@@ -40,8 +40,8 @@ describe('project bootstrap', () => {
   });
 
   describe('cli package wiring', () => {
-    it('pins the v0.8.2 release version', () => {
-      expect(manifest).toMatchObject({ version: '0.8.2' });
+    it('pins the v0.8.3 release version', () => {
+      expect(manifest).toMatchObject({ version: '0.8.3' });
     });
 
     it('exposes the depvitals binary pointing to the built CLI', () => {

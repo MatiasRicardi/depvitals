@@ -18,7 +18,11 @@ import {
   isTypeScriptDeclaration,
   isTypeScriptSource,
 } from '../scanner/sourceFiles.js';
-import { isPortableEvidencePath } from './artifact.js';
+import {
+  isPortableEvidencePath,
+  isTypeScriptEvidenceOutput,
+  typeScriptEvidenceByteLimit,
+} from './artifact.js';
 
 export const compilerConfigName = 'tsconfig.json';
 
@@ -42,6 +46,7 @@ export type TypeScriptInputs = {
   readonly rootEntries: readonly string[];
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
+  readonly evidenceFiles: ReadonlySet<string>;
   readonly coveredSources: readonly string[];
   readonly coverJavaScript: boolean;
   readonly scopedAliasResolution: boolean;
@@ -128,7 +133,21 @@ export async function readTypeScriptInputs(
 
   const sources: string[] = [];
   const coveredSources: string[] = [];
-  for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
+  const evidenceFiles = new Set<string>();
+  const includeJsonInputs = rootConfig.kind === 'usable' && rootConfig.resolveJsonModule === true;
+  for (const file of await discoverSourceFiles(project, {
+    ignorePaths: policy.ignorePaths,
+    includeJsonInputs,
+  })) {
+    if (file.endsWith('.json')) {
+      if (fileDigests.has(file)) continue;
+      const bytes = await readRegularFile(file);
+      // Keep artifacts visible to the compiler so an import cannot be overwritten.
+      if (bytes.length <= typeScriptEvidenceByteLimit && isTypeScriptEvidenceOutput(bytes))
+        evidenceFiles.add(file);
+      fileDigests.set(file, sha256(bytes));
+      continue;
+    }
     const typeScript = isTypeScriptSource(file);
     if (!typeScript && !(coverJavaScript && /\.(?:[cm]?js|jsx)$/u.test(file))) continue;
     const owned = await belongsToRoot(dirname(file));
@@ -142,13 +161,17 @@ export async function readTypeScriptInputs(
     }
   }
 
-  const entries = [...fileDigests].map(([file, digest]) => {
-    const path = evidencePath(project, file);
-    if (!isPortableEvidencePath(path)) {
-      throw new TypeScriptInputError(`TypeScript evidence input has a non-portable path: ${path}`);
-    }
-    return [path, digest] as const;
-  });
+  const entries = [...fileDigests]
+    .filter(([file]) => !evidenceFiles.has(file))
+    .map(([file, digest]) => {
+      const path = evidencePath(project, file);
+      if (!isPortableEvidencePath(path)) {
+        throw new TypeScriptInputError(
+          `TypeScript evidence input has a non-portable path: ${path}`,
+        );
+      }
+      return [path, digest] as const;
+    });
   entries.sort(([left], [right]) => compareStrings(left, right));
 
   await verifyRoot();
@@ -161,6 +184,7 @@ export async function readTypeScriptInputs(
     configBytes,
     sources,
     coveredSources,
+    evidenceFiles,
     scopedAliasResolution,
     coverJavaScript,
     fileDigests,

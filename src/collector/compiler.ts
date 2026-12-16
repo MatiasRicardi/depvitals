@@ -291,7 +291,25 @@ export async function openCompilerProgram(
     );
   }
   if (parsed.fileNames.length === 0) throw new Error('Root tsconfig.json selected no source files');
-  for (const file of parsed.fileNames) assertProjectSource(project, file);
+  function fingerprintRequired(file: string): boolean {
+    return (
+      inputs?.coverJavaScript === true ||
+      (parsed.options.resolveJsonModule === true && file.endsWith('.json'))
+    );
+  }
+
+  for (const file of parsed.fileNames) {
+    assertProjectSource(project, file);
+    if (
+      inputs !== undefined &&
+      fingerprintRequired(file) &&
+      !inputs.fileDigests.has(resolve(project, file))
+    ) {
+      throw new Error(
+        `Unsupported tsconfig.json input outside the collector fingerprint: ${file}. Check files, include and scan exclusions.`,
+      );
+    }
+  }
 
   const host = api.createCompilerHost(parsed.options);
   const compilerReadFile = host.readFile.bind(host);
@@ -312,7 +330,10 @@ export async function openCompilerProgram(
   function canRead(file: string): boolean {
     return (
       isInside(project, file) &&
-      (inputs?.coverJavaScript !== true || inNodeModules(file) || inputs.fileDigests.has(file))
+      (inputs === undefined ||
+        !fingerprintRequired(file) ||
+        inNodeModules(file) ||
+        inputs.fileDigests.has(file))
     );
   }
 
@@ -332,7 +353,8 @@ export async function openCompilerProgram(
     try {
       if (
         inNodeModules(file) ||
-        (!/\.(?:[cm]?ts|tsx)$/u.test(file) &&
+        (!(file.endsWith('.json') && fingerprintRequired(file)) &&
+          !/\.(?:[cm]?ts|tsx)$/u.test(file) &&
           !(inputs?.coverJavaScript === true && /\.(?:[cm]?js|jsx)$/u.test(file)))
       ) {
         if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;

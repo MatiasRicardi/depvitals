@@ -79,6 +79,7 @@ export type DiscoveredSourceFile = string;
 
 /** Internal discovery inputs; callers supply normalized, validated project-relative rules. */
 export type SourceDiscoveryOptions = {
+  readonly includeJsonInputs?: boolean;
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
@@ -134,7 +135,7 @@ export async function discoverSourceFiles(
   await assertReadableRoot(root);
 
   const files: string[] = [];
-  await walk(root, '', files, options.ignorePaths ?? []);
+  await walk(root, '', files, options.ignorePaths ?? [], options.includeJsonInputs === true);
 
   // Sort the final result so the contract is explicitly deterministic regardless of filesystem
   // enumeration order.
@@ -190,6 +191,7 @@ async function walk(
   relativeDirectory: string,
   files: string[],
   ignorePaths: readonly string[],
+  includeJsonInputs: boolean,
 ): Promise<void> {
   let entries;
 
@@ -223,11 +225,14 @@ async function walk(
         continue;
       }
 
-      await walk(fullPath, relativePath, files, ignorePaths);
+      await walk(fullPath, relativePath, files, ignorePaths, includeJsonInputs);
       continue;
     }
 
-    if (entry.isFile() && isSupportedFile(entry.name)) {
+    if (
+      entry.isFile() &&
+      (isSupportedFile(entry.name) || (includeJsonInputs && entry.name.endsWith('.json')))
+    ) {
       files.push(fullPath);
     }
   }

@@ -99,6 +99,13 @@ export async function collectFromInputs(
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
     throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
   }
+  for (const file of inputs.evidenceFiles) {
+    if (program.getSourceFile(file) !== undefined) {
+      throw new Error(
+        `Unsupported evidence artifact selected as a TypeScript input: ${file}. Move it outside the project.`,
+      );
+    }
+  }
   const checker = program.getTypeChecker();
   const providers = new Map<string, string>();
   for (const name of manifest.declaredDependencyNames) {
