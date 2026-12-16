@@ -140,8 +140,9 @@ async function writeArtifact(
       throw cause;
     }
     try {
-      await verifySources();
       await assertOutput(project, output);
+      // Recheck sources after reading the previous artifact, immediately before publication.
+      await verifySources();
       await rename(temporary, output);
       published = true;
     } finally {

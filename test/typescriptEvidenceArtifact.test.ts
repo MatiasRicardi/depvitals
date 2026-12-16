@@ -330,6 +330,41 @@ syncBuiltinESMExports();`,
     });
   }, 35000);
 
+  it('rejects a compiler source edit during the final output read', async () => {
+    await fixture(async (scratch, project) => {
+      const output = join(scratch, 'evidence.json');
+      const preload = join(scratch, 'edit-during-read.mjs');
+      await writeFile(output, previousEvidence);
+      await writeFile(
+        preload,
+        `import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const open = fs.open;
+fs.open = async (path, ...args) => {
+  const handle = await open(path, ...args);
+  if (path === ${JSON.stringify(output)} && existsSync(path + '.depvitals.lock')) {
+    const read = handle.read.bind(handle);
+    handle.read = async (...args) => {
+      const result = await read(...args);
+      if (result.bytesRead > 0) await fs.writeFile('project/src/view.tsx', 'export {};');
+      return result;
+    };
+  }
+  return handle;
+};
+syncBuiltinESMExports();`,
+      );
+      const before = await readdir(scratch);
+      const result = run(scratch, [project, '--output', output], preload);
+      expect(await readFile(join(project, 'src/view.tsx'), 'utf8')).toBe('export {};');
+      expect(result).toMatchObject({ status: 1, stdout: '' });
+      expect(result.stderr).toContain('inputs changed during collection');
+      expect(await readFile(output, 'utf8')).toBe(previousEvidence);
+      expect(await readdir(scratch)).toEqual(before);
+    });
+  }, 15000);
+
   it.each([
     ['src/not-in-program.ts', 'inputs changed during collection'],
     ['src/local.d.ts', 'inputs changed during collection'],
