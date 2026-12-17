@@ -31,6 +31,7 @@ import {
 import { createScanContext } from '../src/core/scanContext.js';
 import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
 import { readTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
+import { openCompilerProgram } from '../src/collector/compiler.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
 
 const collector = fileURLToPath(new URL('../dist/collector/index.js', import.meta.url));
@@ -287,6 +288,88 @@ describe('version 1 TypeScript evidence', () => {
       await expect(collectTypeScriptDeclarations(project)).rejects.toThrow('50,000 claims');
     });
   }, 15000);
+
+  it('rejects a new JSON output matched by include and respects an explicit exclusion', async () => {
+    await fixture(async (scratch, project) => {
+      const output = join(project, 'generated/evidence.json');
+      await mkdir(dirname(output));
+      const config = {
+        compilerOptions: { module: 'Node16', resolveJsonModule: true, jsx: 'preserve' },
+        include: ['src/**/*.tsx', 'generated/*.json'],
+      };
+      await writeFile(join(project, 'tsconfig.json'), JSON.stringify(config));
+      const args = [project, '--output', output];
+      const rejected = run(scratch, args);
+      expect(rejected.status).toBe(1);
+      expect(rejected.stderr).toContain('must not replace a project input');
+      expect(await readdir(dirname(output))).toEqual([]);
+      await writeFile(
+        join(project, 'tsconfig.json'),
+        JSON.stringify({ ...config, exclude: ['generated/evidence.json'] }),
+      );
+      expect(run(scratch, args).status).toBe(0);
+      expect(run(scratch, args).status).toBe(0);
+      await expect(readTypeScriptEvidence(project, output)).resolves.toBeDefined();
+    });
+  }, 30000);
+
+  it('decodes UTF-16LE, UTF-16BE and UTF-8 JSON from the fingerprinted bytes', async () => {
+    await fixture(async (_scratch, project) => {
+      await writeFile(
+        join(project, 'tsconfig.json'),
+        rootConfig.replace('"jsx"', '"resolveJsonModule":true,"jsx"'),
+      );
+      const text = '{"name":"café 😺"}';
+      const files = ['le.json', 'be.json', 'utf8.json'];
+      await writeFile(
+        join(project, 'src/view.tsx'),
+        files.map((file) => 'import "./' + file + '";').join('\n'),
+      );
+      const bytes = Buffer.from('\uFEFF' + text, 'utf16le');
+      await writeFile(join(project, 'src/le.json'), bytes);
+      await writeFile(join(project, 'src/be.json'), Buffer.from(bytes).swap16());
+      await writeFile(join(project, 'src/utf8.json'), '\uFEFF' + text);
+      const { program, verifySources } = await openCompilerProgram(
+        project,
+        await readTypeScriptInputs(project),
+      );
+      for (const file of files)
+        expect(program.getSourceFile(join(project, 'src', file))?.text).toBe(text);
+      verifySources();
+      await writeFile(join(project, 'src/le.json'), text);
+      expect(verifySources).toThrow('source changed during collection');
+    });
+  }, 15000);
+
+  it('uses the disk spelling for JSON roots, imports and refreshed outputs on the host filesystem', async () => {
+    await fixture(async (scratch, project) => {
+      const original = join(project, 'src/data.json');
+      const variant = join(project, 'src/Data.json');
+      await writeFile(original, '{"a":1}');
+      const insensitive = await readFile(variant, 'utf8').then(
+        () => true,
+        () => false,
+      );
+      if (!insensitive) await writeFile(variant, '{"a":2}');
+      await writeFile(join(project, 'src/view.tsx'), 'import "./Data.json";');
+      await writeFile(
+        join(project, 'tsconfig.json'),
+        JSON.stringify({
+          compilerOptions: { module: 'Node16', resolveJsonModule: true, jsx: 'preserve' },
+          files: ['src/view.tsx', 'src/Data.json'],
+        }),
+      );
+      const { program } = await openCompilerProgram(project, await readTypeScriptInputs(project));
+      expect(program.getSourceFile(variant)?.text).toBe(insensitive ? '{"a":1}' : '{"a":2}');
+      const initial = join(project, 'Evidence.json');
+      const output = join(project, 'evidence.json');
+      await writeFile(initial, previousEvidence);
+      const result = run(scratch, [project, '--output', output]);
+      expect(result).toMatchObject({ status: 0, stderr: '' });
+      await expect(readTypeScriptEvidence(project, output)).resolves.toBeDefined();
+      if (!insensitive) expect(await readFile(initial, 'utf8')).toBe(previousEvidence);
+    });
+  }, 30000);
 
   it('protects ignored JSON imports from replacement and permits missing candidates', async () => {
     await fixture(async (scratch, project) => {

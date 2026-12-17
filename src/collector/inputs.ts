@@ -1,5 +1,6 @@
 /** Data-only input selection and fingerprinting shared by the collector and artifact reader. */
 import { createHash } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
 import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -57,6 +58,15 @@ export type TypeScriptInputs = {
   readonly inputSha256: string;
   readonly verifyRoot: () => Promise<void>;
 };
+
+// Resolve spelling aliases only for existing regular files. A missing candidate
+// or a link must still go through the normal scope and symlink checks.
+export function jsonDiskPath(file: string): string {
+  if (!file.endsWith('.json') || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+  if (relative(file, realpathSync(file)) !== '') return file;
+  const actual = realpathSync.native(file);
+  return actual.toLowerCase() === file.toLowerCase() ? actual : file;
+}
 
 export function sha256(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -196,6 +206,7 @@ export async function readTypeScriptInputs(
   // Include the destination's future presence so the first in-project write
   // and subsequent reads agree. Never grant the compiler access to a missing file.
   const fingerprintFiles = new Map(fileDigests);
+  if (output !== undefined) output = jsonDiskPath(output);
   if (includeJsonInputs && output?.endsWith('.json') && !fileDigests.has(output)) {
     const local = relative(project, output);
     const parts = local.split(sep);

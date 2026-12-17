@@ -600,7 +600,11 @@ scope also requires collecting again. For files in the collector's exact output 
 the fingerprint records their paths so additions and removals invalidate saved evidence.
 Refreshing their contents alone leaves the fingerprint stable. Collection rejects
 artifacts that the compiler selects as inputs.
-Keep generated reports outside the project. A selected root outside the supported
+The collector rejects a destination that TypeScript would select after writing it.
+Choose an output outside the project or exclude it from the compiler's inputs.
+JSON modules support UTF-8 and BOM-marked UTF-16LE and UTF-16BE. The fingerprint
+covers the original bytes, including any BOM.
+A selected root outside the supported
 scope produces a diagnostic naming the file.
 See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
 before setting up the workflow. The default v3 path remains available for other configurations.

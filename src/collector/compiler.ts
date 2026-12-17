@@ -1,12 +1,18 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { compileFunction } from 'node:vm';
 
 import type * as TypeScript from 'typescript';
 
-import { compilerConfigName, readCompilerConfig, sha256, type TypeScriptInputs } from './inputs.js';
+import {
+  compilerConfigName,
+  jsonDiskPath,
+  readCompilerConfig,
+  sha256,
+  type TypeScriptInputs,
+} from './inputs.js';
 
 type Compiler = typeof TypeScript & {
   isInExpressionContext(node: TypeScript.Node): boolean;
@@ -181,7 +187,24 @@ function assertProjectSource(project: string, file: string): void {
   }
 }
 
-function scopedConfigHost(api: Compiler, project: string): TypeScript.ParseConfigHost {
+function decodeJson(bytes: Buffer): string {
+  // Match the project compiler's BOM handling on the exact bytes already hashed.
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return bytes
+      .subarray(2, bytes.length - (bytes.length % 2))
+      .swap16()
+      .toString('utf16le');
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString('utf16le', 2);
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  return bytes.toString('utf8', bom ? 3 : 0);
+}
+
+function scopedConfigHost(
+  api: Compiler,
+  project: string,
+  output?: string,
+): TypeScript.ParseConfigHost {
   const caseSensitive = api.sys.useCaseSensitiveFileNames;
   return {
     useCaseSensitiveFileNames: caseSensitive,
@@ -217,6 +240,15 @@ function scopedConfigHost(api: Compiler, project: string): TypeScript.ParseConfi
               if (entry.isDirectory()) directories.push(entry.name);
               else if (entry.isFile() || entry.isSymbolicLink()) files.push(entry.name);
             }
+          }
+          // Let TypeScript apply its include/exclude rules to a future output.
+          // Only directory matching sees it. A selected destination fails before program creation.
+          if (
+            output?.endsWith('.json') &&
+            relative(directory, dirname(output)) === '' &&
+            !files.includes(basename(output))
+          ) {
+            files.push(basename(output));
           }
           return { files, directories };
         },
@@ -262,7 +294,7 @@ export async function openCompilerProgram(
   }
   const parsed = api.parseJsonConfigFileContent(
     raw,
-    scopedConfigHost(api, project),
+    scopedConfigHost(api, project, output),
     project,
     { noEmit: true, incremental: false, composite: false, traceResolution: false },
     filename,
@@ -299,13 +331,20 @@ export async function openCompilerProgram(
     );
   }
 
-  for (const file of parsed.fileNames) {
+  function inputPath(name: string): string {
+    const file = resolve(project, name);
+    if (!isInside(project, file) || inNodeModules(file) || inputs?.fileDigests.has(file))
+      return file;
+    return jsonDiskPath(file);
+  }
+
+  for (const name of parsed.fileNames) {
+    const file = inputPath(name);
+    if (output !== undefined && relative(file, output) === '') {
+      throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
+    }
     assertProjectSource(project, file);
-    if (
-      inputs !== undefined &&
-      fingerprintRequired(file) &&
-      !inputs.fileDigests.has(resolve(project, file))
-    ) {
+    if (inputs !== undefined && fingerprintRequired(file) && !inputs.fileDigests.has(file)) {
       throw new Error(
         `Unsupported tsconfig.json input outside the collector fingerprint: ${file}. Check files, include and scan exclusions.`,
       );
@@ -343,7 +382,7 @@ export async function openCompilerProgram(
 
   host.getCurrentDirectory = () => project;
   host.fileExists = (name) => {
-    const file = resolve(project, name);
+    const file = inputPath(name);
     return canRead(file) && api.sys.fileExists(file);
   };
   host.directoryExists = (name) => localDirectory(resolve(project, name));
@@ -352,7 +391,7 @@ export async function openCompilerProgram(
     return localDirectory(directory) ? api.sys.getDirectories(directory) : [];
   };
   host.readFile = (filename) => {
-    const file = resolve(project, filename);
+    const file = inputPath(filename);
     if (!canRead(file)) return undefined;
     try {
       if (
@@ -373,7 +412,7 @@ export async function openCompilerProgram(
       if (previous !== undefined && previous !== digest) {
         throw new Error('Source changed while building the TypeScript Program');
       }
-      const text = sourceDecoder.decode(bytes);
+      const text = file.endsWith('.json') ? decodeJson(bytes) : sourceDecoder.decode(bytes);
       sourceDigests.set(file, digest);
       return text;
     } catch (cause) {
@@ -401,7 +440,7 @@ export async function openCompilerProgram(
       !program.isSourceFileFromExternalLibrary(file) &&
       !program.isSourceFileDefaultLibrary(file)
     ) {
-      assertProjectSource(project, resolve(project, file.fileName));
+      assertProjectSource(project, inputPath(file.fileName));
     }
   }
   return {
