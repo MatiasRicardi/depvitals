@@ -4,6 +4,7 @@
   "description": "Source discovery and dependency finding exclusions for depvitals.config.json.",
   "type": "object",
   "properties": {
+    "typescript": { "enum": ["auto", "off", "strict"] },
     "ignorePaths": {
       "description": "Literal project-relative files or subtrees excluded from source discovery. The CLI validates portable path rules and normalizes separators and dot segments.",
       "type": "array",

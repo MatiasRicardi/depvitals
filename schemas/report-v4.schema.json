@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.0/schemas/report-v4.schema.json",
   "title": "DepVitals report schema version 4",
-  "description": "Opted-in dependency scans and exact-package explanations with validated TypeScript evidence. The accompanying semantic contract defines cross-field checks.",
+  "description": "Compiler-backed dependency scans and exact-package explanations with validated TypeScript evidence. The accompanying semantic contract defines cross-field checks.",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -370,7 +370,7 @@
                       ]
                     },
                     "reference": {
-                      "enum": ["import", "export-from", "import-equals", "process"]
+                      "enum": ["import", "export-from", "import-equals", "process", "symbol"]
                     },
                     "specifier": {
                       "type": "string",
@@ -532,7 +532,7 @@
               "const": "typescript"
             },
             "version": {
-              "const": "5.9.3"
+              "enum": ["5.8.3", "5.9.2", "5.9.3"]
             },
             "entrySha256": {
               "type": "string",

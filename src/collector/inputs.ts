@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
-import { parseRootTsconfig } from '../config/readRootTsconfig.js';
+import { compilerDocument, parseRootTsconfig } from '../config/readRootTsconfig.js';
 import { compareStrings, evidencePath } from '../core/evidence.js';
 import {
   loadPackageScope,
@@ -47,6 +47,7 @@ export type TypeScriptInputs = {
   readonly rawManifest: ProjectManifestData['raw'];
   readonly policy: ProjectConfig;
   readonly rootEntries: readonly string[];
+  readonly rootBytes: Buffer;
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
   readonly includeJsonInputs: boolean;
@@ -125,6 +126,7 @@ export async function readTypeScriptInputs(
   projectRoot: string,
   inspectSource?: (file: string, bytes: Buffer, packageType: string | undefined) => void,
   output?: string,
+  automatic = false,
 ): Promise<TypeScriptInputs> {
   const requestedRoot = resolve(projectRoot);
   const selected = await assertReadableRoot(requestedRoot);
@@ -154,8 +156,30 @@ export async function readTypeScriptInputs(
 
   const { manifest, raw: rawManifest } = await loadProjectManifestData(project, captureText);
   const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
-  const configBytes = await readCompilerConfig(project);
+  const rootBytes = await readCompilerConfig(project);
+  let configBytes = rootBytes;
   fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
+  if (automatic) {
+    const config = parseRootTsconfig(rootBytes);
+    const base = config.kind === 'usable' ? config.extends : undefined;
+    if (typeof base === 'string' && /^\.\/[A-Za-z0-9_.-]+\.json$/u.test(base)) {
+      // Siblings share the same origin for relative compiler options.
+      const path = join(project, base);
+      const bytes = await readRegularFile(path);
+      fileDigests.set(path, sha256(bytes));
+      const parent = compilerDocument(bytes);
+      if (Object.keys(parent).some((key) => key !== 'compilerOptions' && key !== '$schema')) {
+        throw new TypeScriptInputError('Local base config supports compilerOptions only');
+      }
+      const root = compilerDocument(rootBytes);
+      delete root['extends'];
+      root['compilerOptions'] = {
+        ...(parent['compilerOptions'] as object),
+        ...(root['compilerOptions'] as object),
+      };
+      configBytes = Buffer.from(JSON.stringify(root));
+    }
+  }
   const rootConfig = parseRootTsconfig(configBytes);
   const scopedAliasResolution = rootConfig.kind === 'usable' && rootConfig.aliases !== undefined;
 
@@ -238,6 +262,7 @@ export async function readTypeScriptInputs(
     policy,
     rootEntries,
     configBytes,
+    rootBytes,
     sources,
     coveredSources,
     includeJsonInputs,

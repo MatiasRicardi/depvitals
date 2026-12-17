@@ -16,6 +16,7 @@
  * combining them with each other, is rejected rather than given precedence.
  */
 
+import { isTypeScriptMode, type TypeScriptMode } from '../config/readProjectConfig.js';
 import { resolve } from 'node:path';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import { escapeControlCharacters } from '../reporters/terminalReporter.js';
@@ -30,6 +31,7 @@ export type ParsedCommand =
       format?: 'terminal' | 'json';
       explain?: string;
       diagnostics?: true;
+      typescript?: TypeScriptMode;
       typescriptEvidencePath?: string;
     }
   | { kind: 'error'; message: string };
@@ -65,13 +67,20 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
   let format: 'terminal' | 'json' | undefined;
   let explain: string | undefined;
   let diagnostics = false;
+  let typescript: TypeScriptMode | undefined;
   let typescriptEvidencePath: string | undefined;
   const paths: string[] = [];
   const error = (body: string): ParsedCommand => ({ kind: 'error', message: body + '\n' + HINT });
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? '';
-    if (arg === '--format' || arg === '--explain' || arg === '--typescript-evidence') {
+    if (
+      arg === '--typescript' ||
+      arg === '--format' ||
+      arg === '--explain' ||
+      arg === '--typescript-evidence'
+    ) {
       if (
+        (arg === '--typescript' && typescript !== undefined) ||
         (arg === '--format' && format !== undefined) ||
         (arg === '--explain' && explain !== undefined) ||
         (arg === '--typescript-evidence' && typescriptEvidencePath !== undefined)
@@ -81,7 +90,11 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
       const value = args[index + 1];
       if (value === undefined || value === '' || value.startsWith('-'))
         return error(`Option ${arg} requires a value.`);
-      if (arg === '--format') {
+      if (arg === '--typescript') {
+        if (!isTypeScriptMode(value))
+          return error('Expected auto, off or strict for --typescript.');
+        typescript = value;
+      } else if (arg === '--format') {
         if (value !== 'terminal' && value !== 'json')
           return error(
             `Invalid value for --format: ${escapeControlCharacters(value)}. Expected terminal or json.`,
@@ -103,6 +116,8 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
     } else if (arg.startsWith('-')) return { kind: 'error', message: unknownOptionMessage(arg) };
     else paths.push(arg);
   }
+  if (typescript !== undefined && typescriptEvidencePath !== undefined)
+    return error('Use --typescript or --typescript-evidence separately.');
   if (paths.length > 1) return { kind: 'error', message: TOO_MANY_ARGUMENTS };
   if (paths[0] === '') return { kind: 'error', message: INVALID_EMPTY_PROJECT_PATH };
   if (diagnostics && explain !== undefined)
@@ -110,6 +125,7 @@ export function parseCliArgs(args: readonly string[], cwd: string): ParsedComman
   return {
     kind: 'scan',
     projectPath: paths[0] === undefined ? cwd : resolve(cwd, paths[0]),
+    ...(typescript === undefined ? {} : { typescript }),
     ...(format === undefined ? {} : { format }),
     ...(explain === undefined ? {} : { explain }),
     ...(diagnostics ? { diagnostics: true } : {}),

@@ -139,9 +139,7 @@ depvitals --format json --explain demo-missing ./project
 ```
 
 An explanation reports one exact package. Its exit status follows that package's result. Use a full
-scan to enforce a project-wide check. Default JSON scans and explanations use report v3, including
-Vue. In v0.8.0, selecting a valid `--typescript-evidence <path>` artifact uses report v4 even when
-the artifact has no claims. Use `schemaVersion` to select the matching [schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md).
+scan to enforce a project-wide check. Static scans use report v3. Automatic or explicit compiler evidence selects v4, even with zero claims. Use `schemaVersion` to select the matching [schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md).
 `tool.version` identifies the CLI package version.
 For v0.6.1, use the [tagged report v2 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/schemas).
 For the historical v0.5.0 producer, use its [report v1 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas).
@@ -154,8 +152,7 @@ import. See the [Vue walkthrough and supported syntax](https://github.com/Matias
 
 ## TypeScript type declarations
 
-An unused `@types` finding means the scan found no supported evidence. The default
-scan does not run the compiler. Your build may depend on declarations through globals
+An unused `@types` finding means the scan found no supported evidence. Automatic analysis covers supported projects. Your build may depend on declarations through globals
 or other packages. Run the project's type check and build before removing declarations.
 
 An eligible root `tsconfig.json` with `"types": ["node"]` in `compilerOptions` credits
@@ -174,7 +171,21 @@ use the local tarball procedure in the CI guide. The
 [pinned Puppeteer Stream example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#public-example-puppeteer-stream)
 shows the same behavior for both Node and Chrome types in a public project.
 
-### Optional compiler evidence in v0.8.0
+### Automatic TypeScript analysis in v0.8.4
+
+Run `depvitals` as usual. With a root tsconfig and a declared or installed TypeScript
+compiler, DepVitals tries to collect and validate evidence in memory. It writes no
+artifact. The worker checks the local compiler entry against pinned SHA-256 digests
+for TypeScript 5.8.3, 5.9.2 and 5.9.3 before loading it.
+
+- `--typescript auto` (default) warns on collection failure and continues with a static scan.
+- `--typescript off` skips compiler collection and keeps JSON report v3.
+- `--typescript strict` requires successful collection and produces JSON report v4 with `--format json`.
+
+Set `{"typescript":"off"}` in `depvitals.config.json` for a persistent preference.
+The command line takes precedence. See [supported configurations](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#automatic-typescript-analysis).
+
+### Explicit compiler evidence
 
 The explicit workflow can credit a declared `@types` package when the selected project's
 TypeScript compiler resolves a supported source reference to that declaration. It requires
@@ -188,17 +199,17 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For default report v3, install DepVitals v0.8.3 once published and commit
+For a fixed report v3, install DepVitals v0.8.4 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.3
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.4
 ```
 
 Add this entry to `scripts` in `package.json`:
 
 ```json
-{ "check:dependencies": "depvitals --format json" }
+{ "check:dependencies": "depvitals --typescript off --format json" }
 ```
 
 In CI, install from the lockfile and run the check directly so its exit status reaches the job.
@@ -251,6 +262,6 @@ and [v0.6.0 release notes](https://github.com/MatiasRicardi/depvitals/blob/main/
 
 Scanning is offline and read-only in both modes. The explicit collector loads the trusted
 project's installed TypeScript compiler, reads declarations and writes the selected artifact.
-Scans consume the optional artifact as data and skip installed packages. After completed interactive scans, an optional update check requests public metadata for **DepVitals itself**, caches it outside the project and uploads no project data. CI, non-TTY, help/version and failed scans skip it. JSON scans and all explanations also skip it before any cache or network access. The `--diagnostics` and `--typescript-evidence` modes also bypass it in both output formats. Set `DEPVITALS_NO_UPDATE_CHECK=1` to disable it; see [privacy and shell examples](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#update-notice-and-privacy).
+Manual evidence scans consume the selected artifact as data. After completed interactive scans, an optional update check requests public metadata for **DepVitals itself**, caches it outside the project and uploads no project data. CI, non-TTY, help/version and failed scans skip it. JSON scans and all explanations also skip it before any cache or network access. The `--diagnostics` and `--typescript-evidence` modes also bypass it in both output formats. Set `DEPVITALS_NO_UPDATE_CHECK=1` to disable it; see [privacy and shell examples](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#update-notice-and-privacy).
 
 [Technical reference](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md) · [Contributing](https://github.com/MatiasRicardi/depvitals/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/MatiasRicardi/depvitals/blob/main/CHANGELOG.md) · [MIT license](https://github.com/MatiasRicardi/depvitals/blob/main/LICENSE)

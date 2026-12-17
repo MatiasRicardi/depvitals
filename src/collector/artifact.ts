@@ -197,7 +197,7 @@ function integer(value: unknown, minimum: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum;
 }
 
-function parseClaim(value: unknown): TypeScriptClaim {
+function parseClaim(value: unknown, automatic: boolean): TypeScriptClaim {
   const row = recordWithKeys(
     value,
     ['file', 'reference', 'specifier', 'position', 'owner', 'declaration'],
@@ -220,7 +220,8 @@ function parseClaim(value: unknown): TypeScriptClaim {
     (reference !== 'import' &&
       reference !== 'export-from' &&
       reference !== 'import-equals' &&
-      reference !== 'process') ||
+      reference !== 'process' &&
+      !(automatic && reference === 'symbol')) ||
     (reference === 'process' && specifier !== 'process')
   ) {
     throw new InvalidEvidenceData('invalid claim reference or specifier');
@@ -228,7 +229,9 @@ function parseClaim(value: unknown): TypeScriptClaim {
   if (
     typeof owner !== 'string' ||
     !/^@types\/[a-z0-9][a-z0-9._-]*$/u.test(owner) ||
-    ((reference === 'process' || specifier.startsWith('node:') || isBuiltin(specifier)) &&
+    ((reference === 'process' ||
+      specifier.startsWith('node:') ||
+      (reference !== 'symbol' && isBuiltin(specifier))) &&
       owner !== '@types/node')
   ) {
     throw new InvalidEvidenceData('invalid claim owner');
@@ -244,7 +247,7 @@ function parseClaim(value: unknown): TypeScriptClaim {
   return { file, reference, specifier, position: { offset, line, column }, owner, declaration };
 }
 
-export function parseTypeScriptEvidence(bytes: Buffer): TypeScriptEvidence {
+export function parseTypeScriptEvidence(bytes: Buffer, automatic = false): TypeScriptEvidence {
   if (bytes.length > typeScriptEvidenceByteLimit)
     throw new InvalidEvidenceData('artifact exceeds 8 MiB');
   const text = decodeText(bytes);
@@ -275,7 +278,7 @@ export function parseTypeScriptEvidence(bytes: Buffer): TypeScriptEvidence {
   );
   if (
     name !== 'typescript' ||
-    version !== '5.9.3' ||
+    (version !== '5.9.3' && !(automatic && (version === '5.8.3' || version === '5.9.2'))) ||
     typeof entrySha256 !== 'string' ||
     !digestPattern.test(entrySha256)
   ) {
@@ -283,7 +286,7 @@ export function parseTypeScriptEvidence(bytes: Buffer): TypeScriptEvidence {
   }
   const checked: TypeScriptClaim[] = [];
   for (const row of claims as unknown[]) {
-    const claim = parseClaim(row);
+    const claim = parseClaim(row, automatic);
     const last = checked[checked.length - 1];
     if (last !== undefined) {
       if (compareTypeScriptClaims(last, claim) >= 0) {

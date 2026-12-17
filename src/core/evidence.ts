@@ -64,7 +64,7 @@ export type ConfigOccurrence = {
 export type TypeScriptResolutionEvidence = {
   readonly kind: 'typescript-resolution';
   readonly file: string;
-  readonly reference: 'import' | 'export-from' | 'import-equals' | 'process';
+  readonly reference: 'import' | 'export-from' | 'import-equals' | 'process' | 'symbol';
   readonly specifier: string;
   readonly position: SourceEvidence['position'];
   readonly owner: string;

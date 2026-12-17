@@ -23,7 +23,7 @@
  *   project contains, and script/configuration names alone never create a missing finding;
  * - a workspace child manifest and lockfile/package-manager metadata are outside the scanned
  *   project boundary and contribute no evidence in either direction;
- * - the analysis path can reach neither the network nor a process/eval primitive, and the source
+ * - the static analysis modules import no network, process or eval primitives, and the source
  *   surface stays closed to unrequested modules; notifier helpers and the root-only Step 87
  *   JSON shape reader are explicitly allowlisted without changing the CLI or result surface;
  * - the analysis result gained no new finding category and `src/index.ts` gained no public entry point.
@@ -428,7 +428,7 @@ describe('Step 62: workspace children and lockfiles stay outside the project bou
   });
 });
 
-describe('Step 62: the analysis path has no network or execution capability', () => {
+describe('Step 62: the static analysis modules use no network or execution primitives directly', () => {
   const ANALYSIS_DIRECTORIES = ['config', 'core', 'scanner', 'detectors', 'reporters'];
 
   const analysisFiles = ANALYSIS_DIRECTORIES.flatMap((directory) =>
@@ -506,6 +506,7 @@ describe('Step 62: the analysis path has no network or execution capability', ()
     // Steps 151–152 add the internal root tsconfig reader and extends collector.
     // Step 193 adds the internal, I/O-free Vue script span reader.
     // Step 195 adds the explicit TypeScript collector, separate from the analysis path.
+    // v0.8.4 confines the compiler worker and its process launcher to collector/.
     expect(modules).toEqual([
       'cli/entry.ts',
       'cli/index.ts',
@@ -518,10 +519,12 @@ describe('Step 62: the analysis path has no network or execution capability', ()
       'cli/parseCliArgs.ts',
       'cli/runCli.ts',
       'collector/artifact.ts',
+      'collector/automatic.ts',
       'collector/collect.ts',
       'collector/compiler.ts',
       'collector/index.ts',
       'collector/inputs.ts',
+      'collector/launch.ts',
       'config/ignoreDependencies.ts',
       'config/ignorePaths.ts',
       'config/projectConfigError.ts',

@@ -84,11 +84,15 @@ export async function readTypeScriptEvidence(
 export async function readBoundTypeScriptEvidence(
   projectRoot: string,
   artifactPath: string,
+  memory?: Buffer,
 ): Promise<BoundTypeScriptEvidence> {
   const path = resolve(artifactPath);
   if (path.includes('\0')) throw new TypeScriptEvidenceError(path, 'invalid artifact path');
   try {
-    const artifact = parseTypeScriptEvidence(await readArtifact(jsonDiskPath(path)));
+    const artifact = parseTypeScriptEvidence(
+      memory ?? (await readArtifact(jsonDiskPath(path))),
+      memory !== undefined,
+    );
     const byFile = new Map<string, TypeScriptClaim[]>();
     for (const claim of artifact.claims) {
       const claims = byFile.get(claim.file);
@@ -96,28 +100,33 @@ export async function readBoundTypeScriptEvidence(
       else claims.push(claim);
     }
     let bindingFailure: InvalidEvidenceData | undefined;
-    const inputs = await readTypeScriptInputs(projectRoot, (file, bytes, packageType) => {
-      const claims = byFile.get(file);
-      if (claims !== undefined) {
-        if (bindingFailure === undefined) {
-          try {
-            bindReferences(file, bytes, packageType, claims);
-          } catch (cause) {
-            if (
-              !(cause instanceof InvalidEvidenceData) &&
-              !(cause instanceof ModuleSpecifierError)
-            ) {
-              throw cause;
+    const inputs = await readTypeScriptInputs(
+      projectRoot,
+      (file, bytes, packageType) => {
+        const claims = byFile.get(file);
+        if (claims !== undefined) {
+          if (bindingFailure === undefined) {
+            try {
+              bindReferences(file, bytes, packageType, claims);
+            } catch (cause) {
+              if (
+                !(cause instanceof InvalidEvidenceData) &&
+                !(cause instanceof ModuleSpecifierError)
+              ) {
+                throw cause;
+              }
+              bindingFailure = new InvalidEvidenceData(
+                `could not bind references in ${file}: ${cause.message}`,
+                { cause },
+              );
             }
-            bindingFailure = new InvalidEvidenceData(
-              `could not bind references in ${file}: ${cause.message}`,
-              { cause },
-            );
           }
+          byFile.delete(file);
         }
-        byFile.delete(file);
-      }
-    });
+      },
+      undefined,
+      memory !== undefined,
+    );
     if (artifact.inputSha256 !== inputs.inputSha256) {
       throw new InvalidEvidenceData(
         'project input fingerprint changed. Regenerate the artifact for this project',
@@ -134,7 +143,12 @@ export async function readBoundTypeScriptEvidence(
     }
     // Re-discover as well as re-hash so additions and removals can invalidate this read.
     // This is an observed consistency check, not an atomic filesystem snapshot.
-    const current = await readTypeScriptInputs(projectRoot);
+    const current = await readTypeScriptInputs(
+      projectRoot,
+      undefined,
+      undefined,
+      memory !== undefined,
+    );
     await inputs.verifyRoot();
     if (current.inputSha256 !== inputs.inputSha256) {
       throw new InvalidEvidenceData(
@@ -154,7 +168,7 @@ export async function readBoundTypeScriptEvidence(
         rawManifest: inputs.rawManifest,
         policy: inputs.policy,
         rootEntries: inputs.rootEntries,
-        configBytes: inputs.configBytes,
+        configBytes: inputs.rootBytes,
         coverJavaScript: inputs.coverJavaScript,
       },
       verifySource(file, bytes) {
@@ -175,7 +189,12 @@ export async function readBoundTypeScriptEvidence(
         }
         if (inputs.includeJsonInputs) {
           try {
-            const latest = await readTypeScriptInputs(projectRoot);
+            const latest = await readTypeScriptInputs(
+              projectRoot,
+              undefined,
+              undefined,
+              memory !== undefined,
+            );
             await inputs.verifyRoot();
             if (latest.inputSha256 !== inputs.inputSha256) {
               throw new InvalidEvidenceData(
@@ -243,7 +262,11 @@ function bindReferences(
   const positionAt = createSourcePositioner(source);
   for (const { reference, specifier, position } of claims) {
     const found = references.get(position.offset);
-    if (found?.reference !== reference || found.specifier !== specifier) {
+    const matches =
+      reference === 'symbol'
+        ? source.startsWith(specifier, position.offset)
+        : found?.reference === reference && found.specifier === specifier;
+    if (!matches) {
       throw new InvalidEvidenceData(
         `reference does not match source syntax in ${file} at offset ${String(position.offset)}`,
       );

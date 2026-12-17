@@ -18,12 +18,12 @@ A clean report means no issues were found through supported evidence. It does no
 
 ## CLI and JSON reports
 
-The current build supports default JSON v3 reports, opt-in JSON v4 reports, package explanations and optional full-scan diagnostics.
+The current build supports static JSON v3 reports, compiler-backed JSON v4 reports, package explanations and optional full-scan diagnostics.
 Check the installed version with standalone `--version`. JSON reports and explanations have been
 available since v0.4.0; `--diagnostics` was added in v0.5.0.
 
 ```text
-depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics] [--typescript-evidence <path>]
+depvitals [project] [--format terminal|json] [--explain <package>] [--diagnostics] [--typescript auto|off|strict | --typescript-evidence <path>]
 depvitals --help
 depvitals --version
 ```
@@ -40,6 +40,7 @@ depvitals --version
   or after the path/format option. It cannot be combined with `--explain`. `--diagnostics=true`,
   `--no-diagnostics` and `-d` are invalid. `--diagnostics true` selects the directory `true`;
   the word is not a boolean value. `--format --diagnostics` is a missing-format-value error.
+- [Automatic analysis](#automatic-typescript-analysis) can warn on stderr alongside a completed static report.
 - Use `--typescript-evidence <path>` once for scan or explain. A relative evidence path is
   resolved from the invoking directory. The flag bypasses the update check.
 - Help (`-h`, `--help`) and version (`-v`, `--version`) must be used alone. They skip the project.
@@ -79,7 +80,7 @@ error produces empty stdout, including with `--format json`. The package ships t
 [v3 semantic contract](../schemas/README.md#report-v3-semantic-contract) and
 [normative v3 examples](../schemas/examples/v3/README.md). Consumers validate the report and its
 cross-field counts, finding and package relationships. A completed scan or explanation emits
-`schemaVersion: 3` by default. A valid explicitly selected TypeScript evidence artifact selects
+`schemaVersion: 3` without compiler evidence. Valid automatic or manually selected evidence selects
 `schemaVersion: 4`, including an artifact with zero claims. See the
 [v4 schema](../schemas/report-v4.schema.json), [semantic contract](../schemas/README.md#report-v4-semantic-contract)
 and [examples](../schemas/examples/v4/README.md). `tool.version` identifies the installed CLI package. Use the
@@ -205,9 +206,9 @@ observations. They establish behavior on those inputs, not safe-removal or frame
 
 This configuration requires DepVitals 0.3.0 or newer. The npm commands in the README use the npm release; check `depvitals --version` when using an older installation.
 
-A scan reads only `<selected project root>/depvitals.config.json`, using that exact filename and casing. There is no parent/child config search, `package.json` field, executable config, alternate format, inheritance, preset or CLI override. Help/version bypass project/config reads. No file, `{}`, and empty arrays all use the corrected defaults.
+A scan reads only `<selected project root>/depvitals.config.json`, using that exact filename and casing. There is no parent/child config search, `package.json` field, executable config, alternate format, inheritance, preset or CLI override for exclusions. Help/version bypass project/config reads. No file, `{}`, and empty arrays all use the corrected defaults.
 
-The file must contain a strict JSON object with only these optional string-array fields:
+The file must contain a strict JSON object with the optional string `typescript` (auto, off or strict) and these optional string-array fields:
 
 | Field                | Effect                                                                                |
 | -------------------- | ------------------------------------------------------------------------------------- |
@@ -582,6 +583,37 @@ With v3, the two packages leave `unusedDevDependencies`. The full scan still exi
 because the snapshot has other findings. If your shell stops on a nonzero exit,
 run the scan and explanations separately.
 
+## Automatic TypeScript analysis
+
+Since 0.8.4, scans and explanations use `--typescript auto` by default. Set
+`typescript` in `depvitals.config.json` or override it with the CLI. A manual
+`--typescript-evidence` path bypasses the configured mode and cannot be combined
+with the mode flag.
+
+- `auto` attempts collection with a root `tsconfig.json` and a declared TypeScript
+  dependency or a local TypeScript installation. Otherwise scanning stays static.
+  Collection failures produce a warning on stderr and a static report. Changes
+  detected during evidence binding or analysis still invalidate the scan.
+- `strict` always attempts collection. Failure exits 1 with empty stdout and a
+  diagnostic. Use this mode for CI that requires a v4 report.
+- `off` skips the compiler. Use it for v3 consumers or to avoid compiler overhead.
+
+The worker verifies the local npm or pnpm compiler entry against pinned hashes
+for 5.8.3, 5.9.2 and 5.9.3. It runs in a separate process with a 60-second
+timeout and a 1024 MiB V8 old-space limit. This process is not a security sandbox.
+Evidence travels through memory and uses the same binding and freshness checks
+as saved evidence. No temporary artifact or installation is required beyond
+the project's own installed compiler and declarations.
+
+Automatic modes also accept NodeNext and Bundler resolution and one sibling
+base such as `"extends": "./tsconfig.base.json"` with only `compilerOptions`
+and optional `$schema`. Both configs enter the fingerprint. Package bases,
+chains and project references remain unsupported. The static scanner retains
+its existing limits on path aliases. Compiler evidence includes uniquely owned
+symbols such as `Buffer`, `NodeJS.Timeout`, `Express.Multer.File` or a member
+provided by a transitive declaration. Only declared owners receive credit.
+An installed declaration alone does not establish usage.
+
 ## Compiler-backed TypeScript evidence in v0.8.0
 
 Use a project-local TypeScript **5.9.3** in a supported npm or pnpm `node_modules` layout.
@@ -607,7 +639,7 @@ covers the original bytes, including any BOM.
 A selected root outside the supported
 scope produces a diagnostic naming the file.
 See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
-before setting up the workflow. The default v3 path remains available for other configurations.
+before setting up the workflow. The `--typescript off` v3 path remains available for other configurations.
 
 The collector supports static imports, re-exports, external import-equals and eligible runtime
 references to the Node `process` global in root-owned `.ts`, `.tsx`, `.mts` and `.cts` source.

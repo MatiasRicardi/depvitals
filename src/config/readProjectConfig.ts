@@ -10,7 +10,13 @@ import { normalizeIgnoreDependencies } from './ignoreDependencies.js';
 import { normalizeIgnorePaths } from './ignorePaths.js';
 import { ProjectConfigError } from './projectConfigError.js';
 
+export type TypeScriptMode = 'auto' | 'off' | 'strict';
+export function isTypeScriptMode(value: unknown): value is TypeScriptMode {
+  return value === 'auto' || value === 'off' || value === 'strict';
+}
+
 export type RawProjectConfig = {
+  readonly typescript?: TypeScriptMode;
   readonly ignorePaths: readonly string[];
   readonly ignoreDependencies: readonly string[];
 };
@@ -81,16 +87,23 @@ async function readRawConfigWithEntries(
     throw new ProjectConfigError(`${path} must contain a JSON object`, 'invalid-shape');
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'ignorePaths' && key !== 'ignoreDependencies') {
+    if (key !== 'ignorePaths' && key !== 'ignoreDependencies' && key !== 'typescript') {
       throw new ProjectConfigError(
-        `${path} has unsupported field ${JSON.stringify(key)}; only ignorePaths and ignoreDependencies are supported`,
+        `${path} has unsupported field ${JSON.stringify(key)}; expected ignorePaths, ignoreDependencies or typescript`,
         'invalid-shape',
       );
     }
   }
   const config = parsed as Record<string, unknown>;
+  const mode = config['typescript'];
+  if (mode !== undefined && !isTypeScriptMode(mode))
+    throw new ProjectConfigError(
+      `${path} field typescript must be auto, off or strict`,
+      'invalid-shape',
+    );
   return {
     raw: Object.freeze({
+      ...(mode === undefined ? {} : { typescript: mode }),
       ignorePaths: readStrings(config['ignorePaths'], 'ignorePaths', path),
       ignoreDependencies: readStrings(config['ignoreDependencies'], 'ignoreDependencies', path),
     }),
@@ -138,6 +151,7 @@ function unreadable(path: string, cause: unknown): ProjectConfigError {
 
 /** Validated internal snapshot; no policy is applied to discovery or findings here. */
 export type ProjectConfig = {
+  readonly typescript?: TypeScriptMode;
   readonly ignorePaths: readonly string[];
   readonly ignoreDependencies: readonly string[];
 };
@@ -159,6 +173,7 @@ export async function readProjectConfigSnapshot(
   const path = join(resolve(projectRoot), CONFIG_FILENAME);
   return {
     config: Object.freeze({
+      ...(raw.typescript === undefined ? {} : { typescript: raw.typescript }),
       ignorePaths: normalizeIgnorePaths(raw.ignorePaths, path),
       ignoreDependencies: normalizeIgnoreDependencies(raw.ignoreDependencies, path),
     }),

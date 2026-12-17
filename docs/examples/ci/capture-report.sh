@@ -20,7 +20,7 @@ report_dir="$1"
 mkdir -- "$report_dir"
 
 set +e
-./node_modules/.bin/depvitals "${scan_args[@]}" \
+./node_modules/.bin/depvitals --typescript off "${scan_args[@]}" \
   > "$report_dir/depvitals-report.json" \
   2> "$report_dir/depvitals-diagnostics.txt"
 scan_status=$?

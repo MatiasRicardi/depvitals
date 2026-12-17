@@ -47,6 +47,23 @@ export function parseRootTsconfig(bytes: Buffer): RootTsconfig {
   }
 }
 
+export function compilerDocument(bytes: Buffer): Record<string, unknown> {
+  const { json, ambiguousOptions, ambiguousTypes, ambiguousAliases } = stripJsoncTrivia(
+    UTF8.decode(bytes).replace(/^\uFEFF/u, ''),
+  );
+  const value: unknown = JSON.parse(json);
+  if (
+    !isObject(value) ||
+    ambiguousOptions ||
+    ambiguousTypes ||
+    ambiguousAliases ||
+    (value['compilerOptions'] !== undefined && !isObject(value['compilerOptions']))
+  ) {
+    throw new Error('Expected unambiguous compiler options for local extends');
+  }
+  return value;
+}
+
 function readDocument(text: string): RootTsconfig {
   const { json, ambiguousOptions, ambiguousTypes, ambiguousAliases } = stripJsoncTrivia(text);
   const parsed: unknown = JSON.parse(json);

@@ -73,7 +73,7 @@ function selectedDeclarations(
 
 /**
  * Read declarations through the selected project's trusted compiler and return attribution facts.
- * The default CLI does not use this entry. Collection performs no writes.
+ * Collection performs no writes.
  */
 export async function collectTypeScriptDeclarations(
   projectRoot: string,
@@ -88,6 +88,7 @@ export async function collectTypeScriptDeclarations(
 export async function collectFromInputs(
   inputs: TypeScriptInputs,
   output?: string,
+  automatic = false,
 ): Promise<{ collection: TypeScriptCollection; verifySources: () => Promise<void> }> {
   const { project, manifest, sources } = inputs;
   const {
@@ -95,7 +96,7 @@ export async function collectFromInputs(
     identity,
     program,
     verifySources: verifyCompilerSources,
-  } = await openCompilerProgram(project, inputs, output);
+  } = await openCompilerProgram(project, inputs, output, automatic);
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
     throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
   }
@@ -200,7 +201,7 @@ export async function collectFromInputs(
     ): void {
       const declarations = selectedDeclarations(providers, symbol, usableDeclaration);
       if (declarations === undefined) return;
-      const builtin = isBuiltin(specifier);
+      const builtin = reference !== 'symbol' && isBuiltin(specifier);
       if (specifier.startsWith('node:') && !builtin) return;
       if ((reference === 'process' || builtin) && declarations.owner !== '@types/node') return;
       if (claims.length + declarations.paths.length > typeScriptEvidenceClaimLimit) {
@@ -221,12 +222,35 @@ export async function collectFromInputs(
     }
 
     visit(file, file);
+
+    // Resolve concrete type references and members through the checker, including
+    // members whose declarations come from a dependency of an imported package.
+    function visitSymbol(node: Node, source: SourceFile): void {
+      if (api.isIdentifier(node) && node.text !== 'process' && node.getText(source) === node.text) {
+        const parent = node.parent;
+        if (
+          api.isQualifiedName(parent) ||
+          api.isTypeReferenceNode(parent) ||
+          api.isTypeQueryNode(parent) ||
+          api.isPropertyAccessExpression(parent) ||
+          api.isInExpressionContext(node)
+        ) {
+          const symbol = checker.getSymbolAtLocation(node);
+          if (symbol !== undefined && !(symbol.flags & api.SymbolFlags.Alias))
+            addClaim(source, node, 'symbol', node.text, symbol);
+        }
+      }
+      api.forEachChild(node, (child) => {
+        visitSymbol(child, source);
+      });
+    }
+    if (automatic && providers.size > 0) visitSymbol(file, file);
   }
   return {
     collection: { compiler: identity, config: compilerConfigName, claims },
     async verifySources() {
       // The fingerprint also covers discovered files outside the compiler program.
-      const current = await readTypeScriptInputs(project, undefined, output);
+      const current = await readTypeScriptInputs(project, undefined, output, automatic);
       await inputs.verifyRoot();
       if (current.inputSha256 !== inputs.inputSha256) {
         throw new Error(
