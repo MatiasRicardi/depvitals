@@ -12,6 +12,7 @@ import {
 } from '../collector/artifact.js';
 import {
   isFileSystemError,
+  jsonDiskPath,
   readTypeScriptInputs,
   sha256,
   TypeScriptInputError,
@@ -87,7 +88,7 @@ export async function readBoundTypeScriptEvidence(
   const path = resolve(artifactPath);
   if (path.includes('\0')) throw new TypeScriptEvidenceError(path, 'invalid artifact path');
   try {
-    const artifact = parseTypeScriptEvidence(await readArtifact(path));
+    const artifact = parseTypeScriptEvidence(await readArtifact(jsonDiskPath(path)));
     const byFile = new Map<string, TypeScriptClaim[]>();
     for (const claim of artifact.claims) {
       const claims = byFile.get(claim.file);
