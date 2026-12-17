@@ -45,14 +45,14 @@ depvitals --version
   resolved from the invoking directory. The flag bypasses the update check.
 - Help (`-h`, `--help`) and version (`-v`, `--version`) must be used alone. They skip the project.
 
-| Invocation result                                | Exit | stdout                  | stderr                                   |
-| ------------------------------------------------ | ---: | ----------------------- | ---------------------------------------- |
-| Clean full scan                                  |    0 | Report                  | Empty or eligible terminal update notice |
-| Full scan with findings                          |    1 | Report                  | Empty or eligible terminal update notice |
-| Explanation for `used`, `declared` or `excluded` |    0 | One package explanation | Empty                                    |
-| Explanation for `unused`, `missing` or `unknown` |    1 | One package explanation | Empty                                    |
-| Invalid arguments or operational failure         |    1 | Empty                   | Diagnostic                               |
-| Standalone help or version                       |    0 | Help or version         | Empty                                    |
+| Invocation result                                | Exit | stdout                  | stderr                                     |
+| ------------------------------------------------ | ---: | ----------------------- | ------------------------------------------ |
+| Clean full scan                                  |    0 | Report                  | Optional fallback warning or update notice |
+| Full scan with findings                          |    1 | Report                  | Optional fallback warning or update notice |
+| Explanation for `used`, `declared` or `excluded` |    0 | One package explanation | Optional fallback warning                  |
+| Explanation for `unused`, `missing` or `unknown` |    1 | One package explanation | Optional fallback warning                  |
+| Invalid arguments or operational failure         |    1 | Empty                   | Diagnostic                                 |
+| Standalone help or version                       |    0 | Help or version         | Empty                                      |
 
 Argument errors retain their precedence: a non-standalone help/version flag fails first;
 other token errors (unknown/missing/duplicate options) fail left to right, followed by too many
@@ -237,10 +237,11 @@ into any existing `json.schemas` array.
 ```
 
 The URL resolves relative to the workspace root. The mapping selects the root
-`depvitals.config.json`. Keep its contents in normal JSON mode with the two supported keys.
+`depvitals.config.json`. Keep its contents in normal JSON mode with the supported keys.
 
 ```json
 {
+  "typescript": "auto",
   "ignorePaths": ["test/generated", "./sample data//inputs/"],
   "ignoreDependencies": ["Foo", "@scope/_demo", "@scope/-demo"]
 }
@@ -253,8 +254,8 @@ The CLI additionally enforces portable literal paths and normalization, includin
 `../outside`, `src/*.js` and `./.`. VS Code supports workspace settings and relative schema
 URLs. [VS Code JSON schema settings](https://code.visualstudio.com/docs/languages/json#_json-schemas-and-settings)
 
-To pin editor validation to v0.5.0, the same mapping can use the immutable URL
-`https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.5.0/schemas/depvitals-config.schema.json`.
+After the v0.8.4 release, pin editor validation including the `typescript` option to
+`https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.4/schemas/depvitals-config.schema.json`.
 The installed-schema URL also supports offline editing.
 
 ### Source path exclusions
@@ -325,11 +326,11 @@ no dependency evidence. A malformed boundary or supported script that cannot be 
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The default below selects the v0.8.3 npm release once available.
+before publication. The example defaults to v0.8.4 once published.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.3}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.4}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -752,7 +753,7 @@ EOF
 ```
 
 For an offline replay, set `TYPESCRIPT_PACKAGE` to the absolute path of the exact TypeScript
-5.9.3 npm tarball. The fixture excludes its compiler from final findings because only the separate collector uses it.
+5.9.3 npm tarball. The fixture excludes its compiler from final findings because the compiler is tooling for this example.
 Each run creates a fresh evidence directory outside the selected root. The collector must
 succeed before the scan or explanation starts.
 

@@ -245,7 +245,7 @@ Requires DepVitals **0.3.0 or newer**. Create `depvitals.config.json` at the sca
 `ignorePaths` excludes literal source paths/subtrees; `ignoreDependencies` hides exact package names from findings. No globs. Exclusions narrow what a clean report means; excluding the only source reference can make a dependency unused. See the [configuration reference](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#optional-project-configuration) for validation and precedence.
 
 The [packaged editor schema](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/depvitals-config.schema.json)
-can check the two keys in an editor. Follow the [workspace association example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#editor-validation),
+checks both exclusion lists and the optional `typescript` mode (since 0.8.4). Follow the [workspace association example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#editor-validation),
 using the installed local asset or the version-pinned URL. Keep `$schema` out of the project
 configuration; the CLI rejects unknown keys and still enforces complete literal-path rules.
 
@@ -255,8 +255,10 @@ Scans cover JS/TS, JSX/TSX, declaration files and supported inline Vue scripts, 
 script commands and bounded ESLint/Jest hints. The selected root's `tsconfig.json` can credit an
 exact declared package through `extends` or an eligible explicit `compilerOptions.types` list.
 `--explain` shows the selector. Only source evidence creates missing findings.
-Tsconfig inheritance, path aliases, workspace aggregation, blanket `@types` inference and
-automatic fixes are outside the scope. See the
+Automatic compiler analysis supports one local sibling base config. Static scanning
+recognizes [local aliases](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#local-typescript-specifiers)
+in standalone CommonJS projects with Node resolution. Workspace aggregation,
+blanket `@types` inference and automatic fixes remain outside the scope. See the
 [TypeScript configuration rules](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#root-typescript-configuration)
 and [v0.6.0 release notes](https://github.com/MatiasRicardi/depvitals/blob/main/docs/releases/v0.6.0.md).
 

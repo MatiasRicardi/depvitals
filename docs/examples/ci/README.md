@@ -9,7 +9,7 @@ The separate TypeScript evidence recipe consumes report v4. Both use Node.js 22
 
 ## Install the pinned versions
 
-Once v0.8.4 is published, install the exact default v3 producer with Vue support and the
+Once v0.8.4 is published, install the pinned CLI with Vue support and the
 verifier dependency, then commit the generated lockfile with the copied recipe.
 
 ```sh
@@ -71,7 +71,7 @@ these `compilerOptions` when present:
 - `plugins`, `preserveSymlinks`, `resolvePackageJsonExports`
 - `resolvePackageJsonImports`, `rootDirs`, `typeRoots`
 
-Use the default v3 scan if your project needs any of these settings.
+Use `--typescript off` for a v3 scan if your project needs any of these settings.
 
 If DepVitals and TypeScript are installed only for this workflow, add them
 to the root `depvitals.config.json` so the CI-only calls do not produce unused

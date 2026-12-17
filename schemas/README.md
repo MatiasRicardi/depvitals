@@ -217,13 +217,13 @@ With DepVitals installed in the workspace, add this filename association to
 ```
 
 The URL resolves from the workspace root and the file match selects its root configuration.
-That configuration accepts only `ignorePaths` and `ignoreDependencies`, so an instance-level
+The supported keys are `ignorePaths`, `ignoreDependencies` and, since v0.8.4, `typescript` (auto, off or strict). An instance-level
 `$schema` field is rejected. The editor schema checks structure and dependency identifiers.
 The CLI also checks complete literal path rules and normalization.
 [VS Code JSON schema settings](https://code.visualstudio.com/docs/languages/json#_json-schemas-and-settings)
 
-The same workspace mapping can pin the schema to v0.5.0 with this immutable URL:
-`https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.5.0/schemas/depvitals-config.schema.json`.
+After the v0.8.4 release, the same workspace mapping can pin the schema to
+`https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.4/schemas/depvitals-config.schema.json`.
 Use the local installed asset for offline editing. For accepted config examples and CLI-only
 path limits, see the
 [editor guide](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#editor-validation).
