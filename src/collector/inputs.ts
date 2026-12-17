@@ -48,6 +48,7 @@ export type TypeScriptInputs = {
   readonly policy: ProjectConfig;
   readonly rootEntries: readonly string[];
   readonly rootBytes: Buffer;
+  readonly typesFile: string;
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
   readonly includeJsonInputs: boolean;
@@ -158,6 +159,7 @@ export async function readTypeScriptInputs(
   const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
   const rootBytes = await readCompilerConfig(project);
   let configBytes = rootBytes;
+  let typesFile = compilerConfigName;
   fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
   if (automatic) {
     const config = parseRootTsconfig(rootBytes);
@@ -173,6 +175,7 @@ export async function readTypeScriptInputs(
       }
       const root = compilerDocument(rootBytes);
       delete root['extends'];
+      if (!Object.hasOwn(root['compilerOptions'] ?? {}, 'types')) typesFile = base.slice(2);
       root['compilerOptions'] = {
         ...(parent['compilerOptions'] as object),
         ...(root['compilerOptions'] as object),
@@ -263,6 +266,7 @@ export async function readTypeScriptInputs(
     rootEntries,
     configBytes,
     rootBytes,
+    typesFile,
     sources,
     coveredSources,
     includeJsonInputs,

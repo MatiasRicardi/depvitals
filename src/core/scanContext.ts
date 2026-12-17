@@ -83,7 +83,11 @@ export async function createScanContext(
   const tsconfig =
     bound === undefined
       ? await readRootTsconfig(manifest.root, rootEntries)
-      : parseRootTsconfig(bound.configBytes);
+      : parseRootTsconfig(bound.rootBytes);
+  const typesConfig =
+    bound && bound.configBytes !== bound.rootBytes
+      ? parseRootTsconfig(bound.configBytes)
+      : tsconfig;
   const declaredNames = manifest.declaredDependencyNames;
   configEvidence.push(
     ...collectNodemonExecUsage(manifest.scripts, raw['nodemonConfig'], rootEntries, declaredNames),
@@ -91,7 +95,11 @@ export async function createScanContext(
   for (const occurrence of collectTypescriptConfigUsage(tsconfig, declaredNames)) {
     configEvidence.push(occurrence);
   }
-  for (const occurrence of collectTypescriptTypeUsage(tsconfig, declaredNames)) {
+  for (const occurrence of collectTypescriptTypeUsage(
+    typesConfig,
+    declaredNames,
+    bound?.typesFile,
+  )) {
     configEvidence.push(occurrence);
   }
   configEvidence.sort(

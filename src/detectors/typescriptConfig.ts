@@ -26,13 +26,18 @@ function selectedPackageRoot(value: string): string | undefined {
   return packageName;
 }
 
-function configOccurrence(packageName: string, pointer: string, value: string): ConfigOccurrence {
+function configOccurrence(
+  packageName: string,
+  pointer: string,
+  value: string,
+  file: string = ROOT_TSCONFIG_FILENAME,
+): ConfigOccurrence {
   return {
     packageName,
     evidence: {
       kind: 'config',
       detector: 'typescript',
-      file: ROOT_TSCONFIG_FILENAME,
+      file,
       pointer,
       value,
     },
@@ -66,6 +71,7 @@ export function collectTypescriptConfigUsage(
 export function collectTypescriptTypeUsage(
   config: RootTsconfig,
   declaredPackageNames: ReadonlySet<string>,
+  file: string = ROOT_TSCONFIG_FILENAME,
 ): readonly ConfigOccurrence[] {
   if (config.kind !== 'usable' || config.types === undefined) return [];
 
@@ -78,7 +84,7 @@ export function collectTypescriptTypeUsage(
     if (!isExactPackageRoot(packageName) || !declaredPackageNames.has(packageName)) continue;
 
     const pointer = jsonPointer('compilerOptions', 'types', String(index));
-    occurrences.push(configOccurrence(packageName, pointer, value));
+    occurrences.push(configOccurrence(packageName, pointer, value, file));
   }
   return occurrences;
 }

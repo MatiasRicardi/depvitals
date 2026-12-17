@@ -216,7 +216,7 @@ function assertProjectSource(project: string, file: string): void {
   }
 }
 
-function decodeJson(bytes: Buffer): string {
+function decodeCompilerText(bytes: Buffer): string {
   // Match the project compiler's BOM handling on the exact bytes already hashed.
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     return bytes
@@ -393,6 +393,7 @@ export async function openCompilerProgram(
   const compilerReadFile = host.readFile.bind(host);
   const sourceDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const sourceDigests = new Map<string, string>();
+  const declarationPaths = new Map<string, string>();
   let readFailure: Error | undefined;
 
   function localDirectory(directory: string): boolean {
@@ -438,7 +439,24 @@ export async function openCompilerProgram(
           !/\.(?:[cm]?ts|tsx)$/u.test(file) &&
           !(inputs?.coverJavaScript === true && /\.(?:[cm]?js|jsx)$/u.test(file)))
       ) {
-        if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;
+        if (!api.sys.fileExists(file)) return undefined;
+        const canonical = realpathSync(file);
+        if (!isInside(project, canonical)) return undefined;
+        if (inNodeModules(file) && /\.d\.[cm]?ts$/iu.test(file)) {
+          // Track both the resolved bytes and the link used by npm or pnpm.
+          assertProjectSource(project, canonical);
+          const bytes = readFileSync(canonical);
+          const digest = sha256(bytes);
+          if (
+            (declarationPaths.get(file) ?? canonical) !== canonical ||
+            (sourceDigests.get(canonical) ?? digest) !== digest
+          ) {
+            throw new Error('Declaration changed while building the TypeScript Program');
+          }
+          declarationPaths.set(file, canonical);
+          sourceDigests.set(canonical, digest);
+          return decodeCompilerText(bytes);
+        }
         return compilerReadFile(file);
       }
       // TypeScript's getSourceFile calls this reader. Retain the original BOM and bytes for offsets.
@@ -450,7 +468,7 @@ export async function openCompilerProgram(
       if (previous !== undefined && previous !== digest) {
         throw new Error('Source changed while building the TypeScript Program');
       }
-      const text = file.endsWith('.json') ? decodeJson(bytes) : sourceDecoder.decode(bytes);
+      const text = file.endsWith('.json') ? decodeCompilerText(bytes) : sourceDecoder.decode(bytes);
       sourceDigests.set(file, digest);
       return text;
     } catch (cause) {
@@ -487,6 +505,10 @@ export async function openCompilerProgram(
     program,
     verifySources: () => {
       if (readFailure !== undefined) throw readFailure;
+      for (const [file, canonical] of declarationPaths) {
+        if (realpathSync(file) !== canonical)
+          throw new Error('TypeScript declaration target changed during collection: ' + file);
+      }
       for (const [file, digest] of sourceDigests) {
         try {
           assertProjectSource(project, file);

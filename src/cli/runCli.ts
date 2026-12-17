@@ -128,7 +128,17 @@ async function runScan(
     if (!context.typescriptEvidence && mode !== 'off') {
       const result = collectAutomaticEvidence(projectPath, context, mode);
       if (result && 'bytes' in result) {
-        context = await createScanContext(projectPath, { memory: result.bytes });
+        try {
+          context = await createScanContext(projectPath, { memory: result.bytes });
+        } catch (cause) {
+          if (mode !== 'auto' || !(cause instanceof TypeScriptEvidenceError)) throw cause;
+          // Drop both the rejected evidence and the original project snapshot.
+          context = await createScanContext(projectPath);
+          warning =
+            'Warning: TypeScript analysis unavailable. ' +
+            escapeControlCharacters(cause.message) +
+            ' Continuing with static analysis.\n';
+        }
         const artifact = context.typescriptEvidence?.artifact;
         if (artifact && command.format !== 'json') {
           const count = new Set(artifact.claims.map((claim) => claim.owner)).size;

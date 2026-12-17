@@ -593,8 +593,8 @@ with the mode flag.
 
 - `auto` attempts collection with a root `tsconfig.json` and a declared TypeScript
   dependency or a local TypeScript installation. Otherwise scanning stays static.
-  Collection failures produce a warning on stderr and a static report. Changes
-  detected during evidence binding or analysis still invalidate the scan.
+  Collection or generated-evidence validation failures produce a warning on stderr
+  and a fresh static scan. Changes detected during analysis invalidate the scan.
 - `strict` always attempts collection. Failure exits 1 with empty stdout and a
   diagnostic. Use this mode for CI that requires a v4 report.
 - `off` skips the compiler. Use it for v3 consumers or to avoid compiler overhead.
@@ -608,7 +608,9 @@ the project's own installed compiler and declarations.
 
 Automatic modes also accept NodeNext and Bundler resolution and one sibling
 base such as `"extends": "./tsconfig.base.json"` with only `compilerOptions`
-and optional `$schema`. Both configs enter the fingerprint. Package bases,
+and optional `$schema`. Both configs enter the fingerprint. A root `types` array
+overrides the inherited list, including when empty. Type evidence identifies the
+file and array index that supplied the effective selector. Package bases,
 chains and project references remain unsupported. The static scanner retains
 its existing limits on path aliases. Compiler evidence includes uniquely owned
 symbols such as `Buffer`, `NodeJS.Timeout`, `Express.Multer.File` or a member

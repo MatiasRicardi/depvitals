@@ -34,7 +34,14 @@ export type BoundTypeScriptEvidence = {
   readonly artifact: TypeScriptEvidence;
   readonly projectInputs: Pick<
     TypeScriptInputs,
-    'manifest' | 'rawManifest' | 'policy' | 'rootEntries' | 'configBytes' | 'coverJavaScript'
+    | 'manifest'
+    | 'rawManifest'
+    | 'policy'
+    | 'rootEntries'
+    | 'configBytes'
+    | 'rootBytes'
+    | 'typesFile'
+    | 'coverJavaScript'
   >;
   readonly verifySource: (file: string, bytes: Buffer) => void;
   readonly verifySourceInventory: (files: ReadonlySet<string>) => Promise<void>;
@@ -168,7 +175,9 @@ export async function readBoundTypeScriptEvidence(
         rawManifest: inputs.rawManifest,
         policy: inputs.policy,
         rootEntries: inputs.rootEntries,
-        configBytes: inputs.rootBytes,
+        configBytes: inputs.configBytes,
+        rootBytes: inputs.rootBytes,
+        typesFile: inputs.typesFile,
         coverJavaScript: inputs.coverJavaScript,
       },
       verifySource(file, bytes) {
@@ -187,7 +196,7 @@ export async function readBoundTypeScriptEvidence(
             'source inventory changed before analysis. Regenerate the artifact for this project',
           );
         }
-        if (inputs.includeJsonInputs) {
+        if (memory !== undefined || inputs.includeJsonInputs) {
           try {
             const latest = await readTypeScriptInputs(
               projectRoot,

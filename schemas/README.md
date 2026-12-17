@@ -21,6 +21,8 @@ The compiler's installed resolution is attested by the selected artifact.
 Since 0.8.4, automatic scans may also report TypeScript 5.8.3 and 5.9.2 and use
 `reference: "symbol"` with the source identifier as specifier. Saved artifacts
 retain their original reference set and compiler version.
+Use the v0.8.4 schema for automatic evidence. For a sibling base config,
+`compilerOptions.types` evidence names the file that supplied the effective list.
 The report verifier checks the document and its internal consistency.
 
 The v3 findings, counts, status and query semantics below also apply to v4.

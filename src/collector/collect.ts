@@ -12,7 +12,7 @@ import {
   openCompilerProgram,
   type CompilerIdentity,
 } from './compiler.js';
-import { typeScriptEvidenceClaimLimit } from './artifact.js';
+import { typeScriptEvidenceClaimLimit, typeScriptEvidenceTextLimit } from './artifact.js';
 import { compilerConfigName, readTypeScriptInputs, type TypeScriptInputs } from './inputs.js';
 
 export type { TypeScriptClaim } from '../core/evidence.js';
@@ -156,6 +156,7 @@ export async function collectFromInputs(
     }
     failDiagnostic(api, program.getSyntacticDiagnostics(file));
     const relative = evidencePath(project, path);
+    const attributedProcess = new Set<Node>();
     function visit(node: Node, source: SourceFile): void {
       if (
         api.isTypeNode(node) ||
@@ -207,6 +208,7 @@ export async function collectFromInputs(
       if (claims.length + declarations.paths.length > typeScriptEvidenceClaimLimit) {
         throw new Error('TypeScript evidence exceeds 50,000 claims');
       }
+      if (reference === 'process') attributedProcess.add(literal);
       const offset = literal.getStart(source);
       const { line, character } = source.getLineAndCharacterOfPosition(offset);
       for (const declaration of declarations.paths) {
@@ -226,7 +228,12 @@ export async function collectFromInputs(
     // Resolve concrete type references and members through the checker, including
     // members whose declarations come from a dependency of an imported package.
     function visitSymbol(node: Node, source: SourceFile): void {
-      if (api.isIdentifier(node) && node.text !== 'process' && node.getText(source) === node.text) {
+      if (
+        api.isIdentifier(node) &&
+        !attributedProcess.has(node) &&
+        Buffer.byteLength(node.text) <= typeScriptEvidenceTextLimit &&
+        node.getText(source) === node.text
+      ) {
         const parent = node.parent;
         if (
           api.isQualifiedName(parent) ||
