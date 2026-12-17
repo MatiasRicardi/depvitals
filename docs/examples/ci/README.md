@@ -1,6 +1,6 @@
 # Fixed-version DepVitals checks in GitHub Actions
 
-The default recipe consumes report v3, including default Vue scans on DepVitals v0.8.3.
+The default recipe selects `--typescript off` to consume report v3, including default Vue scans on DepVitals v0.8.4.
 When upgrading from 0.8.0, update the installed package and the copied verifier
 together. v0.8.1 and later can emit the new `nodemon` config detector in both v3 and v4.
 Earlier schemas and verifiers can reject reports containing that detector.
@@ -9,11 +9,11 @@ The separate TypeScript evidence recipe consumes report v4. Both use Node.js 22
 
 ## Install the pinned versions
 
-Once v0.8.3 is published, install the exact default v3 producer with Vue support and the
+Once v0.8.4 is published, install the pinned CLI with Vue support and the
 verifier dependency, then commit the generated lockfile with the copied recipe.
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.3 ajv@6.15.0
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.4 ajv@6.15.0
 ```
 
 Before publication, use the [local tarball instructions](#pre-release-local-consumer).
@@ -26,7 +26,7 @@ For a direct CLI check, the DepVitals package and this script suffice. Run
 ```json
 {
   "scripts": {
-    "check:dependencies": "depvitals --format json"
+    "check:dependencies": "depvitals --typescript off --format json"
   }
 }
 ```
@@ -54,7 +54,7 @@ specifier to the enclosing package's name is outside the verifier's checks.
 
 ## Opt in to TypeScript evidence on v0.8
 
-For the v0.8 workflow, pin DepVitals 0.8.3, Ajv 6.15.0 and TypeScript 5.9.3
+For the v0.8 workflow, pin DepVitals 0.8.4, Ajv 6.15.0 and TypeScript 5.9.3
 in the project's dev dependencies and commit the generated lockfile.
 Before publication, use the local tarball for DepVitals.
 
@@ -71,7 +71,7 @@ these `compilerOptions` when present:
 - `plugins`, `preserveSymlinks`, `resolvePackageJsonExports`
 - `resolvePackageJsonImports`, `rootDirs`, `typeRoots`
 
-Use the default v3 scan if your project needs any of these settings.
+Use `--typescript off` for a v3 scan if your project needs any of these settings.
 
 If DepVitals and TypeScript are installed only for this workflow, add them
 to the root `depvitals.config.json` so the CI-only calls do not produce unused
@@ -130,7 +130,7 @@ npm install --ignore-scripts --save-dev --save-exact depvitals@0.6.1 ajv@6.15.0
 ```
 
 To upgrade, use the [exact v3 pins](#install-the-pinned-versions) for
-`depvitals@0.8.3` and `ajv@6.15.0`. Commit the regenerated lockfile with both
+`depvitals@0.8.4` and `ajv@6.15.0`. Commit the regenerated lockfile with both
 pins and the v3 capture script, verifier and workflow from the matching release.
 Verify the locked install with `npm ci --ignore-scripts --include=dev` and run
 the copied workflow to exercise the artifact verifier.
@@ -155,7 +155,7 @@ bash .github/depvitals/capture-report.sh "$REPORT_DIR" --diagnostics
 ```
 
 For the minimal npm-script workflow, the optional script value is
-`"check:dependencies": "depvitals --format json --diagnostics"`. Continue to invoke it with
+`"check:dependencies": "depvitals --typescript off --format json --diagnostics"`. Continue to invoke it with
 `npm run --silent check:dependencies`; npm banners are not JSON. A zero-source scan with no findings
 still exits 0 even when it reports `no-supported-sources`. Findings and operational failures still
 exit 1. Capture records the CLI status for enforcement after upload; a successful capture command

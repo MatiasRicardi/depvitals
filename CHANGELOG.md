@@ -7,6 +7,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.4]
+
+### Added
+
+- Collect and validate TypeScript evidence in memory by default. Select `auto`, `off`
+  or `strict` via `--typescript` or project configuration.
+- Verify local TypeScript 5.8.3, 5.9.2 and 5.9.3 compiler entries in a worker.
+  Support NodeNext, Bundler, sibling base configs and symbol-based declaration usage.
+
+### Changed
+
+- Successful automatic collection selects report v4. Use `--typescript off` for
+  a fixed v3 consumer. Explicit artifact collection and reading remain available.
+
 ## [0.8.3]
 
 ### Fixed
@@ -310,7 +324,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.3...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.4...main
+[0.8.4]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.0...v0.8.1

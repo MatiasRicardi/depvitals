@@ -4,8 +4,7 @@
 
 [Report v4](report-v4.schema.json) describes the explicit TypeScript evidence
 workflow in DepVitals v0.8.0. See the [v4 examples](examples/v4/README.md).
-Default scans and explanations use v3. An explicitly selected valid evidence
-artifact yields v4, including when it contains zero claims. The collector writes a separate
+Static scans and explanations use v3. Valid automatic or explicit compiler evidence yields v4, including when it contains zero claims. The collector writes a separate
 artifact with `artifactVersion: 1`. Select the report schema with `schemaVersion` and use
 `tool.version` to identify the producing CLI.
 
@@ -19,6 +18,11 @@ config name, and project input SHA-256. Each `typescript-resolution` occurrence
 records the original UTF-16 source position, reference and specifier, exact
 declared `@types` owner, and the declaration path relative to that owner.
 The compiler's installed resolution is attested by the selected artifact.
+Since 0.8.4, automatic scans may also report TypeScript 5.8.3 and 5.9.2 and use
+`reference: "symbol"` with the source identifier as specifier. Saved artifacts
+retain their original reference set and compiler version.
+Use the v0.8.4 schema for automatic evidence. For a sibling base config,
+`compilerOptions.types` evidence names the file that supplied the effective list.
 The report verifier checks the document and its internal consistency.
 
 The v3 findings, counts, status and query semantics below also apply to v4.
@@ -44,7 +48,7 @@ Validate explanation documents against their selected schema.
 
 The [Draft 7 report v3 schema](report-v3.schema.json) and its
 [examples](examples/v3/README.md) describe the format for `schemaVersion: 3`.
-Default JSON commands and the default CI recipe use report v3. Vue evidence uses the
+Static JSON commands and the default CI recipe use report v3. Vue evidence uses the
 ordinary source shape with positions in the original component. V3 inherits the v2 envelope,
 diagnostics, findings, ordering and evidence identity rules.
 
@@ -215,13 +219,13 @@ With DepVitals installed in the workspace, add this filename association to
 ```
 
 The URL resolves from the workspace root and the file match selects its root configuration.
-That configuration accepts only `ignorePaths` and `ignoreDependencies`, so an instance-level
+The supported keys are `ignorePaths`, `ignoreDependencies` and, since v0.8.4, `typescript` (auto, off or strict). An instance-level
 `$schema` field is rejected. The editor schema checks structure and dependency identifiers.
 The CLI also checks complete literal path rules and normalization.
 [VS Code JSON schema settings](https://code.visualstudio.com/docs/languages/json#_json-schemas-and-settings)
 
-The same workspace mapping can pin the schema to v0.5.0 with this immutable URL:
-`https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.5.0/schemas/depvitals-config.schema.json`.
+After the v0.8.4 release, the same workspace mapping can pin the schema to
+`https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.4/schemas/depvitals-config.schema.json`.
 Use the local installed asset for offline editing. For accepted config examples and CLI-only
 path limits, see the
 [editor guide](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#editor-validation).

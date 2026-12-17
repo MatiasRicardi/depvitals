@@ -79,6 +79,7 @@ const HELP =
     '  --format <format>    Output format: terminal or json (default: terminal)',
     '  --explain <package>  Explain one exact package root (default: full scan)',
     '  --diagnostics        Include scan scope diagnostics (full scans only)',
+    '  --typescript auto|off|strict  Collect compiler evidence automatically (default), disable it or require it',
     '  --typescript-evidence <path>  Use a validated TypeScript evidence artifact',
     '  -h, --help       Show help',
     '  -v, --version    Show version',

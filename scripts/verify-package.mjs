@@ -103,9 +103,9 @@ const SCHEMA_FILES = [
   ...REPORT_EXAMPLE_FILES.flat(),
 ];
 
-// v0.6.1 legacy JSON assets, hashed as sorted path, NUL, raw bytes, NUL for each file.
+// v0.6.1 report schemas and examples, hashed as sorted path, NUL, raw bytes, NUL for each file.
 const LEGACY_SCHEMA_ASSETS_SHA256 =
-  'fb35b7c089e224f008502d57a77db7bae1c3a21189bb5aa0f71050d5356fe82b';
+  'ad86fdedba5c2e3339f613b3219ddfe7c2b8d949f91ad6739e979fc12a7698c8';
 
 /** Required files that must be present inside the packaged `package/` tree. */
 const REQUIRED_FILES = [
@@ -116,10 +116,12 @@ const REQUIRED_FILES = [
   'package/dist/cli/index.js',
   'package/dist/cli/outputError.js',
   'package/dist/collector/artifact.js',
+  'package/dist/collector/automatic.js',
   'package/dist/collector/collect.js',
   'package/dist/collector/compiler.js',
   'package/dist/collector/index.js',
   'package/dist/collector/inputs.js',
+  'package/dist/collector/launch.js',
   'package/dist/config/readProjectConfig.js',
   'package/dist/config/readRootTsconfig.js',
   'package/dist/detectors/typescriptConfig.js',
@@ -534,6 +536,22 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     );
     check(`live default consumer rejects v4 ${name}`, verify(paths).status === 2);
     if (name === 'clean') {
+      const automatic = runInstalledCli(resolveInstalledBin(project), project, [
+        '--format',
+        'json',
+      ]);
+      const autoReport = JSON.parse(automatic.stdout || 'null');
+      check(
+        'installed default scan binds compiler evidence in memory',
+        automatic.status === 0 &&
+          automatic.stderr === '' &&
+          validateV4(autoReport) &&
+          isDeepStrictEqual(
+            autoReport.packages.find((pkg) => pkg.name === '@types/fixture-types')?.evidence,
+            [expectedTypeScriptEvidence],
+          ),
+        automatic.stderr,
+      );
       const explained = runInstalledCli(resolveInstalledBin(project), project, [
         '--typescript-evidence',
         join(directory, 'depvitals-typescript-evidence.json'),
@@ -948,7 +966,6 @@ async function main() {
     );
     const legacyFiles = [
       ...REPORT_SCHEMA_FILES.slice(0, 2),
-      EDITOR_SCHEMA_FILE,
       ...REPORT_EXAMPLE_FILES.slice(0, 2).flat(),
     ].sort();
     const legacyHash = createHash('sha256');
@@ -960,7 +977,7 @@ async function main() {
         .update('\0');
     }
     check(
-      'installed legacy JSON schema assets match v0.6.1 bytes',
+      'installed legacy JSON report assets match v0.6.1 bytes',
       legacyHash.digest('hex') === LEGACY_SCHEMA_ASSETS_SHA256,
     );
     const ajv = new Ajv({ allErrors: true });
@@ -1003,6 +1020,12 @@ async function main() {
         configAjv.validateSchema(configSchema),
     );
     const validateConfig = configAjv.compile(configSchema);
+    check(
+      'installed config schema accepts only supported TypeScript modes',
+      ['auto', 'strict', 'off'].every((typescript) => validateConfig({ typescript })) &&
+        !validateConfig({ typescript: 'on' }) &&
+        !validateConfig({ typescript: true }),
+    );
     check(
       'installed config schema accepts literal paths and scoped roots',
       validateConfig({

@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import {
   appendFile,
   cp,
@@ -15,7 +15,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as launch from '../src/collector/launch.js';
+import { runCli } from '../src/cli/runCli.js';
+import { createScanContext } from '../src/core/scanContext.js';
+import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
+import { collectFromInputs } from '../src/collector/collect.js';
 
 import { encodeTypeScriptEvidence } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
@@ -101,6 +106,220 @@ const tsSource = [
   'throw new Error("The analyzed source must never execute");\n',
 ].join('');
 
+describe('automatic TypeScript analysis', () => {
+  it('binds ambient and transitive declarations in memory and respects CLI precedence', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.base.json',
+        '{ /* base */ "compilerOptions":{"module":"NodeNext",},}',
+      );
+      for (const name of ['node', 'plain', 'implicit']) {
+        await write(
+          root,
+          'node_modules/@types/' + name + '/package.json',
+          JSON.stringify({ name: '@types/' + name, types: 'index.d.ts' }),
+        );
+      }
+      await write(root, 'tsconfig.json', '{"extends":"./tsconfig.base.json"}');
+      await write(
+        root,
+        'package.json',
+        JSON.stringify({
+          name: 'project',
+          type: 'module',
+          dependencies: { plain: '1' },
+          devDependencies: { '@types/node': '1', '@types/plain': '1', '@types/implicit': '1' },
+        }),
+      );
+      const longName = 'é'.repeat(513);
+      await write(
+        root,
+        'src/index.ts',
+        'import { get } from "plain"; const timer: NodeJS.Timer = Buffer.alloc(); get().transitive; get().process(); type Proc = typeof process; process.cwd(); ' +
+          longName +
+          ';',
+      );
+      await write(
+        root,
+        'node_modules/@types/node/index.d.ts',
+        'declare namespace NodeJS { interface Timer {} } declare const Buffer: {alloc():NodeJS.Timer}; declare const process:{cwd():string}; declare const ' +
+          longName +
+          ':string;',
+      );
+      await write(
+        root,
+        'node_modules/@types/plain/index.d.ts',
+        'import { Remote } from "implicit"; export declare function get(): Remote;',
+      );
+      await write(
+        root,
+        'node_modules/@types/implicit/index.d.ts',
+        'export interface Remote {transitive: string; process(): void}',
+      );
+      const scan = (...args: string[]): SpawnSyncReturns<string> =>
+        spawnSync(process.execPath, [cli, root, '--format', 'json', ...args], { encoding: 'utf8' });
+      function assertEvidence(result: SpawnSyncReturns<string>): void {
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(0);
+        const report = JSON.parse(result.stdout) as {
+          schemaVersion: number;
+          packages: {
+            name: string;
+            evidence: { reference?: string; specifier?: string; owner?: string }[];
+          }[];
+        };
+        expect(report.schemaVersion).toBe(4);
+        for (const [owner, specifiers] of Object.entries({
+          '@types/node': ['Buffer', 'NodeJS', 'process'],
+          '@types/implicit': ['transitive', 'process'],
+        })) {
+          const rows = report.packages.find((pkg) => pkg.name === owner)?.evidence;
+          for (const specifier of specifiers)
+            expect(rows).toContainEqual(
+              expect.objectContaining({
+                kind: 'typescript-resolution',
+                reference: 'symbol',
+                specifier,
+                owner,
+              }),
+            );
+        }
+        const evidence = report.packages.flatMap((pkg) => pkg.evidence);
+        expect(evidence.filter((row) => row.specifier === 'process')).toHaveLength(3);
+        expect(evidence.some((row) => row.specifier === longName)).toBe(false);
+      }
+      assertEvidence(scan());
+      await write(root, 'depvitals.config.json', '{"typescript":"off"}');
+      expect(scan().stdout).toContain('"schemaVersion": 3');
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"ESNext","moduleResolution":"bundler"}}',
+      );
+      assertEvidence(scan('--typescript', 'strict'));
+    });
+  }, 60000);
+
+  it('tracks the effective types list and checks the bound metadata again without JSON modules', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(root, 'main.ts', 'export {};');
+      for (const name of ['node', 'other']) {
+        await write(root, 'node_modules/@types/' + name + '/index.d.ts', 'export {};');
+        await write(
+          root,
+          'node_modules/@types/' + name + '/package.json',
+          JSON.stringify({ name: '@types/' + name, types: 'index.d.ts' }),
+        );
+      }
+      await write(
+        root,
+        'tsconfig.base.json',
+        '{"compilerOptions":{"module":"NodeNext","types":["other","node"]}}',
+      );
+      for (const [options, file, index] of [
+        ['{}', 'tsconfig.base.json', 1],
+        ['{"types":["node"]}', 'tsconfig.json', 0],
+        ['{"types":[]}', undefined, 0],
+      ] as const) {
+        await write(
+          root,
+          'tsconfig.json',
+          '{"extends":"./tsconfig.base.json","compilerOptions":' + options + '}',
+        );
+        const inputs = await readTypeScriptInputs(root, undefined, undefined, true);
+        const { collection } = await collectFromInputs(inputs, undefined, true);
+        const context = await createScanContext(root, {
+          memory: Buffer.from(encodeTypeScriptEvidence(collection, inputs.inputSha256)),
+        });
+        const facts = context.configEvidence.filter((row) => row.packageName === '@types/node');
+        if (file === undefined) expect(facts).toEqual([]);
+        else
+          expect(facts).toMatchObject([
+            {
+              evidence: { file, pointer: '/compilerOptions/types/' + String(index), value: 'node' },
+            },
+          ]);
+        await appendFile(join(root, 'tsconfig.base.json'), ' ');
+        await expect(analyzeProjectDetailed(context)).rejects.toThrow(
+          'project inputs changed during analysis',
+        );
+      }
+    });
+  }, 30000);
+
+  it('rechecks installed declaration bytes after symbol attribution', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(root, 'main.ts', 'type Proc = typeof process;');
+      await write(
+        root,
+        'node_modules/@types/node/package.json',
+        '{"name":"@types/node","types":"index.d.ts"}',
+      );
+      const path = 'node_modules/@types/node/index.d.ts';
+      await write(root, path, 'declare const process: object;');
+      const inputs = await readTypeScriptInputs(root, undefined, undefined, true);
+      const { collection, verifySources } = await collectFromInputs(inputs, undefined, true);
+      expect(collection.claims).toMatchObject([
+        { reference: 'symbol', specifier: 'process', owner: '@types/node' },
+      ]);
+      await verifySources();
+      await write(root, path, 'declare const other: object;');
+      await expect(verifySources()).rejects.toThrow('source changed during collection');
+    });
+  }, 20000);
+
+  it('falls back only in auto when generated evidence fails validation', async () => {
+    await project(async (root) => {
+      const worker = vi
+        .spyOn(launch, 'collectAutomaticEvidence')
+        .mockReturnValue({ bytes: Buffer.from('{}') });
+      try {
+        const options = { cwd: root, version: '0.8.4' };
+        const result = await runCli(['--format', 'json'], options);
+        expect(result.stderr).toContain('Continuing with static analysis');
+        expect(result.stdout).toContain('"schemaVersion": 3');
+        expect(await runCli(['--typescript', 'strict'], options)).toMatchObject({
+          exitCode: 1,
+          stdout: '',
+        });
+      } finally {
+        worker.mockRestore();
+      }
+    });
+  });
+
+  it('rejects an unverified compiler before execution and falls back only in auto', async () => {
+    await project(async (root) => {
+      await write(root, 'index.ts', 'process.cwd();');
+      await write(
+        root,
+        'node_modules/typescript/package.json',
+        '{"version":"5.9.3","name":"typescript","main":"lib/typescript.js"}',
+      );
+      await write(
+        root,
+        'node_modules/typescript/lib/typescript.js',
+        'throw new Error("executed counterfeit")',
+      );
+      const scan = (mode: string): SpawnSyncReturns<string> =>
+        spawnSync(process.execPath, [cli, root, '--typescript', mode, '--format', 'json'], {
+          encoding: 'utf8',
+        });
+      const result = scan('auto');
+      expect(result.stderr).toContain('Unverified TypeScript');
+      expect(result.stdout).toContain('"schemaVersion": 3');
+      const strict = scan('strict');
+      expect(strict).toMatchObject({ status: 1, stdout: '' });
+      expect(strict.stderr).toContain('Unverified TypeScript');
+      expect(scan('off').stderr).toBe('');
+    });
+  }, 30000);
+});
+
 describe('v0.8.2 mixed projects', () => {
   it.each([{ module: 'commonjs', moduleResolution: 'node', baseUrl: './' }, { module: 'Node16' }])(
     'binds JavaScript inputs without emitting JS claims for $module',
@@ -138,7 +357,10 @@ describe('v0.8.2 mixed projects', () => {
         ]);
         const artifact = join(scratch, 'evidence.json');
         await writeFile(artifact, encodeTypeScriptEvidence(collection, inputs.inputSha256));
-        for (const args of [[], ['--typescript-evidence', artifact]]) {
+        for (const args of [
+          ['--typescript', 'off'],
+          ['--typescript-evidence', artifact],
+        ]) {
           const scan = spawnSync(process.execPath, [cli, root, ...args], {
             encoding: 'utf8',
             timeout: 10000,
@@ -146,10 +368,10 @@ describe('v0.8.2 mixed projects', () => {
           expect(scan.stderr).toBe('');
           expect(scan.status).toBe(1);
           expect(scan.stdout).toContain('@types/node');
-          expect(scan.stdout.includes('@types/plain')).toBe(args.length === 0);
+          expect(scan.stdout.includes('@types/plain')).toBe(args[0] === '--typescript');
           expect(scan.stdout).toContain(
-            args.length === 0
-              ? 'default scan does not check compiler usage'
+            args[0] === '--typescript'
+              ? 'static scan does not check compiler usage'
               : 'ambient or transitive',
           );
           expect(scan.stdout.match(/Your build may still need/gu)).toHaveLength(1);
@@ -412,7 +634,7 @@ describe('v0.8.1 configuration usage', () => {
           }),
         ]) as unknown,
       };
-      expect(scan([])).toMatchObject({
+      expect(scan(['--typescript', 'off'])).toMatchObject({
         ...common,
         schemaVersion: 3,
         findings: { ...common.findings, unusedDependencies: ['@types/plain'] },
@@ -439,11 +661,13 @@ describe('v0.8.1 configuration usage', () => {
         claims: collected.claims,
       });
       await write(root, 'nodemon.json', '{}');
-      expect(scan([])).toMatchObject({
+      expect(scan(['--typescript', 'off'])).toMatchObject({
         findings: { unusedDevDependencies: ['helper', 'ts-node'] },
       });
       await write(root, 'tsconfig.json', config.replace('"./"', '"../"'));
-      expect(scan([])).toMatchObject({ findings: { missingDependencies: ['local', 'src'] } });
+      expect(scan(['--typescript', 'off'])).toMatchObject({
+        findings: { missingDependencies: ['local', 'src'] },
+      });
     });
   }, 15000);
 });
@@ -658,7 +882,7 @@ describe('isolated TypeScript collection', () => {
         timeout: 10000,
       });
       expect(result.error).toBeUndefined();
-      expect(result.stderr).toBe('');
+      expect(result.stderr).toContain('TypeScript analysis unavailable');
       expect(result.stdout).toContain('"schemaVersion": 3');
     });
   });

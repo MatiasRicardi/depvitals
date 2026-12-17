@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { compileFunction } from 'node:vm';
@@ -31,10 +31,15 @@ type Compiler = typeof TypeScript & {
 };
 
 export const supportedVersion = '5.9.3';
+export const compilerDigests = {
+  '5.8.3': 'dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0',
+  '5.9.2': 'e5f1f6b3e82228a89873cc7b941b2465185e839c0692860f83e3e63e53f94c2b',
+  '5.9.3': '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675',
+} as const;
 
 export type CompilerIdentity = {
   readonly name: 'typescript';
-  readonly version: typeof supportedVersion;
+  readonly version: keyof typeof compilerDigests;
   readonly entrySha256: string;
 };
 
@@ -81,14 +86,22 @@ export function localPackage(project: string, name: string): LocalPackage | unde
   }
 }
 
-function loadCompiler(project: string): { api: Compiler; identity: CompilerIdentity } {
+function loadCompiler(
+  project: string,
+  automatic: boolean,
+): { api: Compiler; identity: CompilerIdentity } {
   const compiler = localPackage(project, 'typescript');
   if (compiler === undefined) {
     throw new Error(
       `Install TypeScript ${supportedVersion} in the selected project's npm or pnpm node_modules`,
     );
   }
-  if (compiler.manifest['version'] !== supportedVersion) {
+  const version = compiler.manifest['version'];
+  if (
+    version !== supportedVersion &&
+    !(automatic && (version === '5.9.2' || version === '5.8.3'))
+  ) {
+    if (automatic) throw new Error('Supported TypeScript versions: 5.8.3, 5.9.2, 5.9.3');
     throw new Error(`The selected project must use TypeScript ${supportedVersion}`);
   }
 
@@ -110,6 +123,9 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
     });
   }
 
+  const entrySha256 = sha256(bytes);
+  if (automatic && compilerDigests[version] !== entrySha256)
+    throw new Error(`Unverified TypeScript ${version} compiler digest`);
   let api: Compiler;
   try {
     // Evaluate the captured bytes of the caller's trusted compiler. Node's path-based CommonJS
@@ -121,15 +137,28 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
       { filename: path },
     ) as (
       exports: unknown,
-      projectRequire: NodeJS.Require,
+      projectRequire: (id: string) => unknown,
       module: { exports: unknown },
       filename: string,
       directory: string,
     ) => void;
-    execute.call(module.exports, module.exports, createRequire(path), module, path, dirname(path));
+    const localRequire = createRequire(path);
+    function compilerRequire(id: string): unknown {
+      if (automatic && !isBuiltin(id))
+        throw new Error('Automatic TypeScript loading permits only Node builtins');
+      return localRequire(id) as unknown;
+    }
+    execute.call(
+      module.exports,
+      module.exports,
+      automatic ? compilerRequire : localRequire,
+      module,
+      path,
+      dirname(path),
+    );
     api = module.exports as Compiler;
     if (
-      api.version !== supportedVersion ||
+      api.version !== version ||
       typeof api.createProgram !== 'function' ||
       typeof api.matchFiles !== 'function' ||
       typeof api.isInExpressionContext !== 'function'
@@ -146,8 +175,8 @@ function loadCompiler(project: string): { api: Compiler; identity: CompilerIdent
     api,
     identity: {
       name: 'typescript',
-      version: supportedVersion,
-      entrySha256: sha256(bytes),
+      version,
+      entrySha256,
     },
   };
 }
@@ -187,7 +216,7 @@ function assertProjectSource(project: string, file: string): void {
   }
 }
 
-function decodeJson(bytes: Buffer): string {
+function decodeCompilerText(bytes: Buffer): string {
   // Match the project compiler's BOM handling on the exact bytes already hashed.
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     return bytes
@@ -264,6 +293,7 @@ export async function openCompilerProgram(
     'configBytes' | 'fileDigests' | 'scopedAliasResolution' | 'coverJavaScript'
   >,
   output?: string,
+  automatic = false,
 ): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
@@ -277,7 +307,7 @@ export async function openCompilerProgram(
   } catch (cause) {
     throw new Error('The root tsconfig.json must be valid UTF-8', { cause });
   }
-  const { api, identity } = loadCompiler(project);
+  const { api, identity } = loadCompiler(project, automatic);
   const filename = join(project, compilerConfigName);
   const decoded = api.parseConfigFileTextToJson(filename, config);
   if (decoded.error !== undefined) failDiagnostic(api, [decoded.error]);
@@ -310,13 +340,21 @@ export async function openCompilerProgram(
   const commonjs =
     moduleKind === api.ModuleKind.CommonJS &&
     (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.Node10);
-  if (!node16 && !commonjs) {
+  const modern =
+    automatic &&
+    ((moduleKind === api.ModuleKind.NodeNext &&
+      (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.NodeNext)) ||
+      moduleResolution === api.ModuleResolutionKind.Bundler);
+  if (!node16 && !commonjs && !modern) {
     throw new Error(
-      'Set tsconfig.json module to Node16 or CommonJS with matching Node16 or node resolution',
+      automatic
+        ? 'Use Node16, NodeNext, Bundler or CommonJS with Node resolution'
+        : 'Set tsconfig.json module to Node16 or CommonJS with matching Node16 or node resolution',
     );
   }
   if (
     (parsed.options.baseUrl !== undefined || parsed.options.paths !== undefined) &&
+    !modern &&
     inputs?.scopedAliasResolution !== true
   ) {
     throw new Error(
@@ -355,6 +393,7 @@ export async function openCompilerProgram(
   const compilerReadFile = host.readFile.bind(host);
   const sourceDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const sourceDigests = new Map<string, string>();
+  const declarationPaths = new Map<string, string>();
   let readFailure: Error | undefined;
 
   function localDirectory(directory: string): boolean {
@@ -400,7 +439,24 @@ export async function openCompilerProgram(
           !/\.(?:[cm]?ts|tsx)$/u.test(file) &&
           !(inputs?.coverJavaScript === true && /\.(?:[cm]?js|jsx)$/u.test(file)))
       ) {
-        if (!api.sys.fileExists(file) || !isInside(project, realpathSync(file))) return undefined;
+        if (!api.sys.fileExists(file)) return undefined;
+        const canonical = realpathSync(file);
+        if (!isInside(project, canonical)) return undefined;
+        if (inNodeModules(file) && /\.d\.[cm]?ts$/iu.test(file)) {
+          // Track both the resolved bytes and the link used by npm or pnpm.
+          assertProjectSource(project, canonical);
+          const bytes = readFileSync(canonical);
+          const digest = sha256(bytes);
+          if (
+            (declarationPaths.get(file) ?? canonical) !== canonical ||
+            (sourceDigests.get(canonical) ?? digest) !== digest
+          ) {
+            throw new Error('Declaration changed while building the TypeScript Program');
+          }
+          declarationPaths.set(file, canonical);
+          sourceDigests.set(canonical, digest);
+          return decodeCompilerText(bytes);
+        }
         return compilerReadFile(file);
       }
       // TypeScript's getSourceFile calls this reader. Retain the original BOM and bytes for offsets.
@@ -412,7 +468,7 @@ export async function openCompilerProgram(
       if (previous !== undefined && previous !== digest) {
         throw new Error('Source changed while building the TypeScript Program');
       }
-      const text = file.endsWith('.json') ? decodeJson(bytes) : sourceDecoder.decode(bytes);
+      const text = file.endsWith('.json') ? decodeCompilerText(bytes) : sourceDecoder.decode(bytes);
       sourceDigests.set(file, digest);
       return text;
     } catch (cause) {
@@ -449,6 +505,10 @@ export async function openCompilerProgram(
     program,
     verifySources: () => {
       if (readFailure !== undefined) throw readFailure;
+      for (const [file, canonical] of declarationPaths) {
+        if (realpathSync(file) !== canonical)
+          throw new Error('TypeScript declaration target changed during collection: ' + file);
+      }
       for (const [file, digest] of sourceDigests) {
         try {
           assertProjectSource(project, file);

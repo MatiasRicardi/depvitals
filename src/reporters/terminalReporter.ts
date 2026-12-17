@@ -95,7 +95,7 @@ export function formatTerminalReport(
   ) {
     const scope = hasCompilerEvidence
       ? 'Compiler evidence may miss ambient or transitive declarations.'
-      : 'The default scan does not check compiler usage.';
+      : 'The static scan does not check compiler usage.';
     report += `\n${scope} Your build may still need the listed @types packages. Run your type check before removing them.\n`;
   }
   if (diagnostics === undefined) return report;

@@ -132,7 +132,10 @@ function createTypeScriptEvidenceVerifier(scope) {
     if (owner !== pkg.name || pkg.declaredIn.length === 0) {
       throw new Error('TypeScript evidence disagrees with its declared owning package.');
     }
-    if ((specifier.startsWith('node:') || isBuiltin(specifier)) && owner !== '@types/node') {
+    if (
+      (specifier.startsWith('node:') || (reference !== 'symbol' && isBuiltin(specifier))) &&
+      owner !== '@types/node'
+    ) {
       throw new Error('Node builtin evidence requires the @types/node owner.');
     }
     if (

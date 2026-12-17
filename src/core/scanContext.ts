@@ -40,14 +40,18 @@ export type ScanContext = {
 /** Validate root/manifest, then strict policy, then collect only the selected detector sources. */
 export async function createScanContext(
   projectRoot: string,
-  options: { readonly typescriptEvidencePath?: string } = {},
+  options: { readonly typescriptEvidencePath?: string; readonly memory?: Buffer } = {},
 ): Promise<ScanContext> {
   const typescriptEvidence =
-    options.typescriptEvidencePath === undefined
+    options.typescriptEvidencePath === undefined && options.memory === undefined
       ? undefined
       : await (
           await import('../scanner/typescriptEvidence.js')
-        ).readBoundTypeScriptEvidence(projectRoot, options.typescriptEvidencePath);
+        ).readBoundTypeScriptEvidence(
+          projectRoot,
+          options.typescriptEvidencePath ?? projectRoot,
+          options.memory,
+        );
   const bound = typescriptEvidence?.projectInputs;
   const { manifest, raw } =
     bound === undefined
@@ -79,7 +83,11 @@ export async function createScanContext(
   const tsconfig =
     bound === undefined
       ? await readRootTsconfig(manifest.root, rootEntries)
-      : parseRootTsconfig(bound.configBytes);
+      : parseRootTsconfig(bound.rootBytes);
+  const typesConfig =
+    bound && bound.configBytes !== bound.rootBytes
+      ? parseRootTsconfig(bound.configBytes)
+      : tsconfig;
   const declaredNames = manifest.declaredDependencyNames;
   configEvidence.push(
     ...collectNodemonExecUsage(manifest.scripts, raw['nodemonConfig'], rootEntries, declaredNames),
@@ -87,7 +95,11 @@ export async function createScanContext(
   for (const occurrence of collectTypescriptConfigUsage(tsconfig, declaredNames)) {
     configEvidence.push(occurrence);
   }
-  for (const occurrence of collectTypescriptTypeUsage(tsconfig, declaredNames)) {
+  for (const occurrence of collectTypescriptTypeUsage(
+    typesConfig,
+    declaredNames,
+    bound?.typesFile,
+  )) {
     configEvidence.push(occurrence);
   }
   configEvidence.sort(

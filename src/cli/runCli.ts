@@ -2,7 +2,7 @@
  * Asynchronous CLI orchestration.
  *
  * `runCli` turns parsed arguments into a plain {@link CliResult}. It performs no process I/O of its
- * own: it never writes to stdout/stderr and never touches `process`. The thin adapter in
+ * own beyond launching the optional compiler worker. The thin adapter in
  * `index.ts` is the only code that renders the result.
  *
  * The responsibilities here are:
@@ -18,6 +18,7 @@
  */
 
 import { ProjectConfigError } from '../config/readProjectConfig.js';
+import { collectAutomaticEvidence } from '../collector/launch.js';
 import {
   AnalysisError,
   analyzeProjectDetailed,
@@ -74,6 +75,7 @@ const HELP_MESSAGE = [
   '  --format <format>    Output format: terminal or json (default: terminal)',
   '  --explain <package>  Explain one exact package root (default: full scan)',
   '  --diagnostics        Include scan scope diagnostics (full scans only)',
+  '  --typescript auto|off|strict  Collect compiler evidence automatically (default), disable it or require it',
   '  --typescript-evidence <path>  Use a validated TypeScript evidence artifact',
   '  -h, --help       Show help',
   '  -v, --version    Show version',
@@ -114,12 +116,41 @@ async function runScan(
 ): Promise<CliResult> {
   const projectPath = command.projectPath;
   try {
-    const context = await createScanContext(
+    let context = await createScanContext(
       projectPath,
       command.typescriptEvidencePath === undefined
         ? {}
         : { typescriptEvidencePath: command.typescriptEvidencePath },
     );
+    const mode = command.typescript ?? context.config.typescript ?? 'auto';
+    let warning = '';
+    let summary = '';
+    if (!context.typescriptEvidence && mode !== 'off') {
+      const result = collectAutomaticEvidence(projectPath, context, mode);
+      if (result && 'bytes' in result) {
+        try {
+          context = await createScanContext(projectPath, { memory: result.bytes });
+        } catch (cause) {
+          if (mode !== 'auto' || !(cause instanceof TypeScriptEvidenceError)) throw cause;
+          // Drop both the rejected evidence and the original project snapshot.
+          context = await createScanContext(projectPath);
+          warning =
+            'Warning: TypeScript analysis unavailable. ' +
+            escapeControlCharacters(cause.message) +
+            ' Continuing with static analysis.\n';
+        }
+        const artifact = context.typescriptEvidence?.artifact;
+        if (artifact && command.format !== 'json') {
+          const count = new Set(artifact.claims.map((claim) => claim.owner)).size;
+          summary = `TypeScript analysis enabled (${artifact.compiler.version}). Declaration packages attributed: ${String(count)}.\n\n`;
+        }
+      } else if (result) {
+        const reason = escapeControlCharacters(result.failure);
+        if (mode === 'strict')
+          return { exitCode: 1, stdout: '', stderr: `TypeScript analysis failed: ${reason}\n` };
+        warning = `Warning: TypeScript analysis unavailable. ${reason} Continuing with static analysis.\n`;
+      }
+    }
     const detailed = await analyzeProjectDetailed(context, {
       diagnostics: command.diagnostics === true,
     });
@@ -130,8 +161,8 @@ async function runScan(
         stdout:
           command.format === 'json'
             ? formatJsonReport({ mode: 'explain', result }, version)
-            : formatTerminalExplanation(result),
-        stderr: '',
+            : summary + formatTerminalExplanation(result),
+        stderr: warning,
       };
     }
     const result = projectAnalysisResult(detailed);
@@ -149,12 +180,13 @@ async function runScan(
               },
               version,
             )
-          : formatTerminalReport(
+          : summary +
+            formatTerminalReport(
               result,
               detailed.diagnostics,
               detailed.typescriptResolution !== undefined,
             ),
-      stderr: '',
+      stderr: warning,
     };
   } catch (error) {
     const message = isOperationalError(error)
