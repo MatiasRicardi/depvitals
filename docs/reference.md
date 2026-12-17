@@ -324,11 +324,11 @@ no dependency evidence. A malformed boundary or supported script that cannot be 
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The default below selects the v0.8.2 npm release once available.
+before publication. The default below selects the v0.8.3 npm release once available.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.2}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.3}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -594,6 +594,18 @@ Local JavaScript candidates enter the artifact fingerprint in that mode. From v0
 The fingerprint covers discovered `.js`, `.jsx`, `.mjs` and `.cjs` files even outside
 the compiler's include patterns. JavaScript participates in the compiler program
 according to the project config. Its own imports still use ordinary scan evidence.
+With `resolveJsonModule: true` from v0.8.3, the fingerprint also covers local JSON files
+in discovery scope, including imports outside `include`. Editing unrelated JSON in that
+scope also requires collecting again. For files in the collector's exact output format,
+the fingerprint records their paths so additions and removals invalidate saved evidence.
+Refreshing their contents alone leaves the fingerprint stable. Collection rejects
+artifacts that the compiler selects as inputs.
+The collector rejects a destination that TypeScript would select after writing it.
+Choose an output outside the project or exclude it from the compiler's inputs.
+JSON modules support UTF-8 and BOM-marked UTF-16LE and UTF-16BE. The fingerprint
+covers the original bytes, including any BOM.
+A selected root outside the supported
+scope produces a diagnostic naming the file.
 See the [unsupported settings](examples/ci/README.md#opt-in-to-typescript-evidence-on-v08)
 before setting up the workflow. The default v3 path remains available for other configurations.
 
@@ -627,6 +639,47 @@ that output before removing the empty lock directory or choose a fresh output pa
 
 Use `depvitals-collect-typescript --help` to see the command syntax. The commands below use POSIX
 shells. On Windows, invoke the corresponding `.cmd` files with Windows command syntax.
+
+### Public example with multiple declaration packages
+
+The [Express TypeScript boilerplate at commit 1772701](https://github.com/w3tecch/express-typescript-boilerplate/tree/17727010f7f098d8ca8b78da0a5b3c7297659381)
+declares 19 `@types` packages. To repeat the v0.8.3 check in a disposable directory,
+install the supported compiler and a compatible Node declaration version. Use the
+DepVitals binaries from a separate installation on your PATH.
+
+```sh
+git clone https://github.com/w3tecch/express-typescript-boilerplate.git starter
+cd starter
+git checkout --detach 17727010f7f098d8ca8b78da0a5b3c7297659381
+npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps --no-save typescript@5.9.3 @types/node@12.20.55
+node node_modules/typescript/bin/tsc --noEmit --pretty false &&
+  depvitals-collect-typescript . --output ../starter-evidence.json &&
+  depvitals . --typescript-evidence ../starter-evidence.json --format json > ../starter-report.json
+```
+
+The checked installation credited 12 declaration packages, including `@types/express`,
+`@types/morgan` and `@types/node`. Other findings produced exit 1. Transitive versions
+can vary across npm installs. To exercise JSON roots, set `compilerOptions.allowJs`
+to `true`, set the top-level `include` to `["**/*.ts", "src/**/*.json"]` and add
+`src/config/default.json` containing `{}`. Save the second run separately.
+
+```sh
+node node_modules/typescript/bin/tsc --noEmit --pretty false &&
+  depvitals-collect-typescript . --output ../mixed-evidence.json &&
+  depvitals . --typescript-evidence ../mixed-evidence.json --format json > ../mixed-report.json
+```
+
+Compare the saved artifacts from the starter directory.
+
+```sh
+node -e '
+  const assert = require("node:assert/strict");
+  const first = require("../starter-evidence.json");
+  const second = require("../mixed-evidence.json");
+  assert.deepEqual(first.claims, second.claims);
+  assert.notEqual(first.inputSha256, second.inputSha256);
+'
+```
 
 ### Walkthrough with fallback declarations and a bundled control
 

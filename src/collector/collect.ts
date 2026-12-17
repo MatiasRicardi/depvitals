@@ -95,9 +95,16 @@ export async function collectFromInputs(
     identity,
     program,
     verifySources: verifyCompilerSources,
-  } = await openCompilerProgram(project, inputs);
+  } = await openCompilerProgram(project, inputs, output);
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
     throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
+  }
+  for (const file of inputs.evidenceFiles) {
+    if (program.getSourceFile(file) !== undefined) {
+      throw new Error(
+        `Unsupported evidence artifact selected as a TypeScript input: ${file}. Move it outside the project.`,
+      );
+    }
   }
   const checker = program.getTypeChecker();
   const providers = new Map<string, string>();
@@ -219,7 +226,7 @@ export async function collectFromInputs(
     collection: { compiler: identity, config: compilerConfigName, claims },
     async verifySources() {
       // The fingerprint also covers discovered files outside the compiler program.
-      const current = await readTypeScriptInputs(project);
+      const current = await readTypeScriptInputs(project, undefined, output);
       await inputs.verifyRoot();
       if (current.inputSha256 !== inputs.inputSha256) {
         throw new Error(

@@ -15,7 +15,7 @@ import {
 } from './artifact.js';
 import { collectFromInputs } from './collect.js';
 import { supportedVersion } from './compiler.js';
-import { compilerConfigName, readTypeScriptInputs } from './inputs.js';
+import { compilerConfigName, jsonDiskPath, readTypeScriptInputs } from './inputs.js';
 
 export { collectTypeScriptDeclarations } from './collect.js';
 
@@ -167,8 +167,9 @@ async function runCollector(args: readonly string[]): Promise<number> {
       process.stdout.write(version + '\n');
       return 0;
     }
-    const { project, output } = parseArguments(args);
-    const inputs = await readTypeScriptInputs(project);
+    const { project, output: requestedOutput } = parseArguments(args);
+    const output = jsonDiskPath(requestedOutput);
+    const inputs = await readTypeScriptInputs(project, undefined, output);
     await assertOutput(inputs.project, output);
     const { collection, verifySources } = await collectFromInputs(inputs, output);
     const text = encodeTypeScriptEvidence(collection, inputs.inputSha256);

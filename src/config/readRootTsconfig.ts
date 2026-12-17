@@ -14,6 +14,7 @@ export type RootTsconfig =
       readonly extends: string | readonly string[] | undefined;
       readonly types?: readonly string[];
       readonly allowJs?: true;
+      readonly resolveJsonModule?: true;
       readonly aliases?: TypeScriptAliases;
     };
 
@@ -73,6 +74,7 @@ function readDocument(text: string): RootTsconfig {
     ambiguousAliases || Object.hasOwn(parsed, 'references') ? undefined : readAliases(options);
   return {
     ...result,
+    ...(options['resolveJsonModule'] === true ? { resolveJsonModule: true as const } : {}),
     ...(options['allowJs'] === true ? { allowJs: true as const } : {}),
     ...(isStringArray(types) ? { types } : {}),
     ...(aliases === undefined ? {} : { aliases }),

@@ -1,8 +1,10 @@
 /** Data-only input selection and fingerprinting shared by the collector and artifact reader. */
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
 import { parseRootTsconfig } from '../config/readRootTsconfig.js';
 import { compareStrings, evidencePath } from '../core/evidence.js';
@@ -15,10 +17,15 @@ import {
 import {
   assertReadableRoot,
   discoverSourceFiles,
+  sourceDiscoveryDefaults,
   isTypeScriptDeclaration,
   isTypeScriptSource,
 } from '../scanner/sourceFiles.js';
-import { isPortableEvidencePath } from './artifact.js';
+import {
+  isPortableEvidencePath,
+  isTypeScriptEvidenceOutput,
+  typeScriptEvidenceByteLimit,
+} from './artifact.js';
 
 export const compilerConfigName = 'tsconfig.json';
 
@@ -42,6 +49,8 @@ export type TypeScriptInputs = {
   readonly rootEntries: readonly string[];
   readonly configBytes: Buffer;
   readonly sources: readonly string[];
+  readonly includeJsonInputs: boolean;
+  readonly evidenceFiles: ReadonlySet<string>;
   readonly coveredSources: readonly string[];
   readonly coverJavaScript: boolean;
   readonly scopedAliasResolution: boolean;
@@ -50,17 +59,54 @@ export type TypeScriptInputs = {
   readonly verifyRoot: () => Promise<void>;
 };
 
+// Resolve spelling aliases only for existing regular files. A missing candidate
+// or a link must still go through the normal scope and symlink checks.
+export function jsonDiskPath(file: string): string {
+  if (!file.endsWith('.json') || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+  if (relative(file, realpathSync(file)) !== '') return file;
+  const actual = realpathSync.native(file);
+  return actual.toLowerCase() === file.toLowerCase() ? actual : file;
+}
+
 export function sha256(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function readRegularFile(file: string): Promise<Buffer> {
+async function assertRegularFile(file: string): Promise<void> {
   if (!(await lstat(file)).isFile() || relative(file, await realpath(file)) !== '') {
     throw new TypeScriptInputError(
       `TypeScript evidence input must be a regular file without symlinks: ${file}`,
     );
   }
+}
+
+async function readRegularFile(file: string): Promise<Buffer> {
+  await assertRegularFile(file);
   return readFile(file);
+}
+
+async function hashJsonInput(file: string): Promise<{ digest: string; artifact: boolean }> {
+  await assertRegularFile(file);
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const hash = createHash('sha256');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of handle.createReadStream({
+      autoClose: false,
+    }) as AsyncIterable<Buffer>) {
+      hash.update(chunk);
+      size += chunk.length;
+      if (size <= typeScriptEvidenceByteLimit) chunks.push(chunk);
+    }
+    return {
+      digest: hash.digest('hex'),
+      artifact:
+        size <= typeScriptEvidenceByteLimit && isTypeScriptEvidenceOutput(Buffer.concat(chunks)),
+    };
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function readCompilerConfig(project: string): Promise<Buffer> {
@@ -78,6 +124,7 @@ export async function readCompilerConfig(project: string): Promise<Buffer> {
 export async function readTypeScriptInputs(
   projectRoot: string,
   inspectSource?: (file: string, bytes: Buffer, packageType: string | undefined) => void,
+  output?: string,
 ): Promise<TypeScriptInputs> {
   const requestedRoot = resolve(projectRoot);
   const selected = await assertReadableRoot(requestedRoot);
@@ -128,7 +175,21 @@ export async function readTypeScriptInputs(
 
   const sources: string[] = [];
   const coveredSources: string[] = [];
-  for (const file of await discoverSourceFiles(project, { ignorePaths: policy.ignorePaths })) {
+  const evidenceFiles = new Set<string>();
+  const includeJsonInputs = rootConfig.kind === 'usable' && rootConfig.resolveJsonModule === true;
+  for (const file of await discoverSourceFiles(project, {
+    ignorePaths: policy.ignorePaths,
+    includeJsonInputs,
+  })) {
+    if (file.endsWith('.json')) {
+      const { digest, artifact } = await hashJsonInput(file);
+      if (fileDigests.has(file) && fileDigests.get(file) !== digest) {
+        throw new TypeScriptInputError(`JSON input changed during discovery: ${file}`);
+      }
+      if (artifact) evidenceFiles.add(file);
+      fileDigests.set(file, digest);
+      continue;
+    }
     const typeScript = isTypeScriptSource(file);
     if (!typeScript && !(coverJavaScript && /\.(?:[cm]?js|jsx)$/u.test(file))) continue;
     const owned = await belongsToRoot(dirname(file));
@@ -142,7 +203,25 @@ export async function readTypeScriptInputs(
     }
   }
 
-  const entries = [...fileDigests].map(([file, digest]) => {
+  // Include the destination's future presence so the first in-project write
+  // and subsequent reads agree. Never grant the compiler access to a missing file.
+  const fingerprintFiles = new Map(fileDigests);
+  if (output !== undefined) output = jsonDiskPath(output);
+  if (includeJsonInputs && output?.endsWith('.json') && !fileDigests.has(output)) {
+    const local = relative(project, output);
+    const parts = local.split(sep);
+    const { excludedDirectories } = sourceDiscoveryDefaults();
+    if (
+      !isAbsolute(local) &&
+      parts[0] !== '..' &&
+      !parts.slice(0, -1).some((part) => excludedDirectories.includes(part)) &&
+      !matchesIgnoredPath(parts.join('/'), policy.ignorePaths)
+    ) {
+      fingerprintFiles.set(output, 'artifact');
+    }
+  }
+  for (const file of evidenceFiles) fingerprintFiles.set(file, 'artifact');
+  const entries = [...fingerprintFiles].map(([file, digest]) => {
     const path = evidencePath(project, file);
     if (!isPortableEvidencePath(path)) {
       throw new TypeScriptInputError(`TypeScript evidence input has a non-portable path: ${path}`);
@@ -161,6 +240,8 @@ export async function readTypeScriptInputs(
     configBytes,
     sources,
     coveredSources,
+    includeJsonInputs,
+    evidenceFiles,
     scopedAliasResolution,
     coverJavaScript,
     fileDigests,

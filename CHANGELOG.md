@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.3]
+
+### Fixed
+
+- Support JSON project inputs in TypeScript evidence collection with
+  `resolveJsonModule`, including mixed JavaScript projects and CommonJS aliases.
+- Detect changes to local JSON inputs and diagnose unsupported root files by path.
+
 ## [0.8.2]
 
 ### Fixed
@@ -302,7 +310,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.2...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.3...main
+[0.8.3]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.0...v0.8.1
 [0.8.0]: docs/releases/v0.8.0.md
