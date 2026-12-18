@@ -1,7 +1,8 @@
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
+import * as policy from '../src/config/readProjectConfig.js';
 import { runCli } from '../src/cli/runCli.js';
 
 async function scan(files: Record<string, string>, args: string[] = []): Promise<unknown> {
@@ -108,4 +109,94 @@ it.each([
       ['--explain', name],
     ),
   ).toMatchObject({ packages: [{ evidence: [{ detector: 'style', value: ext }] }] });
+});
+
+it('reselects manifest configuration when a discovered legacy file disappears', async () => {
+  const original = policy.readProjectConfigSnapshot;
+  const spy = vi.spyOn(policy, 'readProjectConfigSnapshot').mockImplementationOnce(async (root) => {
+    const snapshot = await original(root);
+    await rm(join(root, '.eslintrc.cjs'));
+    return snapshot;
+  });
+  try {
+    const files = {
+      'package.json': JSON.stringify({
+        eslintConfig: { extends: 'google' },
+        devDependencies: { 'eslint-config-google': '1' },
+      }),
+      '.eslintrc.cjs': 'module.exports={};',
+    };
+    expect(await scan(files, ['--explain', 'eslint-config-google'])).toMatchObject({
+      packages: [{ evidence: [{ file: 'package.json', pointer: '/eslintConfig/extends' }] }],
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.each(["'use strict';", "'first';\n'use strict'\n"])(
+  'accepts directives and negative numeric literals in CommonJS: %s',
+  async (prefix) => {
+    const files = {
+      'package.json': manifest,
+      '.eslintrc.cjs': prefix + "module.exports={extends:'google',rules:{indent:[2,-1]}};",
+    };
+    expect(await scan(files, ['--explain', 'eslint-config-google'])).toMatchObject({
+      packages: [{ evidence: [{ pointer: '/extends' }] }],
+    });
+  },
+);
+
+it.each([
+  ['extends: google\nplugins: []', 'eslint-config-google', '/extends'],
+  ['extends: [google]\nplugins: [ ]', 'eslint-config-google', '/extends/0'],
+  ['extends: []\nplugins: [vue]', 'eslint-plugin-vue', '/plugins/0'],
+])('retains YAML locations and empty lists: %s', async (text, name, pointer) => {
+  const files = { 'package.json': manifest, '.eslintrc.yaml': text };
+  expect(await scan(files, ['--explain', name])).toMatchObject({
+    packages: [{ evidence: [{ pointer }] }],
+  });
+  expect(await scan(files, ['--explain', 'eslint'])).toMatchObject({
+    packages: [{ status: 'used' }],
+  });
+});
+
+it('skips quoted JSDoc type text and retains the real import in a union', async () => {
+  const source =
+    "/** @type {\"choose import('fake')\" | 'x import(\"fake2\").T' | import('real').T} */";
+  const files = { 'package.json': '{}', 'main.js': source };
+  expect(await scan(files)).toMatchObject({
+    findings: { missingDependencies: ['real'] },
+    packages: [{ evidence: [{ position: { offset: source.indexOf("'real'") } }] }],
+  });
+});
+
+it('classifies stylesheet paths independently of query and fragment text', async () => {
+  const files = {
+    'package.json': manifest,
+    'main.js':
+      "import './plain.css?theme=custom.scss'; import './plain.css#test.scss'; import './theme.scss?inline';",
+  };
+  expect(await scan(files, ['--explain', 'sass'])).toMatchObject({
+    packages: [
+      {
+        evidence: [
+          { value: 'scss', pointer: '/import/' + String(files['main.js'].indexOf("'./theme")) },
+        ],
+      },
+    ],
+  });
+});
+
+it('uses the optional PrimeVue pin before the regular declaration', async () => {
+  const files = {
+    'package.json': JSON.stringify({
+      dependencies: { 'chart.js': '4', primevue: '3' },
+      optionalDependencies: { primevue: '3.25.0' },
+    }),
+    'main.js': "import Chart from 'primevue/chart';",
+  };
+  expect(await scan(files, ['--explain', 'chart.js'])).toMatchObject({
+    packages: [{ evidence: [{ detector: 'primevue' }] }],
+  });
 });

@@ -1,6 +1,6 @@
 /** Root legacy ESLint configuration readers. Parse data only and preserve selector locations. */
-import { lstat, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { constants, lstat, open } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 
 import {
   loadProjectManifest,
@@ -17,8 +17,8 @@ import {
 } from './eslintManifestConfig.js';
 
 /** Read only top-level selectors in a simple YAML mapping. Ignore nested overrides. */
-function yamlSelectors(text: string): Record<string, string[]> {
-  const config: Record<string, string[]> = {};
+function yamlSelectors(text: string): Record<string, string | string[]> {
+  const config: Record<string, string | string[]> = {};
   let key: string | undefined;
   for (const line of text.split(/\r?\n/u)) {
     const clean = line.replace(/(?:^|\s)#.*$/u, '').trimEnd();
@@ -37,13 +37,19 @@ function yamlSelectors(text: string): Record<string, string[]> {
       key = undefined;
       continue;
     }
-    const items =
-      value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1).split(',') : [value];
+    const flow = value.startsWith('[') && value.endsWith(']');
+    const scalar = !flow && !clean.trimStart().startsWith('- ');
+    const body = flow ? value.slice(1, -1).trim() : value;
+    const items = flow ? (body ? body.split(',') : []) : [body];
+    const list = config[key];
+    if (!Array.isArray(list)) return {};
     for (const item of items) {
       const match = /^(['"]?)([a-zA-Z0-9@:/_.-]+)\1$/u.exec(item.trim());
       if (!match?.[2]) return {};
-      config[key]?.push(match[2]);
+      if (scalar) config[key] = match[2];
+      else list.push(match[2]);
     }
+    if (scalar || flow) key = undefined;
   }
   return config;
 }
@@ -51,8 +57,9 @@ function yamlSelectors(text: string): Record<string, string[]> {
 export async function collectLegacyModule(
   manifest: ProjectManifest,
   file: string,
-): Promise<readonly EslintConfigOccurrence[]> {
+): Promise<readonly EslintConfigOccurrence[] | undefined> {
   const text = await readEslintRcText(join(manifest.root, file));
+  if (text === undefined) return undefined;
   if (!text) return [];
   try {
     const config = /\.ya?ml$/iu.test(file) ? yamlSelectors(text) : readCommonJsObject(text);
@@ -173,7 +180,7 @@ export async function collectEslintRcJsonUsageForManifest(
   const eslintRcPath = join(root, eslintRcFilename);
   const text = await readEslintRcText(eslintRcPath);
 
-  if (text === undefined) {
+  if (text === undefined || text === null) {
     return [];
   }
 
@@ -198,43 +205,39 @@ export async function collectEslintRcJsonUsageForManifest(
   });
 }
 
-/**
- * Read `.eslintrc.json` as text, returning `undefined` when there is no usable file.
- *
- * `undefined` means "no external configuration to consult": the file is absent, or it is not a
- * regular file. Anything else that prevents reading a real configuration file is an explicit error,
- * because guessing that a broken file declares nothing is how a false `unused` finding starts.
- */
-async function readEslintRcText(eslintRcPath: string): Promise<string | undefined> {
-  let stats;
-
+// Missing entries permit a precedence retry. Non-regular entries remain barriers.
+async function readEslintRcText(path: string): Promise<string | null | undefined> {
   try {
-    // `lstat`, not `stat`: a symlinked `.eslintrc.json` is not followed, so content outside the
-    // analyzed project tree is never read. The path is `<root>/.eslintrc.json` built from a fixed
-    // file name, so it cannot address anything outside the resolved root by construction.
-    stats = await lstat(eslintRcPath);
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return undefined;
+    const selected = await lstat(path);
+    if (!selected.isFile()) return null;
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.dev !== selected.dev || opened.ino !== selected.ino) {
+        throw new Error('ESLint configuration changed before opening');
+      }
+      const text = await handle.readFile('utf8');
+      const current = await lstat(path);
+      if (
+        !current.isFile() ||
+        current.dev !== opened.dev ||
+        current.ino !== opened.ino ||
+        current.size !== opened.size ||
+        current.mtimeMs !== opened.mtimeMs ||
+        current.ctimeMs !== opened.ctimeMs
+      ) {
+        throw new Error('ESLint configuration changed while reading');
+      }
+      return text;
+    } finally {
+      await handle.close();
     }
-
-    throw toUnreadableError(eslintRcPath, error);
-  }
-
-  // Only a regular file is read: a directory, FIFO, socket or symlink contributes no evidence.
-  if (!stats.isFile()) {
-    return undefined;
-  }
-
-  try {
-    return await readFile(eslintRcPath, 'utf8');
   } catch (error) {
-    if (isNotFoundError(error)) {
-      // The file disappeared between the two calls: that is an absent configuration, not a broken one.
-      return undefined;
-    }
-
-    throw toUnreadableError(eslintRcPath, error);
+    if (isNotFoundError(error)) return undefined;
+    throw toUnreadableError(path, error);
   }
 }
 
@@ -253,7 +256,7 @@ function withoutByteOrderMark(text: string): string {
  */
 function toUnreadableError(eslintRcPath: string, error: unknown): EslintRcJsonError {
   return new EslintRcJsonError(
-    `Could not read ${ESLINTRC_FILENAME} at ${eslintRcPath}`,
+    `Could not read ${basename(eslintRcPath)} at ${eslintRcPath}`,
     'unreadable',
     error,
   );

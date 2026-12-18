@@ -136,29 +136,40 @@ export function collectModuleSpecifiers(
 /** Accept a single CommonJS object made of JSON values, literal keys and trailing commas. */
 export function readCommonJsObject(source: string): unknown {
   const tokens = tokenize(source, false, false, false);
+  let start = 0;
+  while (tokens[start]?.kind === 'string') {
+    const next = tokens[start + 1];
+    if (next?.kind === 'punct' && next.value === ';') start += 2;
+    else if (next?.lineBreakBefore) start++;
+    else return undefined;
+  }
   const prefix = ['module', '.', 'exports', '=', '{'];
   if (
     !prefix.every((part, index) => {
-      const token = tokens[index];
+      const token = tokens[start + index];
       return token && source.slice(token.offset, token.endOffset) === part;
     })
   )
     return undefined;
   const parts: string[] = [];
   for (const [index, token] of tokens.entries()) {
-    if (index < 4) continue;
+    if (index < start + 4) continue;
     const next = tokens[index + 1];
     if (token.kind === 'string') parts.push(JSON.stringify(token.value));
     else if (token.kind === 'identifier') {
       if (next?.kind === 'punct' && next.value === ':') parts.push(JSON.stringify(token.value));
       else if (['true', 'false', 'null'].includes(token.value)) parts.push(token.value);
       else return undefined;
-    } else if (token.kind === 'number') parts.push(source.slice(token.offset, token.endOffset));
-    else if (token.kind === 'punct') {
+    } else if (token.kind === 'number') {
+      const previous = tokens[index - 1];
+      const negative = previous?.kind === 'punct' && previous.value === '-';
+      parts.push((negative ? '-' : '') + source.slice(token.offset, token.endOffset));
+    } else if (token.kind === 'punct') {
       if (token.value === ';' && !next) continue;
       if (token.value === ',' && next?.kind === 'punct' && ['}', ']'].includes(next.value))
         continue;
-      if (!['{', '}', '[', ']', ',', ':', '-'].includes(token.value)) return undefined;
+      if (token.value === '-' && next?.kind === 'number') continue;
+      if (!['{', '}', '[', ']', ',', ':'].includes(token.value)) return undefined;
       parts.push(token.value);
     } else return undefined;
   }
@@ -3427,7 +3438,9 @@ function readTrivia(
         for (const tag of body.matchAll(annotations)) {
           const expression = tag[1] ?? '';
           const base = start + 3 + tag.index + tag[0].indexOf('{') + 1;
-          const imports = /(?:^|[<|&,\s([])import\s*\(\s*(['"])([^\\'"\s]+)\1\s*\)/gu;
+          // Consume quoted literal types before looking for the next import expression.
+          const imports =
+            /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\x60(?:\\.|[^\x60\\])*(?:\x60|$)|(?:^|[<|&,\s([])import\s*\(\s*(['"])([^\\'"\s]+)\1\s*\)/gu;
           for (const hit of expression.matchAll(imports)) {
             if (hit[2] && hit[1])
               docs.push({

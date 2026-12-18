@@ -457,7 +457,8 @@ async function collectUsage(
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
     );
     for (const item of occurrences ?? []) {
-      const lang = /\.(scss|sass|less|stylus|styl)(?:[?#].*)?$/u.exec(item.specifier)?.[1];
+      const path = item.specifier.split(/[?#]/u, 1)[0] ?? '';
+      const lang = /\.(scss|sass|less|stylus|styl)$/u.exec(path)?.[1];
       if (
         lang &&
         item.kind !== 'jsdoc-import' &&
@@ -506,8 +507,9 @@ async function collectUsage(
           !scope.nested &&
           specifier === 'primevue/chart' &&
           occurrence.kind !== 'jsdoc-import' &&
-          (manifest.dependencies['primevue'] ?? manifest.devDependencies['primevue']) ===
-            '3.25.0' &&
+          (manifest.optionalDependencies['primevue'] ??
+            manifest.dependencies['primevue'] ??
+            manifest.devDependencies['primevue']) === '3.25.0' &&
           manifest.declaredDependencyNames.has('chart.js')
         ) {
           add('chart.js', {
