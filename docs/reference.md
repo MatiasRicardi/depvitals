@@ -321,16 +321,29 @@ Vue scripts and runtime alias setup are outside this rule.
 DepVitals reads top-level inline `<script>` and `<script setup>` blocks with absent, `js` or
 `ts` language. A pair of eligible nonempty blocks must use matching language attributes.
 External `src` blocks contribute no direct evidence. Standalone files are scanned through
-ordinary discovery. Templates, styles, custom blocks and unsupported script languages supply
-no dependency evidence. A malformed boundary or supported script that cannot be scanned safely
+ordinary discovery. Templates, custom blocks and unsupported script languages supply
+no dependency evidence. In 0.8.5, root-owned Vue style blocks with content or an external
+source can credit a declared preprocessor when Vite is declared. Literal stylesheet
+imports also count, except for raw and URL requests. SCSS and Sass select a single
+declared `sass` or `sass-embedded` implementation. Less selects `less` and Stylus
+(`styl` or `stylus`) selects `stylus`. Ambiguous Sass declarations receive no hint.
+
+For the verified PrimeVue 3.25.0 integration, an exact manifest pin and an application
+import of `primevue/chart` credit declared `chart.js`. This static rule models the
+component's `chart.js/auto` import. It does not enumerate installed dependencies.
+Direct imports of CSS subpaths still require a declared package root.
+
+Single-line JSDoc type expressions in `@type`, `@param`, `@return`, `@returns`,
+`@typedef`, `@property`, `@extends` and `@implements` can supply literal type imports
+such as `/** @type {import('chart.js').ChartData} */` in supported sources. A malformed boundary or supported script that cannot be scanned safely
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The example defaults to v0.8.4 once published.
+before publication. The example defaults to v0.8.5 once published.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.4}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.5}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -414,7 +427,10 @@ There is no arbitrary executable discovery, installed `bin` inspection or lookup
 
 ## Legacy ESLint hints
 
-The CLI reads a bounded subset of `package.json#eslintConfig` or a root `.eslintrc.json`, using fixed, case-sensitive value matches:
+The CLI reads one root configuration. Since 0.8.5 it recognizes `google` and
+`eslint-config-google` in extends, `plugin:vue/<preset>` and the plugin names
+`vue` and `eslint-plugin-vue` in addition to the selectors below. A supported
+selector in a CommonJS or YAML file also credits declared `eslint`.
 
 | Field                      | Accepted values → declared package                                                                                                                                               |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -429,9 +445,9 @@ For example, with `eslint-config-prettier` declared:
 
 No hints come from `overrides`, rules, unknown/scoped shorthands or arbitrary config names. A bare `eslint-plugin-react` in `extends` is not a supported plugin reference.
 
-Precedence is based on root directory entry names, compared case-insensitively, without opening barrier entries:
+Root configuration precedence uses case-insensitive filenames.
 
-1. Any `eslint.config.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts`, or any `.eslintrc.js`, `.cjs`, `.yaml` or `.yml`, disables both legacy hint sources. Presence suffices even for a directory or symlink.
+1. Any `eslint.config.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` disables legacy hints. Otherwise the first available `.eslintrc.js`, `.cjs`, `.yaml` or `.yml` wins. The JS reader accepts a single literal `module.exports` object with JSON-like values, comments and trailing commas. YAML supports simple top-level selectors and lists. Dynamic expressions are skipped.
 2. Otherwise `.eslintrc.json` displaces the manifest block. Only a regular, non-symlink file is read, using its actual on-disk casing; canonical lowercase wins if both spellings exist.
 3. An extensionless `.eslintrc` also displaces the manifest block but is not read and does not disable the JSON reader. These sources are never merged as competing ESLint configurations.
 

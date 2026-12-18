@@ -12,9 +12,9 @@ const declarationOrder = [
   'optionalDependencies',
 ];
 const evidenceKindOrder = ['source', 'script', 'config'];
-const referenceOrder = ['import', 'export-from', 'dynamic-import', 'require'];
+const referenceOrder = ['import', 'export-from', 'dynamic-import', 'require', 'jsdoc-import'];
 const scriptViaOrder = ['direct', 'mapping', 'runner', 'node-preload'];
-const detectorOrder = ['eslint', 'jest', 'typescript', 'nodemon'];
+const detectorOrder = ['eslint', 'jest', 'typescript', 'nodemon', 'style', 'primevue'];
 const noticeOrder = [
   'no-supported-sources',
   'nested-package-inputs',
@@ -71,6 +71,30 @@ function verifyEvidenceOwnership(pkg) {
     }
     if (evidence.kind !== 'config') continue;
     if (!declared) throw new Error('Config evidence requires a package declaration.');
+    if (evidence.detector === 'style') {
+      const owners = {
+        scss: ['sass', 'sass-embedded'],
+        sass: ['sass', 'sass-embedded'],
+        less: ['less'],
+        styl: ['stylus'],
+        stylus: ['stylus'],
+      };
+      if (
+        !Object.hasOwn(owners, evidence.value) ||
+        !owners[evidence.value].includes(pkg.name) ||
+        !/^\/(?:style\/(?:0|[1-9][0-9]*)\/lang|import\/(?:0|[1-9][0-9]*))$/u.test(evidence.pointer)
+      ) {
+        throw new Error('Style evidence disagrees with its preprocessor or location.');
+      }
+    }
+    if (
+      evidence.detector === 'primevue' &&
+      (pkg.name !== 'chart.js' ||
+        evidence.value !== 'primevue/chart' ||
+        !/^\/import\/(?:0|[1-9][0-9]*)$/u.test(evidence.pointer))
+    ) {
+      throw new Error('PrimeVue Chart evidence disagrees with its package or location.');
+    }
     if (evidence.detector === 'nodemon' && evidence.value !== pkg.name) {
       throw new Error('Nodemon executable disagrees with its owning package.');
     }

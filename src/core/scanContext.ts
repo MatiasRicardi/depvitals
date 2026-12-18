@@ -8,9 +8,13 @@ import {
 import {
   collectEslintConfigUsage,
   legacyEslintPrecedenceFromEntries,
+  selectedLegacyModule,
   type LegacyEslintPrecedence,
 } from '../detectors/eslintManifestConfig.js';
-import { collectEslintRcJsonUsageForManifest } from '../detectors/eslintRcJsonConfig.js';
+import {
+  collectEslintRcJsonUsageForManifest,
+  collectLegacyModule,
+} from '../detectors/eslintRcJsonConfig.js';
 import {
   collectJestConfigUsage,
   hasRootJestConfigEntries,
@@ -64,7 +68,10 @@ export async function createScanContext(
   const eslintPrecedence = legacyEslintPrecedenceFromEntries(rootEntries);
   const jestConfigBarrier = hasRootJestConfigEntries(rootEntries);
   const configEvidence: ConfigOccurrence[] = [];
-  if (!eslintPrecedence.hardBarrier) {
+  const legacyModule = selectedLegacyModule(rootEntries);
+  if (legacyModule) {
+    configEvidence.push(...(await collectLegacyModule(manifest, legacyModule)));
+  } else if (!eslintPrecedence.hardBarrier) {
     if (eslintPrecedence.legacyRcJsonEntryName !== undefined) {
       const occurrences = await collectEslintRcJsonUsageForManifest(manifest, eslintPrecedence);
       for (const occurrence of occurrences) configEvidence.push(occurrence);

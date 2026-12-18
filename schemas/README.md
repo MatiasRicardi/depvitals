@@ -1,5 +1,11 @@
 # DepVitals JSON report formats
 
+Starting in 0.8.5, reports v3 and v4 append `jsdoc-import` to the source
+reference order. The position identifies the opening quote. Config detector order
+appends `style` and `primevue` after `nodemon`. For these hints the file is the
+application source. The pointer uses `/style/<zero-based block index>/lang` or
+`/import/<UTF-16 quote offset>`. ESLint engine hints use `/` for the selected file.
+
 ## Report v4 semantic contract
 
 [Report v4](report-v4.schema.json) describes the explicit TypeScript evidence

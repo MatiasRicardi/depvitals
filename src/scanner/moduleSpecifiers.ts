@@ -24,7 +24,8 @@ import type { SourceEvidence } from '../core/evidence.js';
 /**
  * The kind of module construct a specifier came from.
  */
-export type ModuleSpecifierKind = 'import' | 'export-from' | 'dynamic-import' | 'require';
+export type ModuleSpecifierKind =
+  'import' | 'export-from' | 'dynamic-import' | 'require' | 'jsdoc-import';
 
 /**
  * A single statically extracted specifier together with the construct that produced it.
@@ -121,13 +122,47 @@ export function collectModuleSpecifiers(
     options.module === 'detect'
       ? tokenize(source, jsx, typescript, false, true).some((token) => token.moduleSignal === true)
       : (options.module ?? false);
-  const occurrences = interpret(tokenize(source, jsx, typescript, module));
+  const docs: OffsetModuleSpecifierOccurrence[] = [];
+  const tokens = tokenize(source, jsx, typescript, module, false, false, docs);
+  const occurrences = [...interpret(tokens), ...docs].sort((a, b) => a.offset - b.offset);
   const positionAt = createSourcePositioner(source);
   return occurrences.map(({ specifier, kind, offset }) => ({
     specifier,
     kind,
     position: positionAt(offset),
   }));
+}
+
+/** Accept a single CommonJS object made of JSON values, literal keys and trailing commas. */
+export function readCommonJsObject(source: string): unknown {
+  const tokens = tokenize(source, false, false, false);
+  const prefix = ['module', '.', 'exports', '=', '{'];
+  if (
+    !prefix.every((part, index) => {
+      const token = tokens[index];
+      return token && source.slice(token.offset, token.endOffset) === part;
+    })
+  )
+    return undefined;
+  const parts: string[] = [];
+  for (const [index, token] of tokens.entries()) {
+    if (index < 4) continue;
+    const next = tokens[index + 1];
+    if (token.kind === 'string') parts.push(JSON.stringify(token.value));
+    else if (token.kind === 'identifier') {
+      if (next?.kind === 'punct' && next.value === ':') parts.push(JSON.stringify(token.value));
+      else if (['true', 'false', 'null'].includes(token.value)) parts.push(token.value);
+      else return undefined;
+    } else if (token.kind === 'number') parts.push(source.slice(token.offset, token.endOffset));
+    else if (token.kind === 'punct') {
+      if (token.value === ';' && !next) continue;
+      if (token.value === ',' && next?.kind === 'punct' && ['}', ']'].includes(next.value))
+        continue;
+      if (!['{', '}', '[', ']', ',', ':', '-'].includes(token.value)) return undefined;
+      parts.push(token.value);
+    } else return undefined;
+  }
+  return JSON.parse(parts.join(' ')) as unknown;
 }
 
 type TypeScriptReference =
@@ -460,6 +495,7 @@ function tokenize(
   module: boolean,
   detectModule = false,
   collectEvidenceReferences = false,
+  docs?: OffsetModuleSpecifierOccurrence[],
 ): readonly Token[] {
   const tokens: Token[] = [];
   const typeArgumentBounds = new Map<number, number | null>();
@@ -876,7 +912,7 @@ function tokenize(
     }
 
     if (isWhitespace(ch) || (ch === '/' && (source[i + 1] === '/' || source[i + 1] === '*'))) {
-      const trivia = readTrivia(source, i, n);
+      const trivia = readTrivia(source, i, n, docs);
       i = trivia.end;
       lineTerminatorSinceLastToken ||= trivia.lineBreak;
       htmlCloseCommentAllowed ||= trivia.lineBreak;
@@ -3357,7 +3393,12 @@ function skipTrivia(source: string, start: number, n: number): number {
   return readTrivia(source, start, n).end;
 }
 
-function readTrivia(source: string, start: number, n: number): { end: number; lineBreak: boolean } {
+function readTrivia(
+  source: string,
+  start: number,
+  n: number,
+  docs?: OffsetModuleSpecifierOccurrence[],
+): { end: number; lineBreak: boolean } {
   let i = start;
   let lineBreak = false;
 
@@ -3379,6 +3420,24 @@ function readTrivia(source: string, start: number, n: number): { end: number; li
     if (source[i] === '/' && source[i + 1] === '*') {
       const start = i;
       i = skipBlockComment(source, i);
+      if (docs && source[start + 2] === '*') {
+        const body = source.slice(start + 3, i - 2);
+        const annotations =
+          /(?:^|[\r\n])[\t *]*@(?:type|param|returns?|typedef|property|extends|implements)\s*\{([^{}\r\n]+)\}/gu;
+        for (const tag of body.matchAll(annotations)) {
+          const expression = tag[1] ?? '';
+          const base = start + 3 + tag.index + tag[0].indexOf('{') + 1;
+          const imports = /(?:^|[<|&,\s([])import\s*\(\s*(['"])([^\\'"\s]+)\1\s*\)/gu;
+          for (const hit of expression.matchAll(imports)) {
+            if (hit[2] && hit[1])
+              docs.push({
+                kind: 'jsdoc-import',
+                specifier: hit[2],
+                offset: base + hit.index + hit[0].indexOf(hit[1]),
+              });
+          }
+        }
+      }
       lineBreak ||= hasLineTerminator(source, start, i);
       continue;
     }
