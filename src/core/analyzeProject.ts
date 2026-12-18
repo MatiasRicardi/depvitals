@@ -32,8 +32,8 @@
  * scriptUsedNames = findPackageScriptUsage(scripts, dependencies ∪ devDependencies)
  * configUsedNames = validated configuration-only names handed to the analyzer (empty for now)
  * usedNames       = sourceUsedNames ∪ scriptUsedNames ∪ configUsedNames
- * unusedDependencies    = dependencies    − usedNames
- * unusedDevDependencies = devDependencies − usedNames
+ * unusedDependencies    = dependencies    − usedNames − informational
+ * unusedDevDependencies = devDependencies − usedNames − informational
  * missingDependencies   = sourceUsedNames − declaredDependencyNames
  * ```
  *
@@ -227,6 +227,7 @@ export async function analyzeProject(
   // Legacy names-only hints keep their finding semantics without creating fictional provenance.
   const used = unionNames([
     [...usage.usedNames],
+    [...usage.informational.keys()],
     [...normalizeConfigHints(options.configUsedNames)],
   ]);
   const underlying = classifyFindings(manifest, usage.sourceUsedNames, used);
@@ -256,7 +257,11 @@ export async function analyzeProjectDetailed(
     context.typescriptAliases,
   );
   const artifact = typescriptEvidence?.artifact;
-  const underlyingFindings = classifyFindings(manifest, usage.sourceUsedNames, usage.usedNames);
+  const underlyingFindings = classifyFindings(
+    manifest,
+    usage.sourceUsedNames,
+    new Set([...usage.usedNames, ...usage.informational.keys()]),
+  );
   const findings = applyDependencyPolicy(underlyingFindings, ignored);
   return {
     projectRoot: manifest.root,
@@ -265,7 +270,14 @@ export async function analyzeProjectDetailed(
     underlyingFindings,
     findings,
     ...(usage.legacyHints.length ? { legacyHints: usage.legacyHints } : {}),
-    packages: packageFacts(manifest, usage.evidence, ignored, underlyingFindings, findings),
+    packages: packageFacts(
+      manifest,
+      usage.evidence,
+      usage.informational,
+      ignored,
+      underlyingFindings,
+      findings,
+    ),
     ...(artifact === undefined
       ? {}
       : {
@@ -404,7 +416,10 @@ function stylePackages(language: string): string[] {
   }
 }
 
+type InformationalStatus = 'externally-used' | 'needs-review';
+
 type CollectedUsage = {
+  readonly informational: ReadonlyMap<string, InformationalStatus>;
   readonly legacyHints: readonly LegacyHint[];
   readonly legacyNotices: readonly LegacyNotice[];
   readonly sourceFilesScanned: number;
@@ -582,7 +597,10 @@ async function collectUsage(
   ]);
 
   const scripts = collectPackageScriptUsage(manifest.scripts, declaredCandidates);
-  const legacyNotices = legacy.finish(scripts.some((fact) => fact.evidence.command === 'grunt'));
+  const legacyNotices = legacy.finish(
+    scripts.some((fact) => fact.evidence.command === 'grunt'),
+    manifest.scripts,
+  );
   // Browser assets may sort after their UMD wrappers in discovery order.
   for (const { file, occurrence } of pendingUmd) {
     const { specifier, position, kind: reference } = occurrence;
@@ -606,7 +624,27 @@ async function collectUsage(
       add(claim.owner, { kind: 'typescript-resolution', ...claim });
     }
   }
+  // Only qualifying unused candidates can move to an informational section.
+  // Keep the npm evidence map limited to actual attributions.
+  const informational = new Map<string, InformationalStatus>();
+  // A command collision alone retains the existing exact-name script policy.
+  const gruntProject =
+    legacyNotices.includes('grunt-project') ||
+    legacy.hints.some((hint) => hint.reason === 'grunt-alias');
+  for (const { packageName, reason } of legacy.hints) {
+    if (evidence.has(packageName) || !declaredCandidates.has(packageName)) continue;
+    if (reason === 'bower-duplicate') informational.set(packageName, 'externally-used');
+    else if (
+      !informational.has(packageName) &&
+      (reason === 'grunt-task' ||
+        reason === 'grunt-alias' ||
+        reason === 'grunt-jit' ||
+        (gruntProject && reason === 'grunt-command' && packageName === 'grunt-cli'))
+    )
+      informational.set(packageName, 'needs-review');
+  }
   return {
+    informational,
     sourceUsedNames,
     legacyHints: legacy.hints,
     legacyNotices,
@@ -663,6 +701,7 @@ function categoryMembership(
 function packageFacts(
   manifest: ProjectManifest,
   evidenceByPackage: ReadonlyMap<string, readonly Evidence[]>,
+  informational: ReadonlyMap<string, InformationalStatus>,
   ignored: ReadonlySet<string>,
   underlying: AnalysisFindings,
   visible: AnalysisFindings,
@@ -690,9 +729,7 @@ function packageFacts(
           ? 'unused'
           : evidence.length > 0
             ? 'used'
-            : declaredIn.length > 0
-              ? 'declared'
-              : 'unknown';
+            : (informational.get(name) ?? (declaredIn.length > 0 ? 'declared' : 'unknown'));
     return { name, status, declaredIn, excluded, underlyingFindings, findings, evidence };
   });
 }

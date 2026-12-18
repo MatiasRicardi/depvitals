@@ -7,6 +7,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.8]
+
+### Fixed
+
+- Recognize Angular UMD wrappers with a guarded module export and a returned
+  browser fallback when a matching Bower JavaScript asset is present.
+
+### Changed
+
+- Separate externally supplied Bower assets and uncertain Grunt providers from
+  unused findings. These informational results preserve npm evidence and do
+  not fail scans or explanations.
+- Extend v3 and v4 with `externally-used`, `needs-review` and the `grunt-alias`
+  hint. Update copied CI verifiers together with the CLI.
+
 ## [0.8.7]
 
 ### Fixed
@@ -355,7 +370,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.7...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.8...main
+[0.8.8]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.7...v0.8.8
 [0.8.7]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.4...v0.8.5

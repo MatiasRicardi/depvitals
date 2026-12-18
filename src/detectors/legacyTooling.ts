@@ -93,7 +93,13 @@ export type LegacyNotice = 'bower-project' | 'grunt-project' | 'grunt-ambiguous'
 export type LegacyHint = {
   readonly packageName: string;
   readonly reason:
-    'bower-asset' | 'bower-duplicate' | 'bower-umd' | 'grunt-command' | 'grunt-task' | 'grunt-jit';
+    | 'bower-asset'
+    | 'bower-duplicate'
+    | 'bower-umd'
+    | 'grunt-command'
+    | 'grunt-task'
+    | 'grunt-alias'
+    | 'grunt-jit';
   readonly file: string;
   readonly value: string;
 };
@@ -118,12 +124,22 @@ function umdOffsets(tokens: readonly Token[]): Set<number> {
       cursor += parts.length;
       return true;
     }
-    if (!consume('(', 'typeof', 'module', '=', '=')) continue;
-    consume('=');
-    const type = tokens[cursor++];
-    if (type?.kind !== 'string' || type.value !== 'object') continue;
-    if (!consume('&', '&', 'module', '.', 'exports', ')', '{', 'module', '.', 'exports', '='))
-      continue;
+    function comparison(operator: '=' | '!', value: string): boolean {
+      if (!consume(operator, '=')) return false;
+      consume('=');
+      const literal = tokens[cursor++];
+      return literal?.kind === 'string' && literal.value === value;
+    }
+    if (!consume('(', 'typeof', 'module')) continue;
+    if (word(cursor) === '!') {
+      if (
+        !comparison('!', 'undefined') ||
+        !consume('&', '&', 'typeof', 'module', '.', 'exports') ||
+        !comparison('=', 'object')
+      )
+        continue;
+    } else if (!comparison('=', 'object') || !consume('&', '&', 'module', '.', 'exports')) continue;
+    if (!consume(')', '{', 'module', '.', 'exports', '=')) continue;
     const factory = tokens[cursor++];
     if (factory?.kind !== 'identifier' || !consume('(', 'require', '(')) continue;
     const arg = tokens[cursor++];
@@ -131,6 +147,7 @@ function umdOffsets(tokens: readonly Token[]): Set<number> {
     consume(';');
     if (!consume('}', 'else')) continue;
     consume('{');
+    consume('return');
     if (!consume(factory.value, '(')) continue;
     const globalName = word(cursor++);
     if (
@@ -193,7 +210,7 @@ export class LegacyTooling {
   }
 
   readonly facts: ConfigOccurrence[] = [];
-  private readonly tasks: { file: string; value: string; pointer: string }[] = [];
+  private readonly tasks: { alias: string; file: string; value: string; pointer: string }[] = [];
   private readonly aliases = new Set<string>();
   private loader = false;
   private grunt = false;
@@ -228,7 +245,7 @@ export class LegacyTooling {
       return;
     }
     // Only top-level task aliases with simple lists. Never expand tags, anchors or nested maps.
-    let active = false;
+    let active: string | undefined;
     for (const [line, raw] of source.split(/\r?\n/u).entries()) {
       const text = raw.replace(/(?:^|\s)#.*/u, '').trimEnd();
       if (!text) continue;
@@ -237,12 +254,19 @@ export class LegacyTooling {
       const list = header?.[3];
       if (alias) this.aliases.add(alias);
       const item: string | undefined = active ? /^\s*-\s+(.+)$/u.exec(text)?.[1] : undefined;
-      active = (alias !== undefined && list === undefined) || item !== undefined;
+      active = item !== undefined ? active : list === undefined ? alias : undefined;
+      const owner = alias ?? active;
+      if (!owner) continue;
       const values = list?.split(',') ?? (item ? [item] : []);
       for (const [index, part] of values.entries()) {
         const value = /^(['"]?)([\w-]+(?::[\w.-]+)*)\1$/u.exec(part.trim())?.[2];
         if (value)
-          this.tasks.push({ file, value, pointer: '/task/' + String(line) + '/' + String(index) });
+          this.tasks.push({
+            alias: owner,
+            file,
+            value,
+            pointer: '/task/' + String(line) + '/' + String(index),
+          });
       }
     }
   }
@@ -268,16 +292,24 @@ export class LegacyTooling {
       const t = tokens[i];
       return t?.kind === 'identifier' || t?.kind === 'punct' ? t.value : undefined;
     };
+    // A similarly named property elsewhere in the Gruntfile is not a loader option.
+    let optionsStart = -1;
+    let depth = 0;
     for (const [i, t] of tokens.entries()) {
-      if (
-        root &&
-        t.kind === 'identifier' &&
-        t.value === 'jitGrunt' &&
-        word(i + 1) === ':' &&
-        word(i + 2) === 'true'
-      ) {
-        this.jit = true;
-        this.jitFile = file;
+      if (i === optionsStart || depth > 0) {
+        if (word(i) === '{') depth++;
+        else if (word(i) === '}') depth--;
+        else if (
+          depth === 1 &&
+          (t.kind === 'identifier' || t.kind === 'string') &&
+          t.value === 'jitGrunt' &&
+          word(i + 1) === ':' &&
+          word(i + 2) === 'true' &&
+          (word(i + 3) === ',' || word(i + 3) === '}')
+        ) {
+          this.jit = true;
+          this.jitFile = file;
+        }
       }
       if (t.kind !== 'string') continue;
       const close = word(i + 1) === ',' ? i + 2 : i + 1;
@@ -289,9 +321,12 @@ export class LegacyTooling {
         word(i - 2) === 'require' &&
         singleArgument &&
         word(close + 1) === '(' &&
-        word(close + 2) === 'grunt'
-      )
+        word(close + 2) === 'grunt' &&
+        (word(close + 3) === ')' || word(close + 3) === ',')
+      ) {
         this.loader = true;
+        if (word(close + 3) === ',' && word(close + 4) === '{') optionsStart = close + 4;
+      }
       if (
         word(i - 5) !== '.' &&
         word(i - 4) === 'grunt' &&
@@ -319,25 +354,34 @@ export class LegacyTooling {
     }
   }
 
-  finish(gruntCommand: boolean): LegacyNotice[] {
+  finish(gruntCommand: boolean, scripts: Readonly<Record<string, string>>): LegacyNotice[] {
     this.finishBower();
     const notices: LegacyNotice[] = [];
     if (this.grunt) notices.push('grunt-project');
-    if (this.loader) {
-      for (const task of this.tasks) {
+    const invoked = new Set<string>();
+    if (gruntCommand && !this.loader) {
+      for (const script of Object.values(scripts)) {
+        const alias = /^grunt[ \t]+(\w[\w-]*)$/u.exec(script.trim())?.[1];
+        if (alias) invoked.add(alias);
+      }
+    }
+    if (this.loader || invoked.size) {
+      for (const { alias, ...task } of this.tasks) {
+        if (!this.loader && !invoked.has(alias)) continue;
         const name = task.value.split(':')[0] ?? '';
         if (this.aliases.has(name)) continue;
         const candidates = providers.get(name)?.filter((p) => this.declared.has(p)) ?? [];
-        if (candidates.length > 1) {
-          this.collision = true;
+        if (!this.loader || candidates.length > 1) {
+          if (candidates.length > 1) this.collision = true;
           for (const packageName of candidates)
             this.hints.push({
               packageName,
-              reason: 'grunt-task',
+              reason: this.loader ? 'grunt-task' : 'grunt-alias',
               file: task.file,
               value: task.value,
             });
         }
+        if (!this.loader) continue;
         const selected =
           candidates.length > 1 ? candidates.filter((p) => this.explicit.has(p)) : candidates;
         if (selected.length === 1 && selected[0])

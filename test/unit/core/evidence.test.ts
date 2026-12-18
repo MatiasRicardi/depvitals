@@ -60,6 +60,8 @@ describe('internal evidence primitives', () => {
       'missing',
       'unused',
       'used',
+      'externally-used',
+      'needs-review',
       'declared',
       'unknown',
     ]);

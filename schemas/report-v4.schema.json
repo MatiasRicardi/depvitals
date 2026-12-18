@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.7/schemas/report-v4.schema.json",
+  "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.8/schemas/report-v4.schema.json",
   "title": "DepVitals report schema version 4",
   "description": "Compiler-backed dependency scans and exact-package explanations with validated TypeScript evidence. The accompanying semantic contract defines cross-field checks.",
   "type": "object",
@@ -32,6 +32,7 @@
               "bower-umd",
               "grunt-command",
               "grunt-task",
+              "grunt-alias",
               "grunt-jit"
             ]
           },
@@ -175,7 +176,16 @@
             "type": "string"
           },
           "status": {
-            "enum": ["used", "unused", "missing", "excluded", "declared", "unknown"]
+            "enum": [
+              "used",
+              "externally-used",
+              "needs-review",
+              "unused",
+              "missing",
+              "excluded",
+              "declared",
+              "unknown"
+            ]
           },
           "declaredIn": {
             "type": "array",

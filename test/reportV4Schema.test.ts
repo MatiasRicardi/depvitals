@@ -27,6 +27,7 @@ type Example = {
   typescriptResolution?: { config: string; compiler: { entrySha256: string } };
   packages: [Package, Package, ...Package[]];
   scope: { ignorePaths: string[]; sourceExtensions: string[]; excludedDirectories: string[] };
+  findings: { unusedDependencies: string[] };
   counts: { unusedDevDependencies: number };
 };
 
@@ -100,6 +101,63 @@ describe('staged v4 report', () => {
       const explanation: unknown = JSON.parse(await readExample(name));
       expect(validate(explanation), JSON.stringify(validate.errors)).toBe(true);
     }
+  });
+
+  it('checks informational ownership and accepts previous unused reports with hints', async () => {
+    await sandbox(async (verify) => {
+      for (const version of [3, 4] as const) {
+        const clean = JSON.parse(await readExample('scan-clean', version)) as Example;
+        const name = 'ui';
+        const pkg = {
+          name,
+          declaredIn: ['dependencies'],
+          status: 'externally-used',
+          excluded: false,
+          underlyingFindings: [],
+          findings: [],
+          evidence: [],
+        };
+        const hint = {
+          packageName: name,
+          reason: 'bower-duplicate',
+          file: 'index.html',
+          value: 'bower_components/UI/app.js',
+        };
+        const report = { ...clean, legacyHints: [hint], packages: [...clean.packages, pkg] };
+        expect((await verify(version, JSON.stringify(report), '', '0\n')).status).toBe(0);
+        for (const change of [
+          { packageName: 'other' },
+          { value: 'bower_components/other/app.js' },
+          { reason: 'grunt-jit' },
+        ]) {
+          expect(
+            (
+              await verify(
+                version,
+                JSON.stringify({ ...report, legacyHints: [{ ...hint, ...change }] }),
+                '',
+                '0\n',
+              )
+            ).status,
+          ).toBe(2);
+        }
+        const old = {
+          ...report,
+          findings: { ...report.findings, unusedDependencies: [name] },
+          counts: { ...report.counts, unusedDependencies: 1 },
+          packages: [
+            ...clean.packages,
+            {
+              ...pkg,
+              status: 'unused',
+              findings: ['unusedDependencies'],
+              underlyingFindings: ['unusedDependencies'],
+            },
+          ],
+        };
+        expect((await verify(version, JSON.stringify(old), '', '1\n')).status).toBe(1);
+      }
+    });
   });
 
   it('preserves complete outcomes and rejects crossed report versions and channels', async () => {

@@ -43,6 +43,7 @@ import {
   DECLARATION_GROUPS,
   FINDING_CATEGORIES,
   type Evidence,
+  type PackageFact,
   type PackageStatus,
 } from '../core/evidence.js';
 
@@ -83,6 +84,7 @@ export function formatTerminalReport(
   result: AnalysisResult,
   diagnostics?: ScanDiagnostics,
   hasCompilerEvidence = false,
+  packages: readonly PackageFact[] = [],
 ): string {
   const sections = findingsSections(result).filter((section) => section.names.length > 0);
   let report = hasDependencyIssues(result)
@@ -97,6 +99,13 @@ export function formatTerminalReport(
       ? 'Compiler evidence may miss ambient or transitive declarations.'
       : 'The static scan does not check compiler usage.';
     report += `\n${scope} Your build may still need the listed @types packages. Run your type check before removing them.\n`;
+  }
+  for (const [status, heading] of [
+    ['externally-used', 'Externally used (Bower)'],
+    ['needs-review', 'Needs review (Grunt)'],
+  ] as const) {
+    const names = packages.filter((pkg) => pkg.status === status).map((pkg) => pkg.name);
+    if (names.length) report += '\n' + renderSection({ heading, names }) + '\n';
   }
   if (diagnostics === undefined) return report;
   return (
@@ -131,6 +140,8 @@ const SCOPE_NOTICE_TEXT: Readonly<Record<ScanDiagnostics['notices'][number], str
 };
 
 const EXPLANATION_REASONS: Readonly<Record<PackageStatus, string>> = {
+  'externally-used': 'Bower supplies this asset. The npm copy may be redundant.',
+  'needs-review': 'Grunt provider ownership is uncertain. Review before removing this package.',
   used: 'Supported usage evidence was found within the effective scope.',
   unused:
     'No supported usage evidence was found within the effective scope. Review before removing the package.',
@@ -162,6 +173,7 @@ export function formatTerminalExplanation(result: PackageExplanation): string {
       'Bower supplies this browser asset. Check whether the npm declaration is also needed',
     'bower-umd': 'Browser fallback uses the Bower asset. CommonJS callers still need this package',
     'grunt-command': 'Both grunt and grunt-cli can supply the command. The scan credits grunt',
+    'grunt-alias': 'A script names this alias. Verify that Grunt loads the alias file',
     'grunt-task': 'Multiple declared plugins can supply this task. Check explicit plugin loads',
     'grunt-jit': 'load-grunt-config can supply jit-grunt internally. Check direct usage',
   };

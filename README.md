@@ -17,6 +17,12 @@ Use `--diagnostics` to review ambiguous Grunt providers. Starting in 0.8.7,
 `depvitals --explain angular` can show which assets Bower supplies and why a browser
 wrapper was skipped. Run `depvitals --explain grunt-cli` to inspect competing command providers.
 
+In 0.8.8, a confirmed Bower asset can move a duplicate npm declaration to
+`externally-used`. Uncertain Grunt providers appear under `needs-review`.
+Both are informational and exit 0 on their own. Verify which copy or provider
+your build uses before removing a package. If you validate JSON in CI, update
+the [schema and verifier](docs/examples/ci/README.md) together with the CLI.
+
 ## From scan to decision
 
 Run `depvitals ./project`. For a project that declares `demo-unused` and contains
@@ -210,11 +216,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For a fixed report v3, install DepVitals v0.8.7 once published and commit
+For a fixed report v3, install DepVitals v0.8.8 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.7
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.8
 ```
 
 Add this entry to `scripts` in `package.json`:
