@@ -12,7 +12,7 @@ async function scan(files: Record<string, string>, args: string[] = []): Promise
       await mkdir(dirname(join(root, name)), { recursive: true });
       await writeFile(join(root, name), content);
     }
-    const result = await runCli(['--format', 'json', ...args], { cwd: root, version: '0.8.6' });
+    const result = await runCli(['--format', 'json', ...args], { cwd: root, version: '0.8.7' });
     expect(result.stderr).toBe('');
     return JSON.parse(result.stdout) as unknown;
   } finally {
@@ -201,4 +201,98 @@ it.each([
       'grunt/aliases.yml': aliases,
     }),
   ).toMatchObject({ findings: { unusedDevDependencies: ['grunt-contrib-copy'] } });
+});
+
+const wrapper =
+  "(function(root,factory){if(typeof module === 'object' && module.exports){module.exports=factory(require('angular'));}else{factory(root.angular);}})(this,function(angular){});";
+const browser = {
+  'package.json': '{}',
+  'bower.json': JSON.stringify({ dependencies: { angular: '1' } }),
+  'lib/dynamic-number.js': wrapper,
+  'src/index.html': '<script src="../bower_components/angular/angular.js"></script>',
+};
+it('discounts only the matching UMD require and preserves runtime omissions', async () => {
+  const project = { ...browser, 'server.js': "require('express');require('compression');" };
+  expect(await scan(project)).toMatchObject({
+    findings: { missingDependencies: ['compression', 'express'] },
+  });
+  expect(await scan(project, ['--explain', 'angular'])).toMatchObject({
+    legacyHints: [
+      { reason: 'bower-asset', file: 'src/index.html' },
+      { reason: 'bower-umd', file: 'lib/dynamic-number.js' },
+    ],
+  });
+  for (const file of ['server.js', 'lib/dynamic-number.js']) {
+    const text = file === 'server.js' ? '' : wrapper;
+    expect(
+      await scan({ ...browser, [file]: text + "require('angular');" }, ['--explain', 'angular']),
+    ).toMatchObject({ packages: [{ status: 'missing', evidence: [{ file }] }] });
+  }
+});
+it.each([
+  { 'bower.json': '{' },
+  { 'bower.json': 'null' },
+  { 'src/index.html': '<link rel="stylesheet" href="/bower_components/angular/theme.css">' },
+  { 'src/index.html': '<script src="./../../bower_components/angular/angular.js"></script>' },
+  { 'bower.json': '{"dependencies":{"angular":false}}' },
+  { 'bower.json': '{"dependencies":{"angular":"1","Angular":"2"}}' },
+  { 'depvitals.config.json': '{"ignorePaths":["bower.json"]}' },
+  { 'src/index.html': '<script src="https://example.org/bower_components/angular/x.js"></script>' },
+  { 'lib/dynamic-number.js': wrapper.replace('root.angular', 'root.other') },
+  { 'lib/dynamic-number.js': wrapper.replace("typeof module === 'object'", 'enabled') },
+  { 'lib/dynamic-number.js': wrapper.replace('factory(root.angular)', 'other(root.angular)') },
+  { 'lib/dynamic-number.js': '', 'server.js': wrapper },
+  { 'lib/package.json': '{}' },
+])('keeps missing findings without matching root browser evidence %j', async (change) => {
+  expect(await scan({ ...browser, ...change })).toMatchObject({
+    findings: { missingDependencies: ['angular'] },
+  });
+});
+it('keeps npm declarations separate from case-normalized Bower assets', async () => {
+  const project = {
+    'package.json': '{"dependencies":{"angularjs-toaster":"1","highcharts-ng":"1"}}',
+    'bower.json': '{"devDependencies":{"AngularJS-Toaster":"1","highcharts-ng":"1"}}',
+    'grunt/uglify.js':
+      "module.exports={src:['bower_components/AngularJS-Toaster/toaster.js','bower_components/highcharts-ng/index.js']}",
+  };
+  expect(await scan(project, ['--explain', 'angularjs-toaster'])).toMatchObject({
+    packages: [{ status: 'unused', evidence: [] }],
+    legacyHints: [
+      { reason: 'bower-duplicate', packageName: 'angularjs-toaster', file: 'grunt/uglify.js' },
+    ],
+  });
+  expect(await scan({ ...project, 'index.js': "require('highcharts-ng')" })).toMatchObject({
+    findings: { unusedDependencies: ['angularjs-toaster'] },
+  });
+});
+it('explains ambiguous providers and attributes aliases to the unique explicit load', async () => {
+  const project = {
+    'package.json': JSON.stringify({
+      scripts: { build: 'grunt build' },
+      devDependencies: {
+        grunt: '1',
+        'grunt-cli': '1',
+        'grunt-contrib-uglify': '1',
+        'grunt-contrib-uglify-es': '1',
+        'load-grunt-config': '1',
+        'jit-grunt': '1',
+      },
+    }),
+    'Gruntfile.js':
+      "require('load-grunt-config')(grunt,{jitGrunt:true});grunt.loadNpmTasks('grunt-contrib-uglify-es');",
+    'grunt/aliases.yml': 'build: [uglify:prod]',
+  };
+  for (const [name, reason] of [
+    ['grunt-cli', 'grunt-command'],
+    ['jit-grunt', 'grunt-jit'],
+    ['grunt-contrib-uglify', 'grunt-task'],
+  ] as const) {
+    expect(await scan(project, ['--explain', name])).toMatchObject({
+      legacyHints: [{ packageName: name, reason }],
+      packages: [{ status: 'unused' }],
+    });
+  }
+  expect(await scan(project, ['--explain', 'grunt-contrib-uglify-es'])).toMatchObject({
+    packages: [{ evidence: [{ file: 'Gruntfile.js' }, { file: 'grunt/aliases.yml' }] }],
+  });
 });

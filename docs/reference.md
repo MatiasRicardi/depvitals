@@ -343,11 +343,11 @@ such as `/** @type {import('chart.js').ChartData} */` in supported sources. A ma
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The example defaults to v0.8.6 once published.
+before publication. The example defaults to v0.8.7 once published.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.6}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.7}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -386,7 +386,33 @@ can credit a declared package in HTML script sources and stylesheet links. Root-
 `.htm` and `.html` files supply config hints only. Inline JavaScript is skipped.
 Bare `node_modules/` prefixes and relative paths such as `../node_modules/@ui/theme/app.css`
 are supported. Remote URLs and Bower assets give no npm credit. Discovery prunes
-`bower_components` at any depth. Bower manifests do not establish a separate inventory.
+`bower_components` at any depth.
+
+In 0.8.7 the root `bower.json` supplies a browser inventory from string entries in
+`dependencies` and `devDependencies`. A literal HTML or Grunt path must match the
+Bower spelling exactly. DepVitals looks up the corresponding lowercase npm name
+when the Bower spelling is unambiguous. For example, `--explain angularjs-toaster`
+can show `bower_components/AngularJS-Toaster/toaster.min.js`. A browser asset
+can explain a duplicate declaration even when the npm copy remains unused.
+
+For root-owned JavaScript under `lib/`, `vendor/` or `vendors/`, the scanner can
+recognize a guarded UMD branch of this form.
+
+```js
+if (typeof module === 'object' && module.exports) {
+  module.exports = factory(require('angular'));
+} else {
+  factory(root.angular);
+}
+```
+
+When the manifest and a JavaScript asset identify the same Bower package, the
+scanner discounts just this require for an undeclared npm name. The fallback
+must call the same factory with a matching global property. Inspect this hint
+before using the wrapper in Node, where the CommonJS branch can run.
+Malformed Bower JSON, missing assets and ambiguous names leave the require visible.
+`ignorePaths` applies to these files.
+
 Direct imports in application, test and server code still count toward missing dependencies.
 
 Root Gruntfiles (case-insensitive JS, CJS and MJS) and scripts in `grunt/` can
@@ -395,8 +421,10 @@ With `require('load-grunt-config')(grunt, ...)`, simple task lists in
 `grunt/aliases.yml` or `grunt/aliases.yaml` can credit declared providers for
 `connect`, `copy`, `less`, `watch`, `uglify`, `filerev`, `filerev_replace`,
 `jslint`, `jsonlint`, `processhtml`, `svg_sprite` and `webfont`. Task suffixes
-such as `:prod` select targets. Custom aliases and multiple declared providers
-prevent inference. Explicit loads retain their own evidence. The command `grunt`
+such as `:prod` select targets. Custom task aliases take precedence.
+If multiple declared plugins can provide a task, a single explicit plugin load
+selects the provider. Otherwise the task remains ambiguous. Use `--explain`
+to inspect command, task and JIT hints for each affected package. The command `grunt`
 prefers a declared `grunt` over `grunt-cli`. The loader can supply its own
 `jit-grunt`, so `jitGrunt: true` alone does not credit a direct dependency.
 These static hints respect discovery exclusions and package boundaries. Dynamic

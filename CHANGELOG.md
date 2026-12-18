@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.7]
+
+### Fixed
+
+- Recognize the CommonJS arm of supported UMD wrappers when Bower supplies the browser dependency.
+- Attribute ambiguous Grunt aliases when a single competing provider is explicitly loaded.
+
+### Added
+
+- Show Bower assets, possible duplicate npm declarations, and Grunt command, task and JIT hints in explanations and JSON reports.
+
 ## [0.8.6]
 
 ### Fixed
@@ -344,7 +355,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.6...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.7...main
+[0.8.7]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.3...v0.8.4

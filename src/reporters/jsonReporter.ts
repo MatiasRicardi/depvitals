@@ -43,6 +43,7 @@ type ReportBody<Fact extends Evidence> = {
   readonly counts: Readonly<Record<FindingCategory, number>>;
   readonly packages: readonly ReportPackage<Fact>[];
   readonly query: { readonly packageName: string; readonly known: boolean } | null;
+  readonly legacyHints?: NonNullable<DetailedAnalysisResult['legacyHints']>;
   readonly diagnostics?: ScanDiagnostics;
 };
 
@@ -108,6 +109,9 @@ function projectReport<Fact extends Evidence>(
       unusedDevDependencies: findings.unusedDevDependencies.length,
       missingDependencies: findings.missingDependencies.length,
     },
+    ...(result.legacyHints?.length
+      ? { legacyHints: result.legacyHints.map((hint) => ({ ...hint })) }
+      : {}),
     packages: [...result.packages]
       .sort((a, b) => compareStrings(a.name, b.name))
       .map((pkg) => packageRecord(pkg, projectEvidence)),

@@ -235,7 +235,8 @@ async function walk(
       (isSupportedFile(entry.name) ||
         (options.includeJsonInputs && entry.name.endsWith('.json')) ||
         (options.includeToolInputs &&
-          (isRootGruntfile(relativePath) ||
+          (relativePath === 'bower.json' ||
+            isRootGruntfile(relativePath) ||
             isHtmlFile(entry.name) ||
             /^grunt\/aliases\.ya?ml$/u.test(relativePath))))
     ) {
