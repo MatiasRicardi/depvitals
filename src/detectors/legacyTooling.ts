@@ -147,7 +147,7 @@ function umdOffsets(tokens: readonly Token[]): Set<number> {
     consume(';');
     if (!consume('}', 'else')) continue;
     consume('{');
-    consume('return');
+    if (consume('return') && tokens[cursor]?.lineBreakBefore === true) continue;
     if (!consume(factory.value, '(')) continue;
     const globalName = word(cursor++);
     if (
@@ -301,6 +301,7 @@ export class LegacyTooling {
         else if (word(i) === '}') depth--;
         else if (
           depth === 1 &&
+          (word(i - 1) === '{' || word(i - 1) === ',') &&
           (t.kind === 'identifier' || t.kind === 'string') &&
           t.value === 'jitGrunt' &&
           word(i + 1) === ':' &&

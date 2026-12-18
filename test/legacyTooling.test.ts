@@ -389,3 +389,35 @@ it('keeps unrelated JIT settings from suppressing an unused dependency', async (
   };
   expect(await scan(files)).toMatchObject({ findings: { unusedDevDependencies: ['jit-grunt'] } });
 });
+
+it.each([
+  ['jitGrunt: true', 'needs-review'],
+  ['a: 1, jitGrunt: true', 'needs-review'],
+  ["a: 1, 'jitGrunt': true", 'needs-review'],
+  ['custom: flag ? jitGrunt : true', 'unused'],
+  ["custom: flag ? 'jitGrunt' : true, a: 1", 'unused'],
+])('checks the JIT option key in %s', async (options, status) => {
+  const files = {
+    'package.json': '{"devDependencies":{"jit-grunt":"1","load-grunt-config":"1"}}',
+    'Gruntfile.js': "require('load-grunt-config')(grunt,{" + options + '});',
+  };
+  expect(await scan(files, ['--explain', 'jit-grunt'])).toMatchObject({
+    packages: [{ status, evidence: [] }],
+    findings: { unusedDevDependencies: status === 'unused' ? ['jit-grunt'] : [] },
+  });
+});
+
+it.each(['\n', '\r\n', ' /*\n*/ '])(
+  'keeps a missing import when a line break %j ends return',
+  async (gap) => {
+    const file = 'lib/dynamic-number.js';
+    const source = wrapper.replace(
+      'factory(root.angular)',
+      'return' + gap + 'factory(root.angular)',
+    );
+    expect(await scan({ ...browser, [file]: source }, ['--explain', 'angular'])).toMatchObject({
+      packages: [{ status: 'missing', evidence: [{ file }] }],
+      findings: { missingDependencies: ['angular'] },
+    });
+  },
+);
