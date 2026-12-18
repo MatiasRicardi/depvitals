@@ -19,6 +19,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
   return {
     ...actual,
+    open: vi.fn((...args: Parameters<typeof actual.open>) => {
+      if (args[0] === fault.readPath)
+        throw Object.assign(new Error('Simulated EACCES'), { code: 'EACCES' });
+      return actual.open(...args);
+    }),
     readFile: vi.fn((path: string, encoding?: BufferEncoding) => {
       if (path === fault.readPath)
         throw Object.assign(new Error('Simulated EACCES'), { code: 'EACCES' });
@@ -54,6 +59,7 @@ const inventory = {
 const manifestText = JSON.stringify(inventory);
 function clear(): void {
   vi.mocked(fs.readFile).mockClear();
+  vi.mocked(fs.open).mockClear();
   vi.mocked(fs.readdir).mockClear();
   vi.mocked(fs.lstat).mockClear();
   vi.mocked(collectModuleSpecifiers).mockClear();
@@ -79,7 +85,9 @@ async function project(
   }
 }
 function reads(): unknown[] {
-  return vi.mocked(fs.readFile).mock.calls.map(([path]) => path);
+  return [...vi.mocked(fs.readFile).mock.calls, ...vi.mocked(fs.open).mock.calls].map(
+    ([path]) => path,
+  );
 }
 
 describe('one per-scan CLI input context', () => {

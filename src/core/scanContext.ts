@@ -1,4 +1,5 @@
 /** Internal per-invocation inputs. No global cache or atomic filesystem snapshot is implied. */
+import { readdir } from 'node:fs/promises';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
 import {
   parseRootTsconfig,
@@ -8,9 +9,14 @@ import {
 import {
   collectEslintConfigUsage,
   legacyEslintPrecedenceFromEntries,
+  selectedLegacyModule,
   type LegacyEslintPrecedence,
 } from '../detectors/eslintManifestConfig.js';
-import { collectEslintRcJsonUsageForManifest } from '../detectors/eslintRcJsonConfig.js';
+import {
+  collectEslintRcJsonUsageForManifest,
+  collectLegacyModule,
+  EslintRcJsonError,
+} from '../detectors/eslintRcJsonConfig.js';
 import {
   collectJestConfigUsage,
   hasRootJestConfigEntries,
@@ -61,9 +67,25 @@ export async function createScanContext(
     bound === undefined
       ? await readProjectConfigSnapshot(manifest.root)
       : { config: bound.policy, rootEntries: bound.rootEntries };
-  const eslintPrecedence = legacyEslintPrecedenceFromEntries(rootEntries);
+  let eslintEntries = rootEntries;
   const jestConfigBarrier = hasRootJestConfigEntries(rootEntries);
   const configEvidence: ConfigOccurrence[] = [];
+  for (let attempt = 0; ; attempt++) {
+    const legacyModule = selectedLegacyModule(eslintEntries);
+    if (!legacyModule) break;
+    const facts = await collectLegacyModule(manifest, legacyModule);
+    if (facts !== undefined) {
+      configEvidence.push(...facts);
+      break;
+    }
+    if (attempt > 0)
+      throw new EslintRcJsonError(
+        'ESLint configuration changed repeatedly during discovery',
+        'unreadable',
+      );
+    eslintEntries = await readdir(manifest.root);
+  }
+  const eslintPrecedence = legacyEslintPrecedenceFromEntries(eslintEntries);
   if (!eslintPrecedence.hardBarrier) {
     if (eslintPrecedence.legacyRcJsonEntryName !== undefined) {
       const occurrences = await collectEslintRcJsonUsageForManifest(manifest, eslintPrecedence);

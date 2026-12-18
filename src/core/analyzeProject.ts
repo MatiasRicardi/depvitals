@@ -367,6 +367,21 @@ export function projectPackageExplanation(
 
 type OwnedPackageScope = PackageScopeMetadata & { readonly nested: boolean };
 
+function stylePackages(language: string): string[] {
+  switch (language) {
+    case 'sass':
+    case 'scss':
+      return ['sass', 'sass-embedded'];
+    case 'less':
+      return ['less'];
+    case 'styl':
+    case 'stylus':
+      return ['stylus'];
+    default:
+      return [];
+  }
+}
+
 type CollectedUsage = {
   readonly sourceFilesScanned: number;
   readonly nestedPackageSourceFiles: number;
@@ -433,7 +448,43 @@ async function collectUsage(
             verifiedSourcePaths?.add(relativeFile);
           }
         : undefined;
-    const occurrences = await readAndExtract(file, nodeScope?.packageType, isVue, verifySource);
+    const styles: { language: string; pointer: string }[] = [];
+    const occurrences = await readAndExtract(
+      file,
+      nodeScope?.packageType,
+      isVue,
+      verifySource,
+      (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
+    );
+    for (const item of occurrences ?? []) {
+      const path = item.specifier.split(/[?#]/u, 1)[0] ?? '';
+      const lang = /\.(scss|sass|less|stylus|styl)$/u.exec(path)?.[1];
+      if (
+        lang &&
+        item.kind !== 'jsdoc-import' &&
+        !/[?&](?:raw|url)(?:[&#]|$)/u.test(item.specifier)
+      )
+        styles.push({ language: lang, pointer: '/import/' + String(item.position.offset) });
+    }
+    if (styles.length && manifest.declaredDependencyNames.has('vite')) {
+      const styleScope = nodeScope ?? (await packageScopeForDirectory(directory, scopeByDirectory));
+      if (!styleScope.nested) {
+        for (const { language, pointer } of styles) {
+          const candidates = stylePackages(language).filter((name) =>
+            manifest.declaredDependencyNames.has(name),
+          );
+          const owner = candidates[0];
+          if (owner && candidates.length === 1)
+            add(owner, {
+              kind: 'config',
+              detector: 'style',
+              file: relativeFile,
+              pointer,
+              value: language,
+            });
+        }
+      }
+    }
     if (occurrences === undefined) continue;
     const scope = nodeScope ?? (await packageScopeForDirectory(directory, scopeByDirectory));
     sourceFilesScanned += 1;
@@ -452,6 +503,23 @@ async function collectUsage(
           isTypeScriptAlias?.(specifier) === true
         )
           continue;
+        if (
+          !scope.nested &&
+          specifier === 'primevue/chart' &&
+          occurrence.kind !== 'jsdoc-import' &&
+          (manifest.optionalDependencies['primevue'] ??
+            manifest.dependencies['primevue'] ??
+            manifest.devDependencies['primevue']) === '3.25.0' &&
+          manifest.declaredDependencyNames.has('chart.js')
+        ) {
+          add('chart.js', {
+            kind: 'config',
+            detector: 'primevue',
+            file: relativeFile,
+            pointer: '/import/' + String(occurrence.position.offset),
+            value: specifier,
+          });
+        }
         sourceUsedNames.add(classified.packageName);
         add(classified.packageName, {
           kind: 'source',
@@ -612,6 +680,7 @@ async function readAndExtract(
   packageType: string | undefined,
   isVue: boolean,
   verifySource?: (bytes: Buffer) => void,
+  onStyle?: (language: string, index: number) => void,
 ): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
   let contents: string | Buffer;
 
@@ -660,7 +729,7 @@ async function readAndExtract(
   }
 
   try {
-    if (isVue) return collectVueModuleSpecifiers(source);
+    if (isVue) return collectVueModuleSpecifiers(source, onStyle);
     return collectModuleSpecifiers(source, {
       jsx: usesJsxSyntax(file, source),
       typescript: /\.(?:[cm]?ts|tsx)$/u.test(file),
@@ -685,8 +754,9 @@ async function readAndExtract(
  */
 function collectVueModuleSpecifiers(
   source: string,
+  onStyle?: (language: string, index: number) => void,
 ): readonly PositionedModuleSpecifierOccurrence[] | undefined {
-  const spans = collectVueScriptSpans(source);
+  const spans = collectVueScriptSpans(source, onStyle);
   if (spans.length === 0) return undefined;
 
   const positionAt = createSourcePositioner(source);

@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.4/schemas/report-v4.schema.json",
+  "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.5/schemas/report-v4.schema.json",
   "title": "DepVitals report schema version 4",
   "description": "Compiler-backed dependency scans and exact-package explanations with validated TypeScript evidence. The accompanying semantic contract defines cross-field checks.",
   "type": "object",
@@ -201,7 +201,7 @@
                       "minLength": 1
                     },
                     "reference": {
-                      "enum": ["import", "export-from", "dynamic-import", "require"]
+                      "enum": ["import", "export-from", "dynamic-import", "require", "jsdoc-import"]
                     },
                     "specifier": {
                       "type": "string"
@@ -275,7 +275,7 @@
                       "type": "string"
                     },
                     "detector": {
-                      "enum": ["eslint", "jest", "typescript", "nodemon"]
+                      "enum": ["eslint", "jest", "typescript", "nodemon", "style", "primevue"]
                     }
                   },
                   "additionalProperties": true,

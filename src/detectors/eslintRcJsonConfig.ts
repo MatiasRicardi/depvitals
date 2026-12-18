@@ -1,60 +1,13 @@
-/**
- * Legacy external `.eslintrc.json` usage detection.
- *
- * This module adds exactly one static data source to the ESLint rules proven in Step 57: the single
- * file `<projectRoot>/.eslintrc.json`. Its parsed JSON document is handed to the same pure matcher
- * ({@link collectEslintConfigUsage}) that reads `package.json#eslintConfig`, so the fixed allowlists,
- * the exact-string lookup and the "declared packages only" rule are reused instead of duplicated.
- * The result is a set of configuration-only package names for the Step 56 analyzer seam, so a
- * recognized name can only suppress an `unused` finding and can never create a `missing` one.
- *
- * It deliberately does not:
- * - evaluate, `import()`, `require()` or otherwise run ESLint, a config loader or any target code.
- *   The file is read as UTF-8 text and parsed with `JSON.parse`;
- * - support any other legacy format: `.eslintrc.js` / `.cjs` / `.mjs` (JavaScript config modules),
- *   `.eslintrc.yml` / `.yaml` and extensionless `.eslintrc` are explicitly dismissed in this
- *   release, as is JSON5 or comment-tolerant JSON. A `.eslintrc.json` that uses JavaScript-style
- *   comments is therefore reported as the operational error described below rather than parsed by a
- *   second JSON dialect: DepVitals reads one strict JSON document, and a hand-written comment
- *   stripper that mis-handled a `//` inside a string value could alter the document and invent
- *   evidence. A leading UTF-8 BOM is different - it is an encoding artifact of the very same
- *   document, so it is removed before parsing;
- * - traverse parent directories, nested packages or workspaces looking for further config files, or
- *   resolve `extends` references to other configuration files;
- * - read anything besides the `extends`/`plugins` subset that {@link collectEslintConfigUsage} accepts;
- *   every other ESLint field (`env`, `globals`, `rules`, `parserOptions`, `overrides`, ...) is
- *   ignored, and no unknown value produces evidence;
- * - report anything about a package the manifest does not declare, or mutate the analyzed project.
- *
- * Two conservative file rules keep the reader honest:
- *
- * - only a regular file at exactly `<projectRoot>/.eslintrc.json` is read. The path is built from a
- *   fixed file name joined to the resolved root, so it cannot point outside the project, and
- *   `lstat` (not `stat`) is used so a symlinked `.eslintrc.json` is skipped rather than followed.
- *   Following a link could read content that lives outside the analyzed tree, which the scan policy
- *   forbids; skipping is the safe answer and is a documented limitation;
- * - a file that exists and is a regular file but cannot be read or parsed is reported as an
- *   operational {@link EslintRcJsonError}. Silently ignoring it would drop the only evidence for a
- *   package that the broken configuration may well reference, and would let the scan present a
- *   misleadingly clean or wrongly `unused` result. Valid JSON with an unusable top-level shape
- *   (array, string, number, `null`) is different: it is not an ESLint configuration at all, so it
- *   contributes no evidence and is never an error, exactly like the unknown-field case.
- *
- * Precedence follows the legacy ESLint rule that one active configuration wins: a hard barrier (a
- * modern flat config or `.eslintrc.js`/`.cjs`/`.yaml`/`.yml`) disables every legacy hint, and
- * otherwise this file wins over `package.json#eslintConfig`. The precedence is computed once by a
- * helper both legacy readers share; the barrier is presence-based and never reads the displaced
- * source for evidence, so two contradictory legacy sources are never unioned.
- */
-
-import { lstat, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+/** Root legacy ESLint configuration readers. Parse data only and preserve selector locations. */
+import { constants, lstat, open } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 
 import {
   loadProjectManifest,
   ProjectManifestError,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import { readCommonJsObject, ModuleSpecifierError } from '../scanner/moduleSpecifiers.js';
 import { SourceFilesError } from '../scanner/sourceFiles.js';
 import {
   collectEslintConfigUsage,
@@ -63,12 +16,75 @@ import {
   type LegacyEslintPrecedence,
 } from './eslintManifestConfig.js';
 
-/**
- * The one file name this reader looks for, relative to the resolved project root.
- *
- * There is intentionally no list of alternative legacy names: `.eslintrc.yml`, `.eslintrc.js` and
- * the extensionless `.eslintrc` are out of scope for this release, so no reader is added for them.
- */
+/** Read only top-level selectors in a simple YAML mapping. Ignore nested overrides. */
+function yamlSelectors(text: string): Record<string, string | string[]> {
+  const config: Record<string, string | string[]> = {};
+  let key: string | undefined;
+  for (const line of text.split(/\r?\n/u)) {
+    const clean = line.replace(/(?:^|\s)#.*$/u, '').trimEnd();
+    if (!clean) continue;
+    if (!/^\s/u.test(clean) && !clean.startsWith('- ')) {
+      const field = /^(extends|plugins):(?:\s+(.+))?$/u.exec(clean);
+      key = field?.[1];
+      if (!key) continue;
+      if (Object.hasOwn(config, key)) return {};
+      config[key] = [];
+      if (!field?.[2]) continue;
+    }
+    if (!key) continue;
+    const value = clean.replace(/^(?:(?:extends|plugins):\s+|\s*-\s+)/u, '');
+    if (value === clean) {
+      key = undefined;
+      continue;
+    }
+    const flow = value.startsWith('[') && value.endsWith(']');
+    const scalar = !flow && !clean.trimStart().startsWith('- ');
+    const body = flow ? value.slice(1, -1).trim() : value;
+    const items = flow ? (body ? body.split(',') : []) : [body];
+    // Only the final separator may omit its following item.
+    if (flow && items.at(-1) === '') items.pop();
+    const list = config[key];
+    if (!Array.isArray(list)) return {};
+    for (const item of items) {
+      const match = /^(['"]?)([a-zA-Z0-9@:/_.-]+)\1$/u.exec(item.trim());
+      if (!match?.[2]) return {};
+      if (scalar) config[key] = match[2];
+      else list.push(match[2]);
+    }
+    if (scalar || flow) key = undefined;
+  }
+  return config;
+}
+
+export async function collectLegacyModule(
+  manifest: ProjectManifest,
+  file: string,
+): Promise<readonly EslintConfigOccurrence[] | undefined> {
+  const text = await readEslintRcText(join(manifest.root, file));
+  if (text === undefined) return undefined;
+  if (!text) return [];
+  try {
+    const config = /\.ya?ml$/iu.test(file) ? yamlSelectors(text) : readCommonJsObject(text);
+    const facts = collectEslintConfigUsage(config, manifest.declaredDependencyNames, {
+      file,
+      pointerTokens: [],
+    });
+    if (facts.length && manifest.declaredDependencyNames.has('eslint')) {
+      return [
+        ...facts,
+        {
+          packageName: 'eslint',
+          evidence: { kind: 'config', detector: 'eslint', file, pointer: '/', value: 'eslint' },
+        },
+      ];
+    }
+    return facts;
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof ModuleSpecifierError) return [];
+    throw error;
+  }
+}
+
 const ESLINTRC_FILENAME = '.eslintrc.json';
 
 /**
@@ -166,7 +182,7 @@ export async function collectEslintRcJsonUsageForManifest(
   const eslintRcPath = join(root, eslintRcFilename);
   const text = await readEslintRcText(eslintRcPath);
 
-  if (text === undefined) {
+  if (text === undefined || text === null) {
     return [];
   }
 
@@ -191,43 +207,39 @@ export async function collectEslintRcJsonUsageForManifest(
   });
 }
 
-/**
- * Read `.eslintrc.json` as text, returning `undefined` when there is no usable file.
- *
- * `undefined` means "no external configuration to consult": the file is absent, or it is not a
- * regular file. Anything else that prevents reading a real configuration file is an explicit error,
- * because guessing that a broken file declares nothing is how a false `unused` finding starts.
- */
-async function readEslintRcText(eslintRcPath: string): Promise<string | undefined> {
-  let stats;
-
+// Missing entries permit a precedence retry. Non-regular entries remain barriers.
+async function readEslintRcText(path: string): Promise<string | null | undefined> {
   try {
-    // `lstat`, not `stat`: a symlinked `.eslintrc.json` is not followed, so content outside the
-    // analyzed project tree is never read. The path is `<root>/.eslintrc.json` built from a fixed
-    // file name, so it cannot address anything outside the resolved root by construction.
-    stats = await lstat(eslintRcPath);
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return undefined;
+    const selected = await lstat(path);
+    if (!selected.isFile()) return null;
+    const handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.dev !== selected.dev || opened.ino !== selected.ino) {
+        throw new Error('ESLint configuration changed before opening');
+      }
+      const text = await handle.readFile('utf8');
+      const current = await lstat(path);
+      if (
+        !current.isFile() ||
+        current.dev !== opened.dev ||
+        current.ino !== opened.ino ||
+        current.size !== opened.size ||
+        current.mtimeMs !== opened.mtimeMs ||
+        current.ctimeMs !== opened.ctimeMs
+      ) {
+        throw new Error('ESLint configuration changed while reading');
+      }
+      return text;
+    } finally {
+      await handle.close();
     }
-
-    throw toUnreadableError(eslintRcPath, error);
-  }
-
-  // Only a regular file is read: a directory, FIFO, socket or symlink contributes no evidence.
-  if (!stats.isFile()) {
-    return undefined;
-  }
-
-  try {
-    return await readFile(eslintRcPath, 'utf8');
   } catch (error) {
-    if (isNotFoundError(error)) {
-      // The file disappeared between the two calls: that is an absent configuration, not a broken one.
-      return undefined;
-    }
-
-    throw toUnreadableError(eslintRcPath, error);
+    if (isNotFoundError(error)) return undefined;
+    throw toUnreadableError(path, error);
   }
 }
 
@@ -246,7 +258,7 @@ function withoutByteOrderMark(text: string): string {
  */
 function toUnreadableError(eslintRcPath: string, error: unknown): EslintRcJsonError {
   return new EslintRcJsonError(
-    `Could not read ${ESLINTRC_FILENAME} at ${eslintRcPath}`,
+    `Could not read ${basename(eslintRcPath)} at ${eslintRcPath}`,
     'unreadable',
     error,
   );

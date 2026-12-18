@@ -29,7 +29,13 @@ export const PACKAGE_STATUSES = [
 ] as const;
 export type PackageStatus = (typeof PACKAGE_STATUSES)[number];
 
-export const SOURCE_REFERENCES = ['import', 'export-from', 'dynamic-import', 'require'] as const;
+export const SOURCE_REFERENCES = [
+  'import',
+  'export-from',
+  'dynamic-import',
+  'require',
+  'jsdoc-import',
+] as const;
 export type SourceReference = ModuleSpecifierKind;
 export type SourceEvidence = {
   kind: 'source';
@@ -49,7 +55,14 @@ export type ScriptEvidence = {
   /** Script-wide accepted external candidate ordinal, before declaration filtering. */
   occurrence: number;
 };
-export const CONFIG_DETECTORS = ['eslint', 'jest', 'typescript', 'nodemon'] as const;
+export const CONFIG_DETECTORS = [
+  'eslint',
+  'jest',
+  'typescript',
+  'nodemon',
+  'style',
+  'primevue',
+] as const;
 export type ConfigEvidence = {
   kind: 'config';
   file: string;

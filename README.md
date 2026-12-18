@@ -150,6 +150,11 @@ The default scan reads supported inline JavaScript and TypeScript in lowercase `
 Run the usual scan and use `--explain` to find the original component, line and column for an
 import. See the [Vue walkthrough and supported syntax](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#vue-single-file-components).
 
+Since v0.8.5, Vite projects can credit declared Sass, Less and Stylus preprocessors
+from Vue style blocks and stylesheet imports. DepVitals also recognizes JSDoc type
+imports, the PrimeVue 3.25.0 Chart integration and literal legacy ESLint configurations
+in CommonJS and simple YAML. See the [supported selectors](docs/reference.md#legacy-eslint-hints).
+
 ## TypeScript type declarations
 
 An unused `@types` finding means the scan found no supported evidence. Automatic analysis covers supported projects. Your build may depend on declarations through globals
@@ -199,11 +204,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For a fixed report v3, install DepVitals v0.8.4 once published and commit
+For a fixed report v3, install DepVitals v0.8.5 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.4
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.5
 ```
 
 Add this entry to `scripts` in `package.json`:

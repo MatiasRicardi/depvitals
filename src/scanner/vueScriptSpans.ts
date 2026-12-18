@@ -392,9 +392,13 @@ function scriptSpans(blocks: readonly ScriptBlock[]): readonly VueScriptSpan[] {
 }
 
 /** Locate supported inline scripts. Script bodies and inert regions are never interpreted here. */
-export function collectVueScriptSpans(source: string): readonly VueScriptSpan[] {
+export function collectVueScriptSpans(
+  source: string,
+  onStyle?: (language: string, index: number) => void,
+): readonly VueScriptSpan[] {
   const blocks: ScriptBlock[] = [];
   let hasTemplate = false;
+  let styleIndex = 0;
   const boundaries = /<|\{\{/gu;
   for (let match = boundaries.exec(source); match !== null; match = boundaries.exec(source)) {
     const cursor = match.index;
@@ -425,6 +429,15 @@ export function collectVueScriptSpans(source: string): readonly VueScriptSpan[] 
     }
     const close = tag.selfClosing ? undefined : rawClose(source, tag);
     if (close !== undefined) boundaries.lastIndex = close.end;
+    if (tag.name === 'style') {
+      const lang = tag.attributes.get('lang');
+      if (
+        typeof lang === 'string' &&
+        (tag.attributes.has('src') || (close && source.slice(tag.end, close.offset).trim()))
+      )
+        onStyle?.(lang, styleIndex);
+      styleIndex++;
+    }
     if (tag.name !== 'script') continue;
     const end = close?.offset ?? tag.end;
     const kind = tag.attributes.has('setup') ? 'setup' : 'normal';

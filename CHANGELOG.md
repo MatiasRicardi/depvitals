@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.5]
+
+### Fixed
+
+- Recognize literal ESLint CommonJS and simple YAML configuration, Google presets and Vue plugins.
+- Credit Vite preprocessors from Vue styles and stylesheet imports.
+- Track JSDoc type imports and the PrimeVue 3.25.0 Chart.js integration in scan and explanation reports.
+
 ## [0.8.4]
 
 ### Added
@@ -324,7 +332,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.4...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.5...main
+[0.8.5]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.1...v0.8.2

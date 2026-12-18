@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import type * as nodeFsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof nodeFsPromises>();
   return {
     ...actual,
+    open: vi.fn((...args: Parameters<typeof actual.open>) => {
+      if (args[0] === fault.target)
+        throw Object.assign(new Error('Simulated EACCES'), { code: 'EACCES' });
+      return actual.open(...args);
+    }),
     readFile: vi.fn((path: string, encoding?: BufferEncoding) => {
       if (path === fault.target) {
         const error = new Error('Simulated EACCES') as NodeJS.ErrnoException;
@@ -246,6 +251,7 @@ describe('active ESLint config provenance', () => {
       },
       async (root) => {
         const start = vi.mocked(readFile).mock.calls.length;
+        const opened = vi.mocked(open).mock.calls.length;
         expect(await collectEslintRcJsonUsage(root)).toEqual([
           {
             packageName: 'eslint-config-airbnb',
@@ -279,7 +285,12 @@ describe('active ESLint config provenance', () => {
           },
         ]);
         const reads = vi.mocked(readFile).mock.calls.slice(start);
-        expect(reads.filter(([path]) => path === join(root, '.ESLINTRC.JSON'))).toHaveLength(1);
+        expect(
+          vi
+            .mocked(open)
+            .mock.calls.slice(opened)
+            .filter(([path]) => path === join(root, '.ESLINTRC.JSON')),
+        ).toHaveLength(1);
         expect(reads.filter(([path]) => path === join(root, 'package.json'))).toHaveLength(1);
         expect(await collectEslintManifestUsage(root)).toEqual([]);
         expect(await findEslintRcJsonUsage(root)).toEqual(

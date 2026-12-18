@@ -170,9 +170,9 @@ describe('findEslintRcJsonUsage (external .eslintrc.json reader)', () => {
     const baseline = await analyzeProject(root);
     const hinted = await analyzeProject(root, { configUsedNames });
 
-    expect(configUsedNames).toEqual(new Set<string>());
-    expect(hinted).toEqual(baseline);
-    expect(hinted.unusedDevDependencies).toEqual(['eslint-plugin-jsx-plus', 'eslint-plugin-vue']);
+    expect(configUsedNames).toEqual(new Set(['eslint-plugin-vue']));
+    expect(baseline.unusedDevDependencies).toContain('eslint-plugin-vue');
+    expect(hinted.unusedDevDependencies).toEqual(['eslint-plugin-jsx-plus']);
     expect(hinted.missingDependencies).toEqual([]);
   });
 

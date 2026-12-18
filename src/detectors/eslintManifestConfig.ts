@@ -70,6 +70,8 @@ import { assertReadableRoot, SourceFilesError } from '../scanner/sourceFiles.js'
  * string contributes no evidence, because a guessed alias would create false confidence.
  */
 const EXTENDS_PACKAGE_NAMES: ReadonlyMap<string, string> = new Map([
+  ['google', 'eslint-config-google'],
+  ['eslint-config-google', 'eslint-config-google'],
   ['prettier', 'eslint-config-prettier'],
   ['airbnb', 'eslint-config-airbnb'],
   ['plugin:react/recommended', 'eslint-plugin-react'],
@@ -88,6 +90,8 @@ const EXTENDS_PACKAGE_NAMES: ReadonlyMap<string, string> = new Map([
  * {@link EXTENDS_PACKAGE_NAMES}).
  */
 const PLUGIN_PACKAGE_NAMES: ReadonlyMap<string, string> = new Map([
+  ['vue', 'eslint-plugin-vue'],
+  ['eslint-plugin-vue', 'eslint-plugin-vue'],
   ['react', 'eslint-plugin-react'],
   ['eslint-plugin-react', 'eslint-plugin-react'],
 ]);
@@ -185,6 +189,15 @@ export async function readLegacyEslintPrecedence(
   return legacyEslintPrecedenceFromEntries(entries);
 }
 
+export function selectedLegacyModule(entries: readonly string[]): string | undefined {
+  if (entries.some((entry) => FLAT_CONFIG_ENTRY_NAMES.has(entry.toLowerCase()))) return undefined;
+  for (const name of LEGACY_BARRIER_ENTRY_NAMES) {
+    const file = entries.find((entry) => entry.toLowerCase() === name);
+    if (file) return file;
+  }
+  return undefined;
+}
+
 /** Pure precedence over validated root entry names, shared by one CLI scan. */
 export function legacyEslintPrecedenceFromEntries(
   entries: readonly string[],
@@ -253,7 +266,11 @@ export function collectEslintConfigUsage(
   const collectField = (field: 'extends' | 'plugins', table: ReadonlyMap<string, string>): void => {
     const add = (value: unknown, index?: number): void => {
       if (typeof value !== 'string') return;
-      const packageName = table.get(value);
+      const packageName =
+        table.get(value) ??
+        (field === 'extends' && /^plugin:vue\/[\w-]+$/u.test(value)
+          ? 'eslint-plugin-vue'
+          : undefined);
       if (packageName !== undefined && declaredPackageNames.has(packageName)) {
         occurrences.push({
           packageName,
