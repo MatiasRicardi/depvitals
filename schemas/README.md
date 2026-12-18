@@ -13,6 +13,15 @@ Diagnostics append `bower-project`, `grunt-project`, `grunt-ambiguous` and
 `grunt-jit` in that order. Fixed directory exclusions now include `bower_components`.
 Update the copied schema and verifier together when upgrading.
 
+Starting in 0.8.7, v3 and v4 can include an optional top-level `legacyHints`
+array. Each entry carries `packageName`, `file`, `value` and `reason`. Values are
+browser paths (`bower-asset`, `bower-duplicate`), a guarded require name
+(`bower-umd`), a command (`grunt-command`), a task (`grunt-task`) or the JIT
+option name (`grunt-jit`). Explanations include only the queried name.
+Hints describe browser ownership and ambiguous tooling. npm status, evidence and
+query membership still refer to the npm inventory. A Bower-only query can have
+`known: false` and still include browser hints.
+
 ## Report v4 semantic contract
 
 [Report v4](report-v4.schema.json) describes the explicit TypeScript evidence

@@ -20,16 +20,26 @@ const providers = new Map<string, string[]>([
 ]);
 
 // Treat node_modules as a project asset prefix, never as an instruction to read a file.
-function assetOwner(value: string, file: string): string | undefined {
+function assetOwner(value: string, file: string): { name: string; bower: boolean } | undefined {
   const path = value.split(/[?#]/u, 1)[0] ?? '';
-  if (!/^(?:\/|(?:\.\.?\/)*)node_modules\//u.test(path) || /[\\{}%]/u.test(path)) return;
-  if (path.startsWith('../') && !posix.join(posix.dirname(file), path).startsWith('node_modules/'))
+  const prefix = /^(?:\/|(?:\.\.?\/)*)(node_modules|bower_components)\//u.exec(path);
+  if (!prefix || /[\\{}%]/u.test(path)) return;
+  const bower = prefix[1] === 'bower_components';
+  if (
+    prefix[0].includes('../') &&
+    !posix.join(posix.dirname(file), path).startsWith(bower ? 'bower_components/' : 'node_modules/')
+  )
     return;
-  const parts = path.slice(path.indexOf('node_modules/') + 13).split('/');
-  if (parts.some((p) => !p || p === '..' || p === '.' || p === 'node_modules')) return;
+  const parts = path.slice(prefix[0].length).split('/');
+  if (
+    parts.some(
+      (p) => !p || p === '..' || p === '.' || p === 'node_modules' || p === 'bower_components',
+    )
+  )
+    return;
   const size = parts[0]?.startsWith('@') ? 2 : 1;
   const name = parts.slice(0, size).join('/');
-  return parts.length > size && isExactPackageRoot(name) ? name : undefined;
+  return parts.length > size && isExactPackageRoot(name) ? { name, bower } : undefined;
 }
 
 // Consume complete tags, including quoted attributes, before looking for another start tag.
@@ -80,7 +90,108 @@ function htmlAssets(source: string, emit: (value: string, offset: number) => voi
 
 export type LegacyNotice = 'bower-project' | 'grunt-project' | 'grunt-ambiguous' | 'grunt-jit';
 
+export type LegacyHint = {
+  readonly packageName: string;
+  readonly reason:
+    'bower-asset' | 'bower-duplicate' | 'bower-umd' | 'grunt-command' | 'grunt-task' | 'grunt-jit';
+  readonly file: string;
+  readonly value: string;
+};
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// A guard alone is insufficient. Require both branches to call the same factory
+// and record only the literal's quote offset, preserving other imports in the file.
+function umdOffsets(tokens: readonly Token[]): Set<number> {
+  const offsets = new Set<number>();
+  const word = (index: number): string | undefined => {
+    const token = tokens[index];
+    return token?.kind === 'identifier' || token?.kind === 'punct' ? token.value : undefined;
+  };
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== 'identifier' || token.value !== 'if') continue;
+    let cursor = index + 1;
+    function consume(...parts: string[]): boolean {
+      if (!parts.every((part, i) => word(cursor + i) === part)) return false;
+      cursor += parts.length;
+      return true;
+    }
+    if (!consume('(', 'typeof', 'module', '=', '=')) continue;
+    consume('=');
+    const type = tokens[cursor++];
+    if (type?.kind !== 'string' || type.value !== 'object') continue;
+    if (!consume('&', '&', 'module', '.', 'exports', ')', '{', 'module', '.', 'exports', '='))
+      continue;
+    const factory = tokens[cursor++];
+    if (factory?.kind !== 'identifier' || !consume('(', 'require', '(')) continue;
+    const arg = tokens[cursor++];
+    if (arg?.kind !== 'string' || !consume(')', ')')) continue;
+    consume(';');
+    if (!consume('}', 'else')) continue;
+    consume('{');
+    if (!consume(factory.value, '(')) continue;
+    const globalName = word(cursor++);
+    if (
+      globalName &&
+      ['root', 'window', 'global', 'globalThis', 'this'].includes(globalName) &&
+      consume('.', arg.value, ')')
+    )
+      offsets.add(arg.offset);
+  }
+  return offsets;
+}
+
 export class LegacyTooling {
+  readonly hints: LegacyHint[] = [];
+  private readonly bowerNames = new Map<string, string | null>();
+  private readonly assets: { name: string; file: string; value: string }[] = [];
+  private readonly loaded = new Set<string>();
+  private readonly umd = new Map<string, Set<number>>();
+  private readonly explicit = new Set<string>();
+  private jitFile = '';
+  private readBower(source: string): void {
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(source.replace(/^\uFEFF/u, ''));
+    } catch {
+      return;
+    }
+    if (!record(manifest)) return;
+    for (const group of ['dependencies', 'devDependencies']) {
+      const entries = manifest[group];
+      if (!record(entries)) continue;
+      for (const [name, version] of Object.entries(entries)) {
+        if (!isExactPackageRoot(name) || typeof version !== 'string' || !version.trim()) continue;
+        const key = name.toLowerCase();
+        const prior = this.bowerNames.get(key);
+        this.bowerNames.set(key, prior === undefined || prior === name ? name : null);
+      }
+    }
+  }
+  isUmd(file: string, offset: number): boolean {
+    return this.umd.get(file)?.has(offset) === true;
+  }
+  isBrowserArm(file: string, name: string): boolean {
+    if (this.declared.has(name) || !this.loaded.has(name)) return false;
+    this.hints.push({ packageName: name, reason: 'bower-umd', file, value: name });
+    return true;
+  }
+  private finishBower(): void {
+    for (const { name, file, value } of this.assets) {
+      const packageName = name.toLowerCase();
+      if (this.bowerNames.get(packageName) !== name) continue;
+      if (/\.[cm]?js$/iu.test(value.split(/[?#]/u, 1)[0] ?? '')) this.loaded.add(packageName);
+      this.hints.push({
+        packageName,
+        file,
+        value,
+        reason: this.declared.has(packageName) ? 'bower-duplicate' : 'bower-asset',
+      });
+    }
+  }
+
   readonly facts: ConfigOccurrence[] = [];
   private readonly tasks: { file: string; value: string; pointer: string }[] = [];
   private readonly aliases = new Set<string>();
@@ -94,8 +205,11 @@ export class LegacyTooling {
   }
 
   private asset(file: string, value: string, offset: number, detector: 'html' | 'grunt'): void {
-    const packageName = assetOwner(value, file);
-    if (packageName)
+    const owner = assetOwner(value, file);
+    if (!owner) return;
+    const packageName = owner.name;
+    if (owner.bower) this.assets.push({ name: packageName, file, value });
+    else
       this.facts.push({
         packageName,
         evidence: { kind: 'config', detector, file, value, pointer: '/asset/' + String(offset) },
@@ -103,6 +217,10 @@ export class LegacyTooling {
   }
 
   readData(file: string, source: string): void {
+    if (file === 'bower.json') {
+      this.readBower(source);
+      return;
+    }
     if (!file.endsWith('.yml') && !file.endsWith('.yaml')) {
       htmlAssets(source, (value, offset) => {
         this.asset(file, value, offset, 'html');
@@ -130,6 +248,11 @@ export class LegacyTooling {
   }
 
   inspector(file: string): ((tokens: readonly Token[]) => void) | undefined {
+    if (/^(?:lib|vendor|vendors)\/.*\.js$/u.test(file))
+      return (tokens) => {
+        const offsets = umdOffsets(tokens);
+        if (offsets.size) this.umd.set(file, offsets);
+      };
     const root = isRootGruntfile(file);
     if (!root && !/^grunt\/.*\.[cm]?js$/u.test(file)) return;
     return (tokens) => {
@@ -138,7 +261,9 @@ export class LegacyTooling {
   }
 
   private inspect(file: string, root: boolean, tokens: readonly Token[]): void {
-    if (root) this.grunt = true;
+    if (root) {
+      this.grunt = true;
+    }
     const word = (i: number): string | undefined => {
       const t = tokens[i];
       return t?.kind === 'identifier' || t?.kind === 'punct' ? t.value : undefined;
@@ -150,8 +275,10 @@ export class LegacyTooling {
         t.value === 'jitGrunt' &&
         word(i + 1) === ':' &&
         word(i + 2) === 'true'
-      )
+      ) {
         this.jit = true;
+        this.jitFile = file;
+      }
       if (t.kind !== 'string') continue;
       const close = word(i + 1) === ',' ? i + 2 : i + 1;
       const singleArgument = word(i - 1) === '(' && word(close) === ')';
@@ -173,6 +300,7 @@ export class LegacyTooling {
         singleArgument &&
         isExactPackageRoot(t.value)
       ) {
+        this.explicit.add(t.value);
         this.facts.push({
           packageName: t.value,
           evidence: {
@@ -192,6 +320,7 @@ export class LegacyTooling {
   }
 
   finish(gruntCommand: boolean): LegacyNotice[] {
+    this.finishBower();
     const notices: LegacyNotice[] = [];
     if (this.grunt) notices.push('grunt-project');
     if (this.loader) {
@@ -199,20 +328,45 @@ export class LegacyTooling {
         const name = task.value.split(':')[0] ?? '';
         if (this.aliases.has(name)) continue;
         const candidates = providers.get(name)?.filter((p) => this.declared.has(p)) ?? [];
-        if (candidates.length > 1) this.collision = true;
-        else if (candidates[0])
+        if (candidates.length > 1) {
+          this.collision = true;
+          for (const packageName of candidates)
+            this.hints.push({
+              packageName,
+              reason: 'grunt-task',
+              file: task.file,
+              value: task.value,
+            });
+        }
+        const selected =
+          candidates.length > 1 ? candidates.filter((p) => this.explicit.has(p)) : candidates;
+        if (selected.length === 1 && selected[0])
           this.facts.push({
-            packageName: candidates[0],
+            packageName: selected[0],
             evidence: { kind: 'config', detector: 'grunt', ...task },
           });
       }
     }
-    if (
-      this.collision ||
-      (gruntCommand && this.declared.has('grunt') && this.declared.has('grunt-cli'))
-    )
-      notices.push('grunt-ambiguous');
+    const competingCommands =
+      gruntCommand && this.declared.has('grunt') && this.declared.has('grunt-cli');
+    if (this.collision || competingCommands) notices.push('grunt-ambiguous');
     if (this.loader && this.jit) notices.push('grunt-jit');
+    if (competingCommands) {
+      for (const packageName of ['grunt', 'grunt-cli'])
+        this.hints.push({
+          packageName,
+          reason: 'grunt-command',
+          file: 'package.json',
+          value: 'grunt',
+        });
+    }
+    if (this.loader && this.jit && this.declared.has('jit-grunt'))
+      this.hints.push({
+        packageName: 'jit-grunt',
+        reason: 'grunt-jit',
+        file: this.jitFile,
+        value: 'jitGrunt',
+      });
     return notices;
   }
 }

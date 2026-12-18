@@ -156,6 +156,26 @@ export function formatTerminalExplanation(result: PackageExplanation): string {
     `Underlying findings: ${orderedSummary(pkg.underlyingFindings, FINDING_CATEGORIES)}`,
     `Findings: ${orderedSummary(pkg.findings, FINDING_CATEGORIES)}`,
   ].join('\n');
+  const reasons = {
+    'bower-asset': 'Browser asset supplied by Bower',
+    'bower-duplicate':
+      'Bower supplies this browser asset. Check whether the npm declaration is also needed',
+    'bower-umd': 'Browser fallback uses the Bower asset. CommonJS callers still need this package',
+    'grunt-command': 'Both grunt and grunt-cli can supply the command. The scan credits grunt',
+    'grunt-task': 'Multiple declared plugins can supply this task. Check explicit plugin loads',
+    'grunt-jit': 'load-grunt-config can supply jit-grunt internally. Check direct usage',
+  };
+  const notes =
+    result.legacyHints?.map(
+      (h) =>
+        '  ' +
+        reasons[h.reason] +
+        ' (' +
+        quoteTerminalValue(h.file) +
+        ', ' +
+        quoteTerminalValue(h.value) +
+        ')',
+    ) ?? [];
   const evidenceSection = [
     `Evidence (${String(evidence.length)})`,
     ...(evidence.length === 0 ? ['  none'] : evidence.map(renderEvidence)),
@@ -166,7 +186,14 @@ export function formatTerminalExplanation(result: PackageExplanation): string {
     `  Ignored dependency names: ${quotedRules(result.config.ignoreDependencies)}`,
   ].join('\n');
   return (
-    [HEADER, summary, EXPLANATION_REASONS[pkg.status], evidenceSection, scope].join('\n\n') + '\n'
+    [
+      HEADER,
+      summary,
+      EXPLANATION_REASONS[pkg.status],
+      evidenceSection,
+      ...(notes.length ? [['Legacy tooling', ...notes].join('\n')] : []),
+      scope,
+    ].join('\n\n') + '\n'
   );
 }
 

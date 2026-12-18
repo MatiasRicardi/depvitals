@@ -13,7 +13,9 @@ Designed for fast, zero-config dependency checks during development, maintenance
 
 For [legacy builds](docs/reference.md#html-grunt-and-bower), DepVitals 0.8.6 skips
 `bower_components` and recognizes npm assets in HTML and Grunt configuration.
-Use `--diagnostics` to review ambiguous Grunt providers.
+Use `--diagnostics` to review ambiguous Grunt providers. Starting in 0.8.7,
+`depvitals --explain angular` can show which assets Bower supplies and why a browser
+wrapper was skipped. Run `depvitals --explain grunt-cli` to inspect competing command providers.
 
 ## From scan to decision
 
@@ -208,11 +210,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For a fixed report v3, install DepVitals v0.8.6 once published and commit
+For a fixed report v3, install DepVitals v0.8.7 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.6
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.7
 ```
 
 Add this entry to `scripts` in `package.json`:

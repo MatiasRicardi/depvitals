@@ -55,7 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { LegacyTooling, type LegacyNotice } from '../detectors/legacyTooling.js';
+import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
 import {
   discoverSourceFiles,
   isHtmlFile,
@@ -139,6 +139,7 @@ export type DetailedAnalysisResult = {
   readonly findings: AnalysisFindings;
   readonly packages: readonly PackageFact[];
   readonly diagnostics?: ScanDiagnostics;
+  readonly legacyHints?: readonly LegacyHint[];
   readonly typescriptResolution?: TypeScriptResolution;
 };
 
@@ -263,6 +264,7 @@ export async function analyzeProjectDetailed(
     config,
     underlyingFindings,
     findings,
+    ...(usage.legacyHints.length ? { legacyHints: usage.legacyHints } : {}),
     packages: packageFacts(manifest, usage.evidence, ignored, underlyingFindings, findings),
     ...(artifact === undefined
       ? {}
@@ -331,6 +333,7 @@ export type PackageExplanation = {
   readonly packages: readonly [PackageFact];
   readonly query: { readonly packageName: string; readonly known: boolean };
   readonly exitCode: 0 | 1;
+  readonly legacyHints?: readonly LegacyHint[];
   readonly typescriptResolution?: TypeScriptResolution;
 };
 
@@ -372,6 +375,9 @@ export function projectPackageExplanation(
     config: result.config,
     findings,
     counts,
+    ...(result.legacyHints
+      ? { legacyHints: result.legacyHints.filter((h) => h.packageName === packageName) }
+      : {}),
     packages: [pkg],
     query: { packageName, known },
     ...(result.typescriptResolution === undefined
@@ -399,6 +405,7 @@ function stylePackages(language: string): string[] {
 }
 
 type CollectedUsage = {
+  readonly legacyHints: readonly LegacyHint[];
   readonly legacyNotices: readonly LegacyNotice[];
   readonly sourceFilesScanned: number;
   readonly nestedPackageSourceFiles: number;
@@ -420,6 +427,7 @@ async function collectUsage(
     if (facts === undefined) evidence.set(name, [fact]);
     else facts.push(fact);
   };
+  const pendingUmd: { file: string; occurrence: PositionedModuleSpecifierOccurrence }[] = [];
   const legacy = new LegacyTooling(manifest.declaredDependencyNames);
   const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
   const sourceFiles = await discoverSourceFiles(manifest.root, {
@@ -459,7 +467,7 @@ async function collectUsage(
       ? undefined
       : await packageScopeForDirectory(directory, scopeByDirectory);
     const relativeFile = evidencePath(manifest.root, file);
-    if (isData(file)) {
+    if (relativeFile === 'bower.json' || isData(file)) {
       if (!nodeScope?.nested)
         legacy.readData(relativeFile, (await readContents(file)).toString('utf8'));
       continue;
@@ -546,6 +554,14 @@ async function collectUsage(
             value: specifier,
           });
         }
+        if (
+          occurrence.kind === 'require' &&
+          specifier === classified.packageName &&
+          legacy.isUmd(relativeFile, occurrence.position.offset)
+        ) {
+          pendingUmd.push({ file: relativeFile, occurrence });
+          continue;
+        }
         sourceUsedNames.add(classified.packageName);
         add(classified.packageName, {
           kind: 'source',
@@ -567,6 +583,13 @@ async function collectUsage(
 
   const scripts = collectPackageScriptUsage(manifest.scripts, declaredCandidates);
   const legacyNotices = legacy.finish(scripts.some((fact) => fact.evidence.command === 'grunt'));
+  // Browser assets may sort after their UMD wrappers in discovery order.
+  for (const { file, occurrence } of pendingUmd) {
+    const { specifier, position, kind: reference } = occurrence;
+    if (legacy.isBrowserArm(file, specifier)) continue;
+    sourceUsedNames.add(specifier);
+    add(specifier, { kind: 'source', file, reference, specifier, position });
+  }
   for (const fact of scripts) {
     add(fact.packageName, fact.evidence);
   }
@@ -585,6 +608,7 @@ async function collectUsage(
   }
   return {
     sourceUsedNames,
+    legacyHints: legacy.hints,
     legacyNotices,
     usedNames: new Set(evidence.keys()),
     evidence,
