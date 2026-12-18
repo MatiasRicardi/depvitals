@@ -132,3 +132,73 @@ it('keeps local task aliases separate from plugin tasks and flags command collis
     findings: { unusedDevDependencies: ['grunt-cli', 'grunt-contrib-copy'] },
   });
 });
+
+const gruntManifest = JSON.stringify({
+  devDependencies: {
+    'load-grunt-config': '1',
+    'grunt-contrib-copy': '1',
+    'grunt-contrib-less': '1',
+  },
+});
+it('accepts trailing commas in both single-literal Grunt calls', async () => {
+  expect(
+    await scan({
+      'package.json': gruntManifest,
+      'Gruntfile.js':
+        "require('load-grunt-config',)(grunt);grunt.loadNpmTasks('grunt-contrib-copy', /* end */);",
+      'grunt/aliases.yml': 'build: [less]',
+    }),
+  ).toMatchObject({ findings: { unusedDevDependencies: [] } });
+});
+it.each([', extra', ' + suffix', ',,'])(
+  'rejects a non-single argument ending in %s',
+  async (ending) => {
+    const file =
+      "require('load-grunt-config'" +
+      ending +
+      ")(grunt);grunt.loadNpmTasks('grunt-contrib-copy'" +
+      ending +
+      ');';
+    expect(
+      await scan({
+        'package.json': gruntManifest,
+        'Gruntfile.js': file,
+        'grunt/aliases.yml': 'build: [less]',
+      }),
+    ).toMatchObject({
+      findings: {
+        unusedDevDependencies: ['grunt-contrib-copy', 'grunt-contrib-less', 'load-grunt-config'],
+      },
+    });
+  },
+);
+it.each(['Gruntfile.JS', 'GRUNTFILE.CJS', 'Gruntfile.MjS'])(
+  'finds direct loads in %s only at the root',
+  async (file) => {
+    expect(
+      await scan({
+        'package.json': gruntManifest,
+        [file]: "grunt.loadNpmTasks('grunt-contrib-copy');",
+        ['child/' + file]: "grunt.loadNpmTasks('grunt-contrib-less');",
+        'other.JS': "require('unexpected');",
+      }),
+    ).toMatchObject({
+      findings: {
+        unusedDevDependencies: ['grunt-contrib-less', 'load-grunt-config'],
+        missingDependencies: [],
+      },
+    });
+  },
+);
+it.each([
+  '\'build\': [less, copy]\n"copy": [custom]',
+  '"build":\n  - less\n  - copy\n\'copy\': [custom]',
+])('reads quoted alias names and honors local overrides in %s', async (aliases) => {
+  expect(
+    await scan({
+      'package.json': gruntManifest,
+      'Gruntfile.js': "require('load-grunt-config')(grunt);",
+      'grunt/aliases.yml': aliases,
+    }),
+  ).toMatchObject({ findings: { unusedDevDependencies: ['grunt-contrib-copy'] } });
+});

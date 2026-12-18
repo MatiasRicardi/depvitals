@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import type { ConfigOccurrence } from '../core/evidence.js';
+import { isRootGruntfile } from '../scanner/sourceFiles.js';
 import type { Token } from '../scanner/moduleSpecifiers.js';
 
 const providers = new Map<string, string[]>([
@@ -113,11 +114,13 @@ export class LegacyTooling {
     for (const [line, raw] of source.split(/\r?\n/u).entries()) {
       const text = raw.replace(/(?:^|\s)#.*/u, '').trimEnd();
       if (!text) continue;
-      const header = /^([\w-]+):(?:\s*\[([^\]]*)\])?$/u.exec(text);
-      if (header?.[1]) this.aliases.add(header[1]);
+      const header = /^(['"]?)([\w-]+)\1:(?:\s*\[([^\]]*)\])?$/u.exec(text);
+      const alias = header?.[2];
+      const list = header?.[3];
+      if (alias) this.aliases.add(alias);
       const item: string | undefined = active ? /^\s*-\s+(.+)$/u.exec(text)?.[1] : undefined;
-      active = (header?.[1] !== undefined && header[2] === undefined) || item !== undefined;
-      const values = header?.[2]?.split(',') ?? (item ? [item] : []);
+      active = (alias !== undefined && list === undefined) || item !== undefined;
+      const values = list?.split(',') ?? (item ? [item] : []);
       for (const [index, part] of values.entries()) {
         const value = /^(['"]?)([\w-]+(?::[\w.-]+)*)\1$/u.exec(part.trim())?.[2];
         if (value)
@@ -127,7 +130,7 @@ export class LegacyTooling {
   }
 
   inspector(file: string): ((tokens: readonly Token[]) => void) | undefined {
-    const root = /^gruntfile\.[cm]?js$/iu.test(file);
+    const root = isRootGruntfile(file);
     if (!root && !/^grunt\/.*\.[cm]?js$/u.test(file)) return;
     return (tokens) => {
       this.inspect(file, root, tokens);
@@ -150,15 +153,16 @@ export class LegacyTooling {
       )
         this.jit = true;
       if (t.kind !== 'string') continue;
+      const close = word(i + 1) === ',' ? i + 2 : i + 1;
+      const singleArgument = word(i - 1) === '(' && word(close) === ')';
       if (
         root &&
         t.value === 'load-grunt-config' &&
         word(i - 3) !== '.' &&
         word(i - 2) === 'require' &&
-        word(i - 1) === '(' &&
-        word(i + 1) === ')' &&
-        word(i + 2) === '(' &&
-        word(i + 3) === 'grunt'
+        singleArgument &&
+        word(close + 1) === '(' &&
+        word(close + 2) === 'grunt'
       )
         this.loader = true;
       if (
@@ -166,8 +170,7 @@ export class LegacyTooling {
         word(i - 4) === 'grunt' &&
         word(i - 3) === '.' &&
         word(i - 2) === 'loadNpmTasks' &&
-        word(i - 1) === '(' &&
-        word(i + 1) === ')' &&
+        singleArgument &&
         isExactPackageRoot(t.value)
       ) {
         this.facts.push({

@@ -259,3 +259,18 @@ function expectSourceFilesError(
     expect(error.message).toContain(part);
   }
 }
+
+it('admits mixed-case root Gruntfiles only during tool discovery', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'depvitals-grunt-'));
+  try {
+    mkdirSync(join(root, 'child'));
+    for (const name of ['Gruntfile.JS', 'child/Gruntfile.JS', 'other.JS'])
+      writeFileSync(join(root, name), '');
+    expect(await discoverSourceFiles(root)).toEqual([]);
+    expect(await discoverSourceFiles(root, { includeToolInputs: true })).toEqual([
+      join(root, 'Gruntfile.JS'),
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

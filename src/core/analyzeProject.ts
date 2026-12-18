@@ -56,7 +56,12 @@ import {
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
 import { LegacyTooling, type LegacyNotice } from '../detectors/legacyTooling.js';
-import { discoverSourceFiles, isHtmlFile, isTypeScriptSource } from '../scanner/sourceFiles.js';
+import {
+  discoverSourceFiles,
+  isHtmlFile,
+  isSupportedFile,
+  isTypeScriptSource,
+} from '../scanner/sourceFiles.js';
 import {
   type Token,
   collectModuleSpecifiers,
@@ -437,7 +442,7 @@ async function collectUsage(
   if (typescriptAliases !== undefined) {
     const aliasFiles = new Map<string, boolean>();
     for (const file of sourceFiles) {
-      if (extname(file) === '.vue' || isData(file)) continue;
+      if (extname(file) === '.vue' || !isSupportedFile(file)) continue;
       const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
       aliasFiles.set(file, !scope.nested);
     }
@@ -462,7 +467,7 @@ async function collectUsage(
     const verifySource =
       typescriptEvidence !== undefined &&
       ((nodeScope?.nested === false && isTypeScriptSource(relativeFile)) ||
-        (typescriptEvidence.projectInputs.coverJavaScript && !isVue))
+        (typescriptEvidence.projectInputs.coverJavaScript && !isVue && isSupportedFile(file)))
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);

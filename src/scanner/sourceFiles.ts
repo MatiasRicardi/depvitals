@@ -235,7 +235,9 @@ async function walk(
       (isSupportedFile(entry.name) ||
         (options.includeJsonInputs && entry.name.endsWith('.json')) ||
         (options.includeToolInputs &&
-          (isHtmlFile(entry.name) || /^grunt\/aliases\.ya?ml$/u.test(relativePath))))
+          (isRootGruntfile(relativePath) ||
+            isHtmlFile(entry.name) ||
+            /^grunt\/aliases\.ya?ml$/u.test(relativePath))))
     ) {
       files.push(fullPath);
     }
@@ -249,7 +251,11 @@ export function isHtmlFile(name: string): boolean {
   return ['.htm', '.html'].includes(extname(name).toLowerCase());
 }
 
-function isSupportedFile(fileName: string): boolean {
+export function isRootGruntfile(relativePath: string): boolean {
+  return /^gruntfile\.[cm]?js$/iu.test(relativePath);
+}
+
+export function isSupportedFile(fileName: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extname(fileName));
 }
 
