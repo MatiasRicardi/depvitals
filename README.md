@@ -11,6 +11,10 @@ DepVitals is a lightweight, [Depcheck](https://github.com/depcheck/depcheck)-ins
 
 Designed for fast, zero-config dependency checks during development, maintenance and CI, its CLI can also be used in scripts and AI coding-agent workflows. It analyzes one project root at a time; review findings before changing `package.json`.
 
+For [legacy builds](docs/reference.md#html-grunt-and-bower), DepVitals 0.8.6 skips
+`bower_components` and recognizes npm assets in HTML and Grunt configuration.
+Use `--diagnostics` to review ambiguous Grunt providers.
+
 ## From scan to decision
 
 Run `depvitals ./project`. For a project that declares `demo-unused` and contains
@@ -204,11 +208,11 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For a fixed report v3, install DepVitals v0.8.5 once published and commit
+For a fixed report v3, install DepVitals v0.8.6 once published and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
-npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.5
+npm install --ignore-scripts --save-dev --save-exact depvitals@0.8.6
 ```
 
 Add this entry to `scripts` in `package.json`:

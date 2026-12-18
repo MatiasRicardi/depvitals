@@ -1048,3 +1048,15 @@ it.each([
   });
   expect(verify(json({ ...findings, diagnostics }), '', '1\n').status).toBe(1);
 });
+
+it.each([
+  ['html', 'index.html', '/asset/0', '/node_modules/@ui/css/main.css', '@ui/css'],
+  ['grunt', 'GruntFile.js', '/loadNpmTasks/35', 'grunt-custom', 'grunt-custom'],
+  ['grunt', 'grunt/aliases.yml', '/task/2/0', 'filerev_replace:html', 'grunt-filerev-replace'],
+])('checks %s config ownership in %s', (detector, file, pointer, value, name) => {
+  const evidence = [{ kind: 'config', detector, file, pointer, value }];
+  const report = (owner: string): string =>
+    json({ ...clean, packages: [{ ...usedPackage, name: owner, evidence }] });
+  expect(verify(report(name), '', '0\n').status).toBe(0);
+  expect(verify(report('wrong'), '', '0\n').status).toBe(2);
+});

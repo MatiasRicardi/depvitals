@@ -118,6 +118,14 @@ const SCOPE_NOTICE_TEXT: Readonly<Record<ScanDiagnostics['notices'][number], str
     'Some source files belong to nested packages. Findings use the selected root inventory. Scan a nested package separately to use its inventory.',
   'workspace-declared':
     'The root package.json declares workspaces. This scan uses only the selected root inventory.',
+  'bower-project':
+    'Bower metadata or components detected. The npm inventory excludes bower_components.',
+  'grunt-project':
+    'Grunt configuration detected. Review task providers and CLI declarations before removal.',
+  'grunt-ambiguous':
+    'Multiple packages can provide a Grunt task or executable. Check the selected provider.',
+  'grunt-jit':
+    'Grunt JIT loading is enabled. Check whether the loader supplies jit-grunt internally.',
   'tsconfig-skipped':
     'Root tsconfig.json was skipped. It could not be read as supported TypeScript configuration.',
 };

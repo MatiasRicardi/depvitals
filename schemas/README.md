@@ -6,6 +6,13 @@ appends `style` and `primevue` after `nodemon`. For these hints the file is the
 application source. The pointer uses `/style/<zero-based block index>/lang` or
 `/import/<UTF-16 quote offset>`. ESLint engine hints use `/` for the selected file.
 
+In 0.8.6, v3 and v4 append `html` and `grunt` to the config detector order.
+Pointers use `/asset/<offset>` (HTML tag or JS quote), `/loadNpmTasks/<offset>`
+or `/task/<line>/<item>`. All indices and UTF-16 offsets are zero-based.
+Diagnostics append `bower-project`, `grunt-project`, `grunt-ambiguous` and
+`grunt-jit` in that order. Fixed directory exclusions now include `bower_components`.
+Update the copied schema and verifier together when upgrading.
+
 ## Report v4 semantic contract
 
 [Report v4](report-v4.schema.json) describes the explicit TypeScript evidence

@@ -84,6 +84,7 @@ describe('discoverSourceFiles', () => {
 
       const forbiddenRoots = [
         'node_modules',
+        'bower_components',
         'dist',
         'build',
         'coverage',

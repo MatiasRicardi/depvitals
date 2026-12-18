@@ -77,6 +77,7 @@ export type ExtractModuleSpecifiersOptions = {
   // inside `{...}` expression containers is still lexed, so real specifiers are found and JSX can
   // not be mistaken for regex/division. Only meaningful for `.jsx`/`.tsx` source.
   jsx?: boolean;
+  inspectTokens?: (tokens: readonly Token[]) => void;
   /** Enable statement boundaries that are only valid in TypeScript source. */
   typescript?: boolean;
   /** Explicit module/script grammar, or bounded syntax detection for ambiguous `.js` input. */
@@ -124,6 +125,7 @@ export function collectModuleSpecifiers(
       : (options.module ?? false);
   const docs: OffsetModuleSpecifierOccurrence[] = [];
   const tokens = tokenize(source, jsx, typescript, module, false, false, docs);
+  options.inspectTokens?.(tokens);
   const occurrences = [...interpret(tokens), ...docs].sort((a, b) => a.offset - b.offset);
   const positionAt = createSourcePositioner(source);
   return occurrences.map(({ specifier, kind, offset }) => ({
@@ -297,7 +299,7 @@ type RequireScope = {
   inParameters: boolean;
 };
 
-type Token = {
+export type Token = {
   readonly signatureContext?: FuncContext;
   readonly requireScope?: RequireScope;
   readonly parameterFrame?: number;

@@ -7,6 +7,18 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.6]
+
+### Fixed
+
+- Skip Bower vendor trees while keeping application imports visible.
+- Credit declared npm assets in HTML and Grunt files, explicit Grunt plugin loads and supported task aliases.
+
+### Added
+
+- Report Bower, Grunt, ambiguous providers and JIT loading in scan diagnostics.
+- Align npm keywords and GitHub topics for dependency analysis and supported tooling.
+
 ## [0.8.5]
 
 ### Fixed
@@ -332,7 +344,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Package consumer smoke verification (`verify:package`).
 - Cross-platform CI foundation.
 
-[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.5...main
+[Unreleased]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.6...main
+[0.8.6]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/MatiasRicardi/depvitals/compare/v0.8.2...v0.8.3

@@ -51,6 +51,7 @@ const SUPPORTED_EXTENSIONS = new Set([
 const IGNORED_DIRECTORY_NAMES = new Set([
   '.git',
   'node_modules',
+  'bower_components',
   'dist',
   'build',
   'coverage',
@@ -80,6 +81,7 @@ export type DiscoveredSourceFile = string;
 /** Internal discovery inputs; callers supply normalized, validated project-relative rules. */
 export type SourceDiscoveryOptions = {
   readonly includeJsonInputs?: boolean;
+  readonly includeToolInputs?: boolean;
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
@@ -135,7 +137,7 @@ export async function discoverSourceFiles(
   await assertReadableRoot(root);
 
   const files: string[] = [];
-  await walk(root, '', files, options.ignorePaths ?? [], options.includeJsonInputs === true);
+  await walk(root, '', files, options);
 
   // Sort the final result so the contract is explicitly deterministic regardless of filesystem
   // enumeration order.
@@ -190,8 +192,7 @@ async function walk(
   directory: string,
   relativeDirectory: string,
   files: string[],
-  ignorePaths: readonly string[],
-  includeJsonInputs: boolean,
+  options: SourceDiscoveryOptions,
 ): Promise<void> {
   let entries;
 
@@ -215,7 +216,7 @@ async function walk(
     // POSIX. Only traversal separators become '/', independently of the host's native separator.
     const relativePath =
       relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
-    if (matchesIgnoredPath(relativePath, ignorePaths)) continue;
+    if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) continue;
 
     const fullPath = join(directory, entry.name);
 
@@ -225,13 +226,16 @@ async function walk(
         continue;
       }
 
-      await walk(fullPath, relativePath, files, ignorePaths, includeJsonInputs);
+      await walk(fullPath, relativePath, files, options);
       continue;
     }
 
     if (
       entry.isFile() &&
-      (isSupportedFile(entry.name) || (includeJsonInputs && entry.name.endsWith('.json')))
+      (isSupportedFile(entry.name) ||
+        (options.includeJsonInputs && entry.name.endsWith('.json')) ||
+        (options.includeToolInputs &&
+          (isHtmlFile(entry.name) || /^grunt\/aliases\.ya?ml$/u.test(relativePath))))
     ) {
       files.push(fullPath);
     }
@@ -239,8 +243,12 @@ async function walk(
 }
 
 /**
- * Whether a file name has a supported source extension.
+ * HTML files supply asset hints only, never executable source.
  */
+export function isHtmlFile(name: string): boolean {
+  return ['.htm', '.html'].includes(extname(name).toLowerCase());
+}
+
 function isSupportedFile(fileName: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extname(fileName));
 }

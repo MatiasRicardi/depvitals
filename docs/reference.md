@@ -123,7 +123,11 @@ A required malformed/linked nested manifest still fails the scan; it produces no
 | `no-supported-sources`  | Total source count is zero. Script/config evidence can still contribute.                                                                                                     |
 | `nested-package-inputs` | Nested source count is positive; its nearest manifest lies below the selected root. Findings still use the selected root inventory.                                          |
 | `workspace-declared`    | The root has a nonempty `workspaces` array, or `workspaces.packages` array, containing only strings with nonblank trimmed values. Patterns are context and are not expanded. |
-| `tsconfig-skipped`      | The exact root `tsconfig.json` entry was selected and could not be read as supported configuration. This notice appears once and last. An absent entry emits no notice.      |
+| `tsconfig-skipped`      | The exact root `tsconfig.json` entry was selected and could not be read as supported configuration. An absent entry emits no notice.                                         |
+| `bower-project`         | Root Bower metadata or components detected.                                                                                                                                  |
+| `grunt-project`         | A root Gruntfile was discovered.                                                                                                                                             |
+| `grunt-ambiguous`       | Multiple declared packages can supply the task or command.                                                                                                                   |
+| `grunt-jit`             | A Gruntfile uses load-grunt-config and contains a literal jitGrunt flag.                                                                                                     |
 
 Notices are unique and always follow this order; the first two cannot co-occur. A nameless or
 empty nested manifest still establishes ownership. A nested source need not belong to a declared
@@ -298,7 +302,7 @@ Package subpaths collapse to their roots: `lodash/chunk` becomes `lodash`, and `
 
 A source reference is internal when its nearest package scope has a matching name and supported exact `exports` metadata. The supported subset is a direct root `./...` target string or a map consisting entirely of exact subpath keys with safe direct string targets. For example, `self-pkg/feature` is internal for `{ "name": "self-pkg", "exports": { "./feature": "./feature.js" } }`; `self-pkg/missing-key` stays external. Names and raw subpaths match case-sensitively before package-root normalization. Targets need not exist and are never loaded to establish ownership. Conditions, arrays, patterns, mixed maps and unsafe/unsupported lexical paths (including traversal, node_modules segments, backslashes, percent-encoded forms and URL/query/fragment forms) do not prove ownership. An unsupported entry leaves the whole exports map unsupported. A child manifest without name/exports blocks root ownership; child source cannot borrow the root scope's exports to suppress a reference to the root package. Only the root dependency inventory is used. A declared self dependency can remain unused when its only source references are internal.
 
-Discovery skips symlinked entries and rejects a symlinked project root. It prunes these directories wherever encountered: `.git`, `node_modules`, `dist`, `build`, `coverage`, `out`, `.cache`, `.turbo`, `.next`, `.nuxt`. It does not interpret `.gitignore`; optional `ignorePaths` rules only narrow discovery further. Nested source directories are traversed, but child manifests and lockfiles do not become separate dependency inventories; nested package scopes inform source module mode and bounded self-reference ownership. There is no workspace aggregation.
+Discovery skips symlinked entries and rejects a symlinked project root. It prunes these directories wherever encountered: `.git`, `node_modules`, `bower_components`, `dist`, `build`, `coverage`, `out`, `.cache`, `.turbo`, `.next`, `.nuxt`. It does not interpret `.gitignore`; optional `ignorePaths` rules only narrow discovery further. Nested source directories are traversed, but child manifests and lockfiles do not become separate dependency inventories; nested package scopes inform source module mode and bounded self-reference ownership. There is no workspace aggregation.
 
 The selected root is validated before manifest or detector reads. Root and required nested `package.json` entries must be regular files checked with `lstat`; symlinks (including dangling links), directories and other non-regular entries fail operationally without reading their contents. Only an absent nested manifest inherits the parent scope. A present unreadable or invalid manifest fails instead. These checks cover stable filesystem entries; they are not a general filesystem sandbox or a guarantee against replacement between checks and reads. Optional `.eslintrc.json` keeps its separate skip and presence-barrier rules.
 
@@ -339,11 +343,11 @@ such as `/** @type {import('chart.js').ChartData} */` in supported sources. A ma
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The example defaults to v0.8.5 once published.
+before publication. The example defaults to v0.8.6 once published.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.5}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.6}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -374,6 +378,29 @@ These examples describe supported recognition, not execution of the source:
 - In an ambiguous `.js`, `var await = 4, g = 2; await / require('real') /g;` keeps real division evidence. In contrast, `await /require('fake')/ === 1;` is an unambiguous awaited regex and contributes no fake call. Explicit/nearest package type and extension rules still take precedence.
 - A regex statement on the next line after a semicolon-free TypeScript `import fs = require('node:fs')` stays inert. The same holds after a completed uninitialized variable declaration such as `let value` or `let value: number`. Division in an initializer still supplies evidence from a real call.
 - In a class method, `return this.#return / require('demo-pkg') / 2;` includes the real `require`. Private member names can match keywords without changing the division boundary.
+
+## HTML, Grunt and Bower
+
+From 0.8.6, literal npm asset paths such as `/node_modules/angular-toastr/dist/angular-toastr.tpls.js`
+can credit a declared package in HTML script sources and stylesheet links. Root-owned
+`.htm` and `.html` files supply config hints only. Inline JavaScript is skipped.
+Bare `node_modules/` prefixes and relative paths such as `../node_modules/@ui/theme/app.css`
+are supported. Remote URLs and Bower assets give no npm credit. Discovery prunes
+`bower_components` at any depth. Bower manifests do not establish a separate inventory.
+Direct imports in application, test and server code still count toward missing dependencies.
+
+Root Gruntfiles (case-insensitive JS, CJS and MJS) and scripts in `grunt/` can
+supply literal asset paths and direct `grunt.loadNpmTasks('plugin')` calls.
+With `require('load-grunt-config')(grunt, ...)`, simple task lists in
+`grunt/aliases.yml` or `grunt/aliases.yaml` can credit declared providers for
+`connect`, `copy`, `less`, `watch`, `uglify`, `filerev`, `filerev_replace`,
+`jslint`, `jsonlint`, `processhtml`, `svg_sprite` and `webfont`. Task suffixes
+such as `:prod` select targets. Custom aliases and multiple declared providers
+prevent inference. Explicit loads retain their own evidence. The command `grunt`
+prefers a declared `grunt` over `grunt-cli`. The loader can supply its own
+`jit-grunt`, so `jitGrunt: true` alone does not credit a direct dependency.
+These static hints respect discovery exclusions and package boundaries. Dynamic
+expressions, custom task directories and general YAML evaluation are outside this support.
 
 ## Nodemon manifest configuration
 
@@ -526,7 +553,7 @@ This is a static read of the selected root config. Referenced or alternative con
 inherited settings, path aliases and installed package resolution are outside selection.
 Built-in imports and ambient type availability alone supply no type-list evidence.
 
-A selected but unusable entry contributes a single final `tsconfig-skipped` notice
+A selected but unusable entry contributes a single `tsconfig-skipped` notice
 in completed diagnostic scans. An ineligible optional list by itself adds no notice.
 An absent entry produces no notice. A mandatory input failure still produces an
 operational error with empty stdout. See the [v3 schema guide](../schemas/README.md#report-v3-semantic-contract).

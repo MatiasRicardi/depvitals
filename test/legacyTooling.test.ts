@@ -1,0 +1,134 @@
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { it, expect } from 'vitest';
+
+import { runCli } from '../src/cli/runCli.js';
+
+async function scan(files: Record<string, string>, args: string[] = []): Promise<unknown> {
+  const root = await mkdtemp(join(tmpdir(), 'depvitals-tooling-'));
+  try {
+    for (const [name, content] of Object.entries(files)) {
+      await mkdir(dirname(join(root, name)), { recursive: true });
+      await writeFile(join(root, name), content);
+    }
+    const result = await runCli(['--format', 'json', ...args], { cwd: root, version: '0.8.6' });
+    expect(result.stderr).toBe('');
+    return JSON.parse(result.stdout) as unknown;
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+it('credits root npm assets independently of vendor trees and server imports', async () => {
+  const files = {
+    'package.json': JSON.stringify({
+      dependencies: { 'angular-toastr': '1', '@ui/css': '1', angular: '1', fake: '1', local: '1' },
+    }),
+    'src/index.html':
+      '<script src="/node_modules/angular-toastr/dist/angular-toastr.tpls.js"></script><link REL="stylesheet" href="../node_modules/@ui/css/index.css?v=1"><script src="bower_components/angular/angular.js"></script>',
+    'index.htm':
+      '<!-- <script src="/node_modules/fake/a.js"></script> --><script data-src="node_modules/fake/x.js">require("not-source")</script><link rel="icon" href="node_modules/fake/i.png"><script src="https://cdn/node_modules/fake/a.js"></script>',
+    'nested/package.json': '{}',
+    'nested/index.html': '<script src="node_modules/fake/index.js"></script>',
+    'bower_components/foo/main.js': 'require("vendor")',
+    'src/bower_components/bar/other.js': 'require("vendor")',
+    'grunt/copy.js': "module.exports={src:['node_modules/local/dist/lib.js']};",
+    'server.js': "require('express'); require('compression');",
+  };
+  expect(await scan(files, ['--diagnostics'])).toMatchObject({
+    diagnostics: { sourceFilesScanned: 2, notices: ['bower-project'] },
+    findings: {
+      unusedDependencies: ['angular', 'fake'],
+      missingDependencies: ['compression', 'express'],
+    },
+  });
+  expect(await scan(files, ['--explain', 'angular-toastr'])).toMatchObject({
+    packages: [{ evidence: [{ detector: 'html', file: 'src/index.html', pointer: '/asset/0' }] }],
+  });
+});
+it('distinguishes direct Grunt loads from aliases, ambiguous providers and JIT options', async () => {
+  const files = {
+    'package.json': JSON.stringify({
+      scripts: { build: 'grunt build' },
+      devDependencies: {
+        grunt: '1',
+        'grunt-cli': '1',
+        'load-grunt-config': '1',
+        'jit-grunt': '1',
+        'grunt-contrib-uglify': '1',
+        'grunt-contrib-uglify-es': '1',
+        'grunt-contrib-copy': '1',
+        'grunt-contrib-less': '1',
+        'grunt-filerev-replace': '1',
+        'grunt-jslint': '1',
+      },
+    }),
+    'GruntFile.js':
+      "module.exports=function(grunt){require('load-grunt-config')(grunt,{jitGrunt:true});grunt.loadNpmTasks('grunt-contrib-uglify-es'); /* grunt.loadNpmTasks('grunt-jslint') */};",
+    'grunt/aliases.yml':
+      "build:\n  - copy:deps\n  - 'less' # style\n  - uglify:prod\ndev: [filerev_replace:html]",
+  };
+  expect(await scan(files, ['--diagnostics'])).toMatchObject({
+    diagnostics: { notices: ['grunt-project', 'grunt-ambiguous', 'grunt-jit'] },
+    findings: {
+      unusedDevDependencies: ['grunt-cli', 'grunt-contrib-uglify', 'grunt-jslint', 'jit-grunt'],
+      missingDependencies: [],
+    },
+  });
+  expect(await scan(files, ['--explain', 'grunt-contrib-copy'])).toMatchObject({
+    packages: [
+      { evidence: [{ detector: 'grunt', file: 'grunt/aliases.yml', value: 'copy:deps' }] },
+    ],
+  });
+});
+it('ignores inactive aliases and dynamic loads while accepting a standalone CLI', async () => {
+  expect(
+    await scan({
+      'package.json': JSON.stringify({
+        scripts: { build: 'grunt' },
+        devDependencies: { 'grunt-cli': '1', 'grunt-contrib-copy': '1' },
+      }),
+      'grunt/aliases.yaml': 'build: [copy]',
+      'Gruntfile.js': "grunt.loadNpmTasks('grunt-contrib-copy'+suffix)",
+    }),
+  ).toMatchObject({ findings: { unusedDevDependencies: ['grunt-contrib-copy'] } });
+});
+
+it('limits markup hints to local assets and respects ignored paths', async () => {
+  const files = {
+    'package.json': JSON.stringify({ dependencies: { real: '1', fake: '1' } }),
+    'depvitals.config.json': '{"ignorePaths":["unused.html","grunt/aliases.yaml"]}',
+    'unused.html': '<script src="/node_modules/fake/x.js"></script>',
+    'a.html':
+      '<script>const tag = "<link rel=stylesheet href=node_modules/fake/x.css>";</script><style><script src="/node_modules/fake/x"></script></style><script src="../node_modules/fake/x"></script><script src="/node_modules/fake/../x"></script><script src="node_modules/real/x.js"></script>',
+    'b.html': '<!-- <script src="node_modules/fake/x.js">',
+    'c.html': '<title> <script src="node_modules/fake/x"> </script>',
+    'd.html': '<script src="node_modules/fake/x.js"',
+  };
+  expect(await scan(files, ['--diagnostics'])).toMatchObject({
+    diagnostics: { sourceFilesScanned: 0, notices: ['no-supported-sources'] },
+    findings: { unusedDependencies: ['fake'], missingDependencies: [] },
+  });
+});
+it('keeps local task aliases separate from plugin tasks and flags command collisions', async () => {
+  const files = {
+    'package.json': JSON.stringify({
+      scripts: { build: 'grunt' },
+      devDependencies: {
+        grunt: '1',
+        'grunt-cli': '1',
+        'load-grunt-config': '1',
+        'grunt-contrib-copy': '1',
+        'grunt-contrib-watch': '1',
+      },
+    }),
+    'gruntfile.cjs': "require('load-grunt-config')(grunt);",
+    'grunt/aliases.yaml':
+      'copy: [custom]\n\n# local tasks\nbuild:\n  - copy\n  - watch:dev\n  - unknown\n  - !include dynamic\n',
+  };
+  expect(await scan(files, ['--diagnostics'])).toMatchObject({
+    diagnostics: { notices: ['grunt-project', 'grunt-ambiguous'] },
+    findings: { unusedDevDependencies: ['grunt-cli', 'grunt-contrib-copy'] },
+  });
+});

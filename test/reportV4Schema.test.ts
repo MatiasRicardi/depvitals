@@ -179,7 +179,9 @@ describe('staged v4 report', () => {
 
   it('matches source discovery for dotfiles and pins the fixed excluded directories', async () => {
     const clean = JSON.parse(await readExample('scan-clean')) as Example;
-    expect(clean.scope.excludedDirectories).toEqual(sourceDiscoveryDefaults().excludedDirectories);
+    expect([...clean.scope.excludedDirectories, 'bower_components'].sort()).toEqual(
+      sourceDiscoveryDefaults().excludedDirectories,
+    );
     await sandbox(async (verify) => {
       const fact = firstFact(clean.packages[0]);
       fact.file = 'src/.hidden.ts';

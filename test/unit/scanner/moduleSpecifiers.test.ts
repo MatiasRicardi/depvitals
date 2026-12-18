@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ModuleSpecifierError,
+  readCommonJsObject,
   extractModuleSpecifiers,
 } from '../../../src/scanner/moduleSpecifiers.js';
 
@@ -2824,5 +2825,39 @@ const n = 2 * f();`,
         }
       });
     });
+  });
+});
+
+describe('literal decoding in source and configuration', () => {
+  it('decodes a braced package character and skips escaped quotes in unrelated strings', () => {
+    expect(
+      specifiers(
+        String.raw`const label = 'don\'t'; require('\u{40}scope/pkg'); import('demo/\u{1f600}');`,
+      ),
+    ).toEqual(['@scope/pkg', 'demo/😀']);
+  });
+  it.each(['', '110000', 'abcg', 'ffffffffffff'])(
+    'rejects an invalid braced escape %s',
+    (digits) => {
+      expect(() => specifiers("require('\\u{" + digits + "}')")).toThrow(ModuleSpecifierError);
+    },
+  );
+  it('keeps nested JSX fragments inert and follows their expression containers', () => {
+    expect(
+      jsxSpecifiers(
+        "const view=<div><>require('text'){require('nested')}</></div>;require('after')",
+      ),
+    ).toEqual(['nested', 'after']);
+    expect(() => jsxSpecifiers('const view=<div>text</div')).toThrow(ModuleSpecifierError);
+  });
+  it('distinguishes a directive prologue from a computed CommonJS configuration', () => {
+    expect(
+      readCommonJsObject(
+        "'use strict'\nmodule.exports={enabled:true, metadata:[null,false,-1e-2,],};",
+      ),
+    ).toEqual({ enabled: true, metadata: [null, false, -0.01] });
+    for (const value of ['env', '/dynamic/', '() => true'])
+      expect(readCommonJsObject('module.exports={enabled:' + value + '}')).toBeUndefined();
+    expect(readCommonJsObject("'prefix' + module.exports")).toBeUndefined();
   });
 });

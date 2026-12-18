@@ -8,7 +8,10 @@ import { spawnSync } from 'node:child_process';
 import { hereDocumentCases, hereDocumentDeclaredNames } from '../../helpers/hereDocumentCases.js';
 import { opaqueShellCases, opaqueShellDeclaredNames } from '../../helpers/opaqueShellCases.js';
 
-import { findPackageScriptUsage } from '../../../src/scanner/scriptUsage.js';
+import {
+  collectNodemonExecUsage,
+  findPackageScriptUsage,
+} from '../../../src/scanner/scriptUsage.js';
 
 describe('findPackageScriptUsage', () => {
   describe('direct command tokens', () => {
@@ -2303,6 +2306,34 @@ describe('Step 82 opaque shell region boundaries', () => {
       });
       expect(checked.error).toBeUndefined();
       expect(checked.status, checked.stderr).toBe(0);
+    }
+  });
+});
+
+describe('Nodemon manifest command selection', () => {
+  const declared = new Set(['nodemon', 'tsx']);
+  it('credits only a declared direct executable selected in the original directory', () => {
+    expect(
+      collectNodemonExecUsage(
+        { dev: 'NODE_ENV=dev nodemon # local' },
+        { exec: 'tsx watch src/main.ts' },
+        [],
+        declared,
+      ),
+    ).toMatchObject([{ packageName: 'tsx', evidence: { detector: 'nodemon' } }]);
+  });
+  it.each(['cd child && nodemon', 'nodemon --config child.json', 'echo nodemon', '   ', '$TOOL'])(
+    'ignores %s',
+    (dev) => {
+      expect(collectNodemonExecUsage({ dev }, { exec: 'tsx' }, [], declared)).toEqual([]);
+    },
+  );
+  it('rejects config overrides, malformed commands, runners and unknown packages', () => {
+    expect(
+      collectNodemonExecUsage({ dev: 'nodemon' }, { exec: 'tsx' }, ['nodemon.json'], declared),
+    ).toEqual([]);
+    for (const config of [null, {}, { exec: 42 }, { exec: 'npx tsx' }, { exec: 'unknown' }]) {
+      expect(collectNodemonExecUsage({ dev: 'nodemon' }, config, [], declared)).toEqual([]);
     }
   });
 });
