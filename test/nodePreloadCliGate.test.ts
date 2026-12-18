@@ -292,6 +292,10 @@ describe('frozen F1 Node preload controls', () => {
                 tool: { name: 'depvitals', version },
                 scope: {
                   ...expected.scope,
+                  excludedDirectories: [
+                    ...expected.scope.excludedDirectories,
+                    'bower_components',
+                  ].sort(),
                   sourceExtensions: [...expected.scope.sourceExtensions, '.vue'],
                 },
               },

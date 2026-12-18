@@ -14,12 +14,25 @@ const declarationOrder = [
 const evidenceKindOrder = ['source', 'script', 'config'];
 const referenceOrder = ['import', 'export-from', 'dynamic-import', 'require', 'jsdoc-import'];
 const scriptViaOrder = ['direct', 'mapping', 'runner', 'node-preload'];
-const detectorOrder = ['eslint', 'jest', 'typescript', 'nodemon', 'style', 'primevue'];
+const detectorOrder = [
+  'eslint',
+  'jest',
+  'typescript',
+  'nodemon',
+  'style',
+  'primevue',
+  'html',
+  'grunt',
+];
 const noticeOrder = [
   'no-supported-sources',
   'nested-package-inputs',
   'workspace-declared',
   'tsconfig-skipped',
+  'bower-project',
+  'grunt-project',
+  'grunt-ambiguous',
+  'grunt-jit',
 ];
 
 function readArtifacts(paths) {
@@ -71,6 +84,45 @@ function verifyEvidenceOwnership(pkg) {
     }
     if (evidence.kind !== 'config') continue;
     if (!declared) throw new Error('Config evidence requires a package declaration.');
+    if (evidence.detector === 'html' || evidence.detector === 'grunt') {
+      const { file, pointer, value, detector } = evidence;
+      const buildFile = /^gruntfile\.[cm]?js$/iu.test(file) || /^grunt\/.*\.[cm]?js$/u.test(file);
+      const asset = /^\/asset\/(?:0|[1-9]\d*)$/u.test(pointer);
+      const assetPath = value.split(/[?#]/u, 1)[0];
+      const prefix = /^(?:\/|(?:\.\.?\/)*)node_modules\//u.exec(assetPath);
+      if (
+        asset &&
+        prefix &&
+        assetPath.slice(prefix[0].length).startsWith(pkg.name + '/') &&
+        (detector === 'html' ? /\.html?$/iu.test(file) : buildFile)
+      )
+        continue;
+      if (detector === 'grunt') {
+        if (buildFile && /^\/loadNpmTasks\/(?:0|[1-9]\d*)$/u.test(pointer) && value === pkg.name)
+          continue;
+        const task = value.split(':', 1)[0];
+        const owners = ['copy', 'less', 'watch', 'connect', 'uglify'].includes(task)
+          ? ['grunt-contrib-' + task, ...(task === 'uglify' ? ['grunt-contrib-uglify-es'] : [])]
+          : [
+                'filerev',
+                'filerev_replace',
+                'jslint',
+                'jsonlint',
+                'processhtml',
+                'svg_sprite',
+                'webfont',
+              ].includes(task)
+            ? ['grunt-' + task.replaceAll('_', '-')]
+            : [];
+        if (
+          /^grunt\/aliases\.ya?ml$/u.test(file) &&
+          /^\/task\/(?:0|[1-9]\d*)\/(?:0|[1-9]\d*)$/u.test(pointer) &&
+          owners.includes(pkg.name)
+        )
+          continue;
+      }
+      throw new Error('Legacy tooling evidence disagrees with its package or location.');
+    }
     if (evidence.detector === 'style') {
       const owners = {
         scss: ['sass', 'sass-embedded'],

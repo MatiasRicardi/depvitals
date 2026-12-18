@@ -43,6 +43,7 @@ const expectedScope = {
     '.next',
     '.nuxt',
     '.turbo',
+    'bower_components',
     'build',
     'coverage',
     'dist',
@@ -81,7 +82,11 @@ function example(name: string, root: string): JsonReport {
     schemaVersion: 3,
     tool: { name: 'depvitals', version },
     project: { root },
-    scope: { ...expected.scope, sourceExtensions: [...expected.scope.sourceExtensions, '.vue'] },
+    scope: {
+      ...expected.scope,
+      excludedDirectories: [...expected.scope.excludedDirectories, 'bower_components'].sort(),
+      sourceExtensions: [...expected.scope.sourceExtensions, '.vue'],
+    },
   };
 }
 function freezeDeep(value: unknown): void {

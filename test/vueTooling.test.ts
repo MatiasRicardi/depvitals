@@ -9,7 +9,7 @@ async function scan(files: Record<string, string>, args: string[] = []): Promise
   const root = await mkdtemp(join(tmpdir(), 'depvitals-tooling-'));
   try {
     for (const [name, content] of Object.entries(files)) await writeFile(join(root, name), content);
-    const result = await runCli(['--format', 'json', ...args], { cwd: root, version: '0.8.5' });
+    const result = await runCli(['--format', 'json', ...args], { cwd: root, version: '0.8.6' });
     expect(result.stderr).toBe('');
     return JSON.parse(result.stdout) as unknown;
   } finally {

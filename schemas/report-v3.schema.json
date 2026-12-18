@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.5/schemas/report-v3.schema.json",
+  "$id": "https://raw.githubusercontent.com/MatiasRicardi/depvitals/v0.8.6/schemas/report-v3.schema.json",
   "title": "DepVitals report schema version 3",
   "description": "Dependency scan and exact-package explanation documents. Counts, ordering, status consistency and provenance semantics are described in the accompanying README; consumers must check cross-field invariants in addition to schema validation.",
   "type": "object",
@@ -274,7 +274,16 @@
                       "type": "string"
                     },
                     "detector": {
-                      "enum": ["eslint", "jest", "typescript", "nodemon", "style", "primevue"]
+                      "enum": [
+                        "eslint",
+                        "jest",
+                        "typescript",
+                        "nodemon",
+                        "style",
+                        "primevue",
+                        "html",
+                        "grunt"
+                      ]
                     }
                   },
                   "additionalProperties": true,
@@ -389,7 +398,11 @@
               "no-supported-sources",
               "nested-package-inputs",
               "workspace-declared",
-              "tsconfig-skipped"
+              "tsconfig-skipped",
+              "bower-project",
+              "grunt-project",
+              "grunt-ambiguous",
+              "grunt-jit"
             ]
           },
           "uniqueItems": true

@@ -1,6 +1,6 @@
 {
   "name": "depvitals",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "description": "Find unused and undeclared npm dependencies in JavaScript and TypeScript. Inspect the evidence and export JSON for CI.",
   "keywords": [
     "nodejs",
@@ -15,7 +15,14 @@
     "depcheck",
     "undeclared-dependencies",
     "dependency-analysis",
-    "depcheck-alternative"
+    "depcheck-alternative",
+    "dependencies",
+    "dependency-hygiene",
+    "dependency-management",
+    "vue",
+    "vite",
+    "grunt",
+    "bower"
   ],
   "license": "MIT",
   "type": "module",

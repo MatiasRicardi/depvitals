@@ -62,6 +62,8 @@ export const CONFIG_DETECTORS = [
   'nodemon',
   'style',
   'primevue',
+  'html',
+  'grunt',
 ] as const;
 export type ConfigEvidence = {
   kind: 'config';

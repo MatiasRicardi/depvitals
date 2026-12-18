@@ -346,6 +346,7 @@ function assertCompiled(root: string, expected: Report, exit: number, query?: st
   checkSemantics(actual);
   const currentScope = {
     ...expected.scope,
+    excludedDirectories: [...expected.scope.excludedDirectories, 'bower_components'].sort(),
     sourceExtensions: [...expected.scope.sourceExtensions, '.vue'],
   };
   expect(result.stdout).toBe(JSON.stringify({ ...expected, scope: currentScope }, null, 2) + '\n');

@@ -153,7 +153,7 @@ async function writeArtifact(
   }
 }
 
-async function runCollector(args: readonly string[]): Promise<number> {
+export async function runCollector(args: readonly string[]): Promise<number> {
   try {
     const [flag] = args;
     if (args.length === 1 && (flag === '--help' || flag === '-h')) {

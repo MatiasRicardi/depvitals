@@ -622,6 +622,7 @@ describe('reviewed target observations', () => {
       '.next',
       '.nuxt',
       '.turbo',
+      'bower_components',
       'build',
       'coverage',
       'dist',

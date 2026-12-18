@@ -26,7 +26,7 @@ import { encodeTypeScriptEvidence } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
 import { readTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
 import { openCompilerProgram } from '../src/collector/compiler.js';
-import { collectTypeScriptDeclarations } from '../src/collector/index.js';
+import { runCollector, collectTypeScriptDeclarations } from '../src/collector/index.js';
 
 const compilerLocation = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const cli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
@@ -1009,4 +1009,82 @@ describe('isolated TypeScript collection', () => {
       await expect(collectTypeScriptDeclarations(root)).rejects.toThrow('without symlinks');
     });
   }, 15000);
+});
+
+describe('collector publication and automatic analysis', () => {
+  it('prints usage and version without opening a project', async () => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      expect(await runCollector(['-h'])).toBe(0);
+      expect(stdout).toHaveBeenCalledWith(expect.stringContaining('--output'));
+      expect(await runCollector(['--version'])).toBe(0);
+      expect(stdout).toHaveBeenCalledWith(expect.stringMatching(/^\d+\.\d+\.\d+\n$/u));
+      for (const args of [[], ['--bad', '--output', 'file'], ['root', '--output', '-']]) {
+        expect(await runCollector(args)).toBe(1);
+        expect(stderr).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
+      }
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+  it(
+    'protects inputs, respects locks and refreshes an existing artifact',
+    { timeout: 30000 },
+    async () => {
+      await project(async (root, scratch) => {
+        await installCompiler(root);
+        await write(root, 'index.ts', 'export const value=1;');
+        const output = join(scratch, 'claims.json');
+        const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+        try {
+          for (const name of ['index.ts', 'package.json', 'node_modules/new.json']) {
+            expect(await runCollector([root, '--output', join(root, name)])).toBe(1);
+            expect(stderr).toHaveBeenLastCalledWith(
+              expect.stringContaining('must not replace a project input'),
+            );
+          }
+          expect(await runCollector([root, '--output', root])).toBe(1);
+          await write(root, 'notes.json', '{}');
+          expect(await runCollector([root, '--output', join(root, 'notes.json')])).toBe(1);
+          expect(await readFile(join(root, 'notes.json'), 'utf8')).toBe('{}');
+          expect(await runCollector(['--output', output, root])).toBe(0);
+          const first = await readFile(output, 'utf8');
+          await write(root, 'index.ts', 'export const value=2;');
+          const lock = output + '.depvitals.lock';
+          await mkdir(lock);
+          expect(await runCollector([root, '--output', output])).toBe(1);
+          expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining('output is locked'));
+          expect(await readFile(output, 'utf8')).toBe(first);
+          await rm(lock, { recursive: true });
+          expect(await runCollector([root, '--output', output])).toBe(0);
+          expect(await readFile(output, 'utf8')).not.toBe(first);
+        } finally {
+          stderr.mockRestore();
+        }
+      });
+    },
+  );
+  it(
+    'distinguishes optional and strict worker failures and accepts a local compiler',
+    { timeout: 30000 },
+    async () => {
+      await project(async (root) => {
+        await write(root, 'index.ts', 'export const value=1;');
+        const context = await createScanContext(root);
+        expect(launch.collectAutomaticEvidence(root, context, 'auto')).toBeUndefined();
+        expect(launch.collectAutomaticEvidence(root, context, 'strict')).toHaveProperty(
+          'failure',
+          expect.stringMatching(/TypeScript/u),
+        );
+        await installCompiler(root);
+        const result = await runCli(['--format', 'json'], { cwd: root, version: '0.8.6' });
+        expect(JSON.parse(result.stdout) as unknown).toMatchObject({
+          schemaVersion: 4,
+          typescriptResolution: { compiler: { version: '5.9.3' } },
+        });
+      });
+    },
+  );
 });

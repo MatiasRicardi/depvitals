@@ -55,8 +55,15 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { discoverSourceFiles, isTypeScriptSource } from '../scanner/sourceFiles.js';
+import { LegacyTooling, type LegacyNotice } from '../detectors/legacyTooling.js';
 import {
+  discoverSourceFiles,
+  isHtmlFile,
+  isSupportedFile,
+  isTypeScriptSource,
+} from '../scanner/sourceFiles.js';
+import {
+  type Token,
   collectModuleSpecifiers,
   createSourcePositioner,
   ModuleSpecifierError,
@@ -110,7 +117,11 @@ export type ScanDiagnostics = {
   readonly sourceFilesScanned: number;
   readonly nestedPackageSourceFiles: number;
   readonly notices: readonly (
-    'no-supported-sources' | 'nested-package-inputs' | 'workspace-declared' | 'tsconfig-skipped'
+    | 'no-supported-sources'
+    | 'nested-package-inputs'
+    | 'workspace-declared'
+    | 'tsconfig-skipped'
+    | LegacyNotice
   )[];
 };
 
@@ -269,6 +280,7 @@ export async function analyzeProjectDetailed(
             usage,
             context.rawManifest['workspaces'],
             context.tsconfigSkipped,
+            context.rootEntries,
           ),
         }
       : {}),
@@ -280,6 +292,7 @@ function scanDiagnostics(
   usage: CollectedUsage,
   workspaces: unknown,
   tsconfigSkipped: boolean,
+  rootEntries: readonly string[],
 ): ScanDiagnostics {
   const patterns: unknown =
     typeof workspaces === 'object' && workspaces !== null && !Array.isArray(workspaces)
@@ -294,6 +307,9 @@ function scanDiagnostics(
   if (usage.nestedPackageSourceFiles > 0) notices.push('nested-package-inputs');
   if (workspaceDeclared) notices.push('workspace-declared');
   if (tsconfigSkipped) notices.push('tsconfig-skipped');
+  if (rootEntries.includes('bower.json') || rootEntries.includes('bower_components'))
+    notices.push('bower-project');
+  notices.push(...usage.legacyNotices);
   return {
     sourceFilesScanned: usage.sourceFilesScanned,
     nestedPackageSourceFiles: usage.nestedPackageSourceFiles,
@@ -383,6 +399,7 @@ function stylePackages(language: string): string[] {
 }
 
 type CollectedUsage = {
+  readonly legacyNotices: readonly LegacyNotice[];
   readonly sourceFilesScanned: number;
   readonly nestedPackageSourceFiles: number;
   readonly sourceUsedNames: ReadonlySet<string>;
@@ -403,7 +420,10 @@ async function collectUsage(
     if (facts === undefined) evidence.set(name, [fact]);
     else facts.push(fact);
   };
+  const legacy = new LegacyTooling(manifest.declaredDependencyNames);
+  const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
   const sourceFiles = await discoverSourceFiles(manifest.root, {
+    includeToolInputs: true,
     ignorePaths,
   });
 
@@ -422,7 +442,7 @@ async function collectUsage(
   if (typescriptAliases !== undefined) {
     const aliasFiles = new Map<string, boolean>();
     for (const file of sourceFiles) {
-      if (extname(file) === '.vue') continue;
+      if (extname(file) === '.vue' || !isSupportedFile(file)) continue;
       const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
       aliasFiles.set(file, !scope.nested);
     }
@@ -439,10 +459,15 @@ async function collectUsage(
       ? undefined
       : await packageScopeForDirectory(directory, scopeByDirectory);
     const relativeFile = evidencePath(manifest.root, file);
+    if (isData(file)) {
+      if (!nodeScope?.nested)
+        legacy.readData(relativeFile, (await readContents(file)).toString('utf8'));
+      continue;
+    }
     const verifySource =
       typescriptEvidence !== undefined &&
       ((nodeScope?.nested === false && isTypeScriptSource(relativeFile)) ||
-        (typescriptEvidence.projectInputs.coverJavaScript && !isVue))
+        (typescriptEvidence.projectInputs.coverJavaScript && !isVue && isSupportedFile(file)))
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);
@@ -455,6 +480,7 @@ async function collectUsage(
       isVue,
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
+      nodeScope?.nested === false ? legacy.inspector(relativeFile) : undefined,
     );
     for (const item of occurrences ?? []) {
       const path = item.specifier.split(/[?#]/u, 1)[0] ?? '';
@@ -539,10 +565,12 @@ async function collectUsage(
     Object.keys(manifest.devDependencies),
   ]);
 
-  for (const fact of collectPackageScriptUsage(manifest.scripts, declaredCandidates)) {
+  const scripts = collectPackageScriptUsage(manifest.scripts, declaredCandidates);
+  const legacyNotices = legacy.finish(scripts.some((fact) => fact.evidence.command === 'grunt'));
+  for (const fact of scripts) {
     add(fact.packageName, fact.evidence);
   }
-  for (const fact of configFacts) {
+  for (const fact of [...configFacts, ...legacy.facts]) {
     // Config facts cannot enlarge the external inventory with undeclared packages.
     if (manifest.declaredDependencyNames.has(fact.packageName))
       add(fact.packageName, fact.evidence);
@@ -557,6 +585,7 @@ async function collectUsage(
   }
   return {
     sourceUsedNames,
+    legacyNotices,
     usedNames: new Set(evidence.keys()),
     evidence,
     sourceFilesScanned,
@@ -675,17 +704,9 @@ async function packageScopeForDirectory(
  * preserve the original error as `cause` and include the affected path, so a broken file never
  * yields a partial result or a misleading "clean" analysis.
  */
-async function readAndExtract(
-  file: string,
-  packageType: string | undefined,
-  isVue: boolean,
-  verifySource?: (bytes: Buffer) => void,
-  onStyle?: (language: string, index: number) => void,
-): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
-  let contents: string | Buffer;
-
+async function readContents(file: string, binary = false): Promise<string | Buffer> {
   try {
-    contents = await readFile(file, verifySource === undefined ? 'utf8' : null);
+    return await readFile(file, !binary ? 'utf8' : null);
   } catch (error) {
     throw new AnalysisError(
       `Could not read source file ${file}: ${messageOf(error)}`,
@@ -693,7 +714,16 @@ async function readAndExtract(
       error,
     );
   }
-
+}
+async function readAndExtract(
+  file: string,
+  packageType: string | undefined,
+  isVue: boolean,
+  verifySource?: (bytes: Buffer) => void,
+  onStyle?: (language: string, index: number) => void,
+  inspectTokens?: (tokens: readonly Token[]) => void,
+): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
+  const contents = await readContents(file, verifySource !== undefined);
   if (typeof contents !== 'string') verifySource?.(contents);
   const source = typeof contents === 'string' ? contents : contents.toString('utf8');
 
@@ -731,6 +761,7 @@ async function readAndExtract(
   try {
     if (isVue) return collectVueModuleSpecifiers(source, onStyle);
     return collectModuleSpecifiers(source, {
+      ...(inspectTokens ? { inspectTokens } : {}),
       jsx: usesJsxSyntax(file, source),
       typescript: /\.(?:[cm]?ts|tsx)$/u.test(file),
       module: sourceModuleMode(file, packageType),
