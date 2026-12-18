@@ -295,12 +295,16 @@ syncBuiltinESMExports();
 }
 
 describe('compiled argument precedence', () => {
-  it('handles standalone meta and invalid arguments before touching the target tree', () => {
-    write('package.json', '{');
-    write('depvitals.config.json', '{');
-    write('.eslintrc.json', '{');
-    const before = inputHash();
-    const guard = hook(`
+  // Each case starts the real CLI twice, so aggregate runtime varies with host load.
+  it(
+    'handles standalone meta and invalid arguments before touching the target tree',
+    { timeout: 30000 },
+    () => {
+      write('package.json', '{');
+      write('depvitals.config.json', '{');
+      write('.eslintrc.json', '{');
+      const before = inputHash();
+      const guard = hook(`
 for (const key of ['lstat', 'readdir', 'readFile']) {
   const original = fs[key];
   fs[key] = (path, ...args) => {
@@ -312,52 +316,53 @@ for (const key of ['lstat', 'readdir', 'readFile']) {
   };
 }
 `);
-    const help = repeat(['--help'], root, guard);
-    expect(help).toMatchObject({ status: 0, stderr: '' });
-    expect(help.stdout).toContain(
-      '  --format <format>    Output format: terminal or json (default: terminal)\n',
-    );
-    expect(help.stdout).toContain(
-      '  --explain <package>  Explain one exact package root (default: full scan)\n',
-    );
-    expect(repeat(['--version'], root, guard)).toEqual({
-      status: 0,
-      stderr: '',
-      stdout: version + '\n',
-    });
-
-    const bad = [
-      [['--format', 'XML', '--help'], 'Option --help must be used alone.'],
-      [
-        ['--format', 'json', '--explain', 'preload', '--version'],
-        'Option --version must be used alone.',
-      ],
-      [
-        ['--format', 'json', '--explain', 'preload/register'],
-        'Invalid value for --explain: expected an exact package root (name or @scope/name), at most 214 characters.',
-      ],
-      [['--format', 'json', '--format', 'json'], 'Option --format may be specified only once.'],
-      [
-        ['--explain', 'preload', '--explain', 'preload'],
-        'Option --explain may be specified only once.',
-      ],
-      [['--explain', '--format', 'json'], 'Option --explain requires a value.'],
-      [['--format=json'], 'Unknown option: --format=json'],
-      [['--format', 'json', '', 'why'], 'Too many arguments: expected at most one project path.'],
-      [[''], 'Invalid project path: project path must not be empty.'],
-    ] as const;
-    for (const [args, error] of bad) {
-      expect(repeat(args, root, guard)).toEqual({
-        status: 1,
-        stdout: '',
-        stderr: error + '\n' + hint,
+      const help = repeat(['--help'], root, guard);
+      expect(help).toMatchObject({ status: 0, stderr: '' });
+      expect(help.stdout).toContain(
+        '  --format <format>    Output format: terminal or json (default: terminal)\n',
+      );
+      expect(help.stdout).toContain(
+        '  --explain <package>  Explain one exact package root (default: full scan)\n',
+      );
+      expect(repeat(['--version'], root, guard)).toEqual({
+        status: 0,
+        stderr: '',
+        stdout: version + '\n',
       });
-    }
 
-    // Positive control proves that the preload intercepts filesystem operations of the actual CLI.
-    expect(run([], root, guard).stderr).toContain('unexpected target access\n');
-    expect(inputHash()).toBe(before);
-  });
+      const bad = [
+        [['--format', 'XML', '--help'], 'Option --help must be used alone.'],
+        [
+          ['--format', 'json', '--explain', 'preload', '--version'],
+          'Option --version must be used alone.',
+        ],
+        [
+          ['--format', 'json', '--explain', 'preload/register'],
+          'Invalid value for --explain: expected an exact package root (name or @scope/name), at most 214 characters.',
+        ],
+        [['--format', 'json', '--format', 'json'], 'Option --format may be specified only once.'],
+        [
+          ['--explain', 'preload', '--explain', 'preload'],
+          'Option --explain may be specified only once.',
+        ],
+        [['--explain', '--format', 'json'], 'Option --explain requires a value.'],
+        [['--format=json'], 'Unknown option: --format=json'],
+        [['--format', 'json', '', 'why'], 'Too many arguments: expected at most one project path.'],
+        [[''], 'Invalid project path: project path must not be empty.'],
+      ] as const;
+      for (const [args, error] of bad) {
+        expect(repeat(args, root, guard)).toEqual({
+          status: 1,
+          stdout: '',
+          stderr: error + '\n' + hint,
+        });
+      }
+
+      // Positive control proves that the preload intercepts filesystem operations of the actual CLI.
+      expect(run([], root, guard).stderr).toContain('unexpected target access\n');
+      expect(inputHash()).toBe(before);
+    },
+  );
 });
 
 describe('compiled operational failures in every mode', () => {
@@ -378,30 +383,35 @@ describe('compiled operational failures in every mode', () => {
     expect(inputHash()).toBe(before);
   }
 
-  it('validates root manifest, strict policy and active ESLint JSON in precedence order', () => {
-    write('package.json', '{');
-    write('depvitals.config.json', '{"ignorePaths":null}');
-    write('.eslintrc.json', '{');
-    write('index.cjs', "require('unfinished");
+  // This case starts 32 child processes across four failure states and four modes.
+  it(
+    'validates root manifest, strict policy and active ESLint JSON in precedence order',
+    { timeout: 30000 },
+    () => {
+      write('package.json', '{');
+      write('depvitals.config.json', '{"ignorePaths":null}');
+      write('.eslintrc.json', '{');
+      write('index.cjs', "require('unfinished");
 
-    assertFatal(join(root, 'package.json') + ' is not valid JSON\n');
-    write(
-      'package.json',
-      '{"devDependencies":{"preload":"1"},"scripts":{"check":"node -r preload index.cjs"}}',
-    );
-    assertFatal(
-      join(root, 'depvitals.config.json') + ' field ignorePaths must be an array of strings\n',
-    );
-    write('depvitals.config.json', '{}');
-    assertFatal(
-      '.eslintrc.json at ' +
-        join(root, '.eslintrc.json') +
-        ' is not valid JSON. DepVitals reads strict JSON only, so JavaScript-style comments inside .eslintrc.json are not supported.\n',
-    );
-    write('.eslintrc.json', '{}');
-    const prefix = 'Source file ' + join(root, 'index.cjs') + ' could not be analyzed: ';
-    assertFatal(new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[^\\n]+\\n$'));
-  });
+      assertFatal(join(root, 'package.json') + ' is not valid JSON\n');
+      write(
+        'package.json',
+        '{"devDependencies":{"preload":"1"},"scripts":{"check":"node -r preload index.cjs"}}',
+      );
+      assertFatal(
+        join(root, 'depvitals.config.json') + ' field ignorePaths must be an array of strings\n',
+      );
+      write('depvitals.config.json', '{}');
+      assertFatal(
+        '.eslintrc.json at ' +
+          join(root, '.eslintrc.json') +
+          ' is not valid JSON. DepVitals reads strict JSON only, so JavaScript-style comments inside .eslintrc.json are not supported.\n',
+      );
+      write('.eslintrc.json', '{}');
+      const prefix = 'Source file ' + join(root, 'index.cjs') + ' could not be analyzed: ';
+      assertFatal(new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[^\\n]+\\n$'));
+    },
+  );
 
   it('requires unrelated nested metadata before an apparently decidable query', () => {
     mkdirSync(join(root, 'nested'));
