@@ -41,6 +41,8 @@ function yamlSelectors(text: string): Record<string, string | string[]> {
     const scalar = !flow && !clean.trimStart().startsWith('- ');
     const body = flow ? value.slice(1, -1).trim() : value;
     const items = flow ? (body ? body.split(',') : []) : [body];
+    // Only the final separator may omit its following item.
+    if (flow && items.at(-1) === '') items.pop();
     const list = config[key];
     if (!Array.isArray(list)) return {};
     for (const item of items) {

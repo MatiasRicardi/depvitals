@@ -2053,6 +2053,15 @@ function tokenize(
       while (i < n) {
         const part = source[i];
 
+        // Keep signed decimal exponents together without absorbing subtraction after hex digits.
+        if (
+          (part === '+' || part === '-') &&
+          isNumberStart(source[i + 1] ?? '') &&
+          /^\d+(?:\.\d*)?[eE]$/u.test(source.slice(start, i))
+        ) {
+          i++;
+          continue;
+        }
         if (part === undefined || !(isIdentifierPartAt(source, i) || part === '.')) {
           break;
         }
@@ -3440,7 +3449,7 @@ function readTrivia(
           const base = start + 3 + tag.index + tag[0].indexOf('{') + 1;
           // Consume quoted literal types before looking for the next import expression.
           const imports =
-            /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\x60(?:\\.|[^\x60\\])*(?:\x60|$)|(?:^|[<|&,\s([])import\s*\(\s*(['"])([^\\'"\s]+)\1\s*\)/gu;
+            /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\x60(?:\\.|[^\x60\\])*(?:\x60|$)|(?:^|=>|[!?<|&,\s([])import\s*\(\s*(['"])([^\\'"\s]+)\1\s*\)/gu;
           for (const hit of expression.matchAll(imports)) {
             if (hit[2] && hit[1])
               docs.push({

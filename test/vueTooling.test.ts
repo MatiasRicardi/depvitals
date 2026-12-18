@@ -150,6 +150,8 @@ it.each(["'use strict';", "'first';\n'use strict'\n"])(
 it.each([
   ['extends: google\nplugins: []', 'eslint-config-google', '/extends'],
   ['extends: [google]\nplugins: [ ]', 'eslint-config-google', '/extends/0'],
+  ['extends: [google,]\nplugins: []', 'eslint-config-google', '/extends/0'],
+  ['extends: []\nplugins: [vue, ]', 'eslint-plugin-vue', '/plugins/0'],
   ['extends: []\nplugins: [vue]', 'eslint-plugin-vue', '/plugins/0'],
 ])('retains YAML locations and empty lists: %s', async (text, name, pointer) => {
   const files = { 'package.json': manifest, '.eslintrc.yaml': text };
@@ -200,3 +202,37 @@ it('uses the optional PrimeVue pin before the regular declaration', async () => 
     packages: [{ evidence: [{ detector: 'primevue' }] }],
   });
 });
+
+it('rejects empty interior YAML items', async () => {
+  const files = { 'package.json': manifest, '.eslintrc.yaml': 'extends: [google,,airbnb,]' };
+  expect(await scan(files, ['--explain', 'eslint-config-google'])).toMatchObject({
+    packages: [{ evidence: [] }],
+  });
+});
+
+it.each([
+  ['1e-3', true],
+  ['-1.5E+2', true],
+  ['1e-3 + 1', false],
+  ['1e -3', false],
+])('checks literal CommonJS exponent %s', async (value, valid) => {
+  const files = {
+    'package.json': manifest,
+    '.eslintrc.cjs': "module.exports={extends:'google',rules:{limit:" + value + '}};',
+  };
+  expect(await scan(files, ['--explain', 'eslint-config-google'])).toMatchObject({
+    packages: [{ evidence: valid ? [{ pointer: '/extends' }] : [] }],
+  });
+});
+
+it.each(['!', '?', '()=>'])(
+  'recognizes JSDoc imports after %s outside quoted literals',
+  async (prefix) => {
+    const source =
+      '/** @type {' + prefix + "import('real').T | \"" + prefix + "import('fake').T\"} */";
+    expect(await scan({ 'package.json': '{}', 'main.js': source })).toMatchObject({
+      findings: { missingDependencies: ['real'] },
+      packages: [{ evidence: [{ position: { offset: source.indexOf("'real'") } }] }],
+    });
+  },
+);
