@@ -185,6 +185,7 @@ async function runScan(
               result,
               detailed.diagnostics,
               detailed.typescriptResolution !== undefined,
+              detailed.packages,
             ),
       stderr: warning,
     };

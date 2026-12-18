@@ -24,6 +24,8 @@ export const PACKAGE_STATUSES = [
   'missing',
   'unused',
   'used',
+  'externally-used',
+  'needs-review',
   'declared',
   'unknown',
 ] as const;

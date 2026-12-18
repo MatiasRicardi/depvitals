@@ -22,6 +22,16 @@ Hints describe browser ownership and ambiguous tooling. npm status, evidence and
 query membership still refer to the npm inventory. A Bower-only query can have
 `known: false` and still include browser hints.
 
+In 0.8.8 the v3 and v4 package status enums add `externally-used` (a matching
+`bower-duplicate` hint) and `needs-review` (a competing Grunt CLI or plugin,
+a JIT option, or `grunt-alias` for an invoked alias with an unconfirmed loader).
+Both require a dependency or devDependency with empty npm evidence and empty
+underlying and visible findings. Bower ownership takes precedence over Grunt
+uncertainty. An excluded record still reports `excluded`. Counts and exit codes
+use the same three finding arrays. Update copied schemas and verifiers together
+before upgrading the CLI. Older readers with closed status enums can reject
+affected reports. The 0.8.8 verifiers also accept older unused records with hints.
+
 ## Report v4 semantic contract
 
 [Report v4](report-v4.schema.json) describes the explicit TypeScript evidence

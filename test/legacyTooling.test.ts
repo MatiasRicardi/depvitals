@@ -3,18 +3,23 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { it, expect } from 'vitest';
 
-import { runCli } from '../src/cli/runCli.js';
+import { type CliResult, runCli } from '../src/cli/runCli.js';
 
 async function scan(files: Record<string, string>, args: string[] = []): Promise<unknown> {
+  const result = await invoke(files, ['--format', 'json', ...args]);
+  return JSON.parse(result.stdout) as unknown;
+}
+
+async function invoke(files: Record<string, string>, args: string[] = []): Promise<CliResult> {
   const root = await mkdtemp(join(tmpdir(), 'depvitals-tooling-'));
   try {
     for (const [name, content] of Object.entries(files)) {
       await mkdir(dirname(join(root, name)), { recursive: true });
       await writeFile(join(root, name), content);
     }
-    const result = await runCli(['--format', 'json', ...args], { cwd: root, version: '0.8.7' });
+    const result = await runCli(args, { cwd: root, version: '0.8.8' });
     expect(result.stderr).toBe('');
-    return JSON.parse(result.stdout) as unknown;
+    return result;
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -72,7 +77,7 @@ it('distinguishes direct Grunt loads from aliases, ambiguous providers and JIT o
   expect(await scan(files, ['--diagnostics'])).toMatchObject({
     diagnostics: { notices: ['grunt-project', 'grunt-ambiguous', 'grunt-jit'] },
     findings: {
-      unusedDevDependencies: ['grunt-cli', 'grunt-contrib-uglify', 'grunt-jslint', 'jit-grunt'],
+      unusedDevDependencies: ['grunt-jslint'],
       missingDependencies: [],
     },
   });
@@ -129,7 +134,7 @@ it('keeps local task aliases separate from plugin tasks and flags command collis
   };
   expect(await scan(files, ['--diagnostics'])).toMatchObject({
     diagnostics: { notices: ['grunt-project', 'grunt-ambiguous'] },
-    findings: { unusedDevDependencies: ['grunt-cli', 'grunt-contrib-copy'] },
+    findings: { unusedDevDependencies: ['grunt-contrib-copy'] },
   });
 });
 
@@ -256,13 +261,13 @@ it('keeps npm declarations separate from case-normalized Bower assets', async ()
       "module.exports={src:['bower_components/AngularJS-Toaster/toaster.js','bower_components/highcharts-ng/index.js']}",
   };
   expect(await scan(project, ['--explain', 'angularjs-toaster'])).toMatchObject({
-    packages: [{ status: 'unused', evidence: [] }],
+    packages: [{ status: 'externally-used', evidence: [] }],
     legacyHints: [
       { reason: 'bower-duplicate', packageName: 'angularjs-toaster', file: 'grunt/uglify.js' },
     ],
   });
   expect(await scan({ ...project, 'index.js': "require('highcharts-ng')" })).toMatchObject({
-    findings: { unusedDependencies: ['angularjs-toaster'] },
+    findings: { unusedDependencies: [] },
   });
 });
 it('explains ambiguous providers and attributes aliases to the unique explicit load', async () => {
@@ -289,10 +294,130 @@ it('explains ambiguous providers and attributes aliases to the unique explicit l
   ] as const) {
     expect(await scan(project, ['--explain', name])).toMatchObject({
       legacyHints: [{ packageName: name, reason }],
-      packages: [{ status: 'unused' }],
+      packages: [{ status: 'needs-review', evidence: [], underlyingFindings: [] }],
     });
   }
   expect(await scan(project, ['--explain', 'grunt-contrib-uglify-es'])).toMatchObject({
     packages: [{ evidence: [{ file: 'Gruntfile.js' }, { file: 'grunt/aliases.yml' }] }],
   });
 });
+
+it('recognizes the guarded Angular fallback with a return, preserving other imports', async () => {
+  const guarded = wrapper
+    .replace(
+      "typeof module === 'object' && module.exports",
+      "typeof module !== 'undefined' && typeof module.exports ===\n'object'",
+    )
+    .replace('factory(root.angular)', 'return factory(root.angular)');
+  const file = 'lib/dynamic-number.js';
+  expect(await scan({ ...browser, [file]: guarded })).toMatchObject({
+    findings: { missingDependencies: [] },
+    legacyHints: [{ reason: 'bower-asset' }, { reason: 'bower-umd' }],
+  });
+  for (const source of [
+    guarded.replace("'undefined'", "'object'"),
+    guarded.replace('module.exports ===', 'other.exports ==='),
+    guarded.replace('root.angular', 'root.other'),
+    guarded + "require('angular')",
+  ]) {
+    expect(await scan({ ...browser, [file]: source })).toMatchObject({
+      findings: { missingDependencies: ['angular'] },
+    });
+  }
+});
+
+it('keeps review and browser ownership nonblocking and honors direct usage and policy', async () => {
+  const files = {
+    'package.json': JSON.stringify({
+      scripts: { build: 'grunt build' },
+      dependencies: { ui: '1' },
+      devDependencies: { grunt: '1', 'grunt-cli': '1' },
+      optionalDependencies: { style: '1' },
+    }),
+    'Gruntfile.js': 'module.exports = function(grunt) {};',
+    'bower.json': '{"dependencies":{"ui":"1","style":"1"}}',
+    'index.html':
+      '<script src="bower_components/ui/ui.js"></script><link rel="stylesheet" href="bower_components/style/style.css">',
+  };
+  const terminal = await invoke(files);
+  expect(terminal.exitCode).toBe(0);
+  expect(terminal.stdout).toContain('Externally used (Bower) (1)\n  ui');
+  expect(terminal.stdout).toContain('Needs review (Grunt) (1)\n  grunt-cli');
+  const explanation = await invoke(files, ['--explain', 'grunt-cli']);
+  expect(explanation.exitCode).toBe(0);
+  expect(explanation.stdout).toContain('Status: needs-review');
+  expect(await scan(files, ['--explain', 'style'])).toMatchObject({
+    packages: [{ status: 'declared' }],
+  });
+  expect(await scan({ ...files, 'app.js': "require('ui')" }, ['--explain', 'ui'])).toMatchObject({
+    packages: [{ status: 'used', evidence: [{ kind: 'source' }] }],
+  });
+  const ignored = { ...files, 'depvitals.config.json': '{"ignoreDependencies":["ui"]}' };
+  expect(await scan(ignored, ['--explain', 'ui'])).toMatchObject({
+    packages: [{ status: 'excluded', underlyingFindings: [], findings: [] }],
+  });
+  expect((await invoke(ignored)).stdout).not.toContain('Externally used');
+});
+
+it('flags only the explicitly invoked alias for review without a confirmed loader', async () => {
+  const files = {
+    'package.json': JSON.stringify({
+      scripts: { build: 'grunt build' },
+      devDependencies: {
+        grunt: '1',
+        'grunt-cli': '1',
+        'grunt-contrib-uglify': '1',
+        'grunt-contrib-less': '1',
+      },
+    }),
+    'grunt/aliases.yml': 'build:\n  - uglify:prod\nother: [less]',
+  };
+  expect(await scan(files)).toMatchObject({
+    findings: { unusedDevDependencies: ['grunt-contrib-less'] },
+  });
+  expect(await scan(files, ['--explain', 'grunt-contrib-uglify'])).toMatchObject({
+    packages: [{ status: 'needs-review', evidence: [] }],
+    legacyHints: [{ reason: 'grunt-alias', value: 'uglify:prod' }],
+  });
+});
+
+it('keeps unrelated JIT settings from suppressing an unused dependency', async () => {
+  const files = {
+    'package.json': '{"devDependencies":{"jit-grunt":"1","load-grunt-config":"1"}}',
+    'Gruntfile.js':
+      "const other={jitGrunt:true};require('load-grunt-config')(grunt,{nested:{jitGrunt:true}});",
+  };
+  expect(await scan(files)).toMatchObject({ findings: { unusedDevDependencies: ['jit-grunt'] } });
+});
+
+it.each([
+  ['jitGrunt: true', 'needs-review'],
+  ['a: 1, jitGrunt: true', 'needs-review'],
+  ["a: 1, 'jitGrunt': true", 'needs-review'],
+  ['custom: flag ? jitGrunt : true', 'unused'],
+  ["custom: flag ? 'jitGrunt' : true, a: 1", 'unused'],
+])('checks the JIT option key in %s', async (options, status) => {
+  const files = {
+    'package.json': '{"devDependencies":{"jit-grunt":"1","load-grunt-config":"1"}}',
+    'Gruntfile.js': "require('load-grunt-config')(grunt,{" + options + '});',
+  };
+  expect(await scan(files, ['--explain', 'jit-grunt'])).toMatchObject({
+    packages: [{ status, evidence: [] }],
+    findings: { unusedDevDependencies: status === 'unused' ? ['jit-grunt'] : [] },
+  });
+});
+
+it.each(['\n', '\r\n', ' /*\n*/ '])(
+  'keeps a missing import when a line break %j ends return',
+  async (gap) => {
+    const file = 'lib/dynamic-number.js';
+    const source = wrapper.replace(
+      'factory(root.angular)',
+      'return' + gap + 'factory(root.angular)',
+    );
+    expect(await scan({ ...browser, [file]: source }, ['--explain', 'angular'])).toMatchObject({
+      packages: [{ status: 'missing', evidence: [{ file }] }],
+      findings: { missingDependencies: ['angular'] },
+    });
+  },
+);

@@ -45,14 +45,15 @@ depvitals --version
   resolved from the invoking directory. The flag bypasses the update check.
 - Help (`-h`, `--help`) and version (`-v`, `--version`) must be used alone. They skip the project.
 
-| Invocation result                                | Exit | stdout                  | stderr                                     |
-| ------------------------------------------------ | ---: | ----------------------- | ------------------------------------------ |
-| Clean full scan                                  |    0 | Report                  | Optional fallback warning or update notice |
-| Full scan with findings                          |    1 | Report                  | Optional fallback warning or update notice |
-| Explanation for `used`, `declared` or `excluded` |    0 | One package explanation | Optional fallback warning                  |
-| Explanation for `unused`, `missing` or `unknown` |    1 | One package explanation | Optional fallback warning                  |
-| Invalid arguments or operational failure         |    1 | Empty                   | Diagnostic                                 |
-| Standalone help or version                       |    0 | Help or version         | Empty                                      |
+| Invocation result                                   | Exit | stdout                  | stderr                                     |
+| --------------------------------------------------- | ---: | ----------------------- | ------------------------------------------ |
+| Clean full scan                                     |    0 | Report                  | Optional fallback warning or update notice |
+| Full scan with findings                             |    1 | Report                  | Optional fallback warning or update notice |
+| Explanation for `used`, `declared` or `excluded`    |    0 | One package explanation | Optional fallback warning                  |
+| Explanation for `externally-used` or `needs-review` |    0 | One package explanation | Optional fallback warning                  |
+| Explanation for `unused`, `missing` or `unknown`    |    1 | One package explanation | Optional fallback warning                  |
+| Invalid arguments or operational failure            |    1 | Empty                   | Diagnostic                                 |
+| Standalone help or version                          |    0 | Help or version         | Empty                                      |
 
 Argument errors retain their precedence: a non-standalone help/version flag fails first;
 other token errors (unknown/missing/duplicate options) fail left to right, followed by too many
@@ -343,11 +344,11 @@ such as `/** @type {import('chart.js').ChartData} */` in supported sources. A ma
 can fail the scan with exit 1 and empty stdout.
 
 In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The example defaults to v0.8.7 once published.
+before publication. The example defaults to v0.8.8 once published.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.7}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.8}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
@@ -394,6 +395,9 @@ Bower spelling exactly. DepVitals looks up the corresponding lowercase npm name
 when the Bower spelling is unambiguous. For example, `--explain angularjs-toaster`
 can show `bower_components/AngularJS-Toaster/toaster.min.js`. A browser asset
 can explain a duplicate declaration even when the npm copy remains unused.
+Starting in 0.8.8, the status is `externally-used` when the package would otherwise
+be unused. A Bower declaration alone is insufficient. Check whether the npm copy
+is redundant before removing it.
 
 For root-owned JavaScript under `lib/`, `vendor/` or `vendors/`, the scanner can
 recognize a guarded UMD branch of this form.
@@ -405,6 +409,9 @@ if (typeof module === 'object' && module.exports) {
   factory(root.angular);
 }
 ```
+
+The guard may also use `typeof module !== 'undefined' && typeof module.exports === 'object'`.
+The browser arm may return the factory result directly, as in `return factory(root.angular)`.
 
 When the manifest and a JavaScript asset identify the same Bower package, the
 scanner discounts just this require for an undeclared npm name. The fallback
@@ -427,6 +434,14 @@ selects the provider. Otherwise the task remains ambiguous. Use `--explain`
 to inspect command, task and JIT hints for each affected package. The command `grunt`
 prefers a declared `grunt` over `grunt-cli`. The loader can supply its own
 `jit-grunt`, so `jitGrunt: true` alone does not credit a direct dependency.
+In 0.8.8, the competing CLI in a project with a root Gruntfile or a matched task alias, unresolved task providers and the possible JIT
+dependency receive `needs-review` when they lack direct evidence. Without a
+recognized loader, a literal script such as `grunt build` matching the `build`
+alias also flags its declared task providers for review. Other aliases remain
+inactive. Explicit npm evidence takes priority over both informational statuses.
+Neither status adds a finding. Peer and optional declarations alone remain
+outside unused checks. Dependency exclusions still take precedence.
+
 These static hints respect discovery exclusions and package boundaries. Dynamic
 expressions, custom task directories and general YAML evaluation are outside this support.
 

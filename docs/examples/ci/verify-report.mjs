@@ -72,6 +72,22 @@ function verifySchema(report) {
   if (!validate(report)) throw new Error('Expected a valid DepVitals v3 report.');
 }
 
+function taskOwners(task) {
+  return ['copy', 'less', 'watch', 'connect', 'uglify'].includes(task)
+    ? ['grunt-contrib-' + task, ...(task === 'uglify' ? ['grunt-contrib-uglify-es'] : [])]
+    : [
+          'filerev',
+          'filerev_replace',
+          'jslint',
+          'jsonlint',
+          'processhtml',
+          'svg_sprite',
+          'webfont',
+        ].includes(task)
+      ? ['grunt-' + task.replaceAll('_', '-')]
+      : [];
+}
+
 function verifyEvidenceOwnership(pkg) {
   const declared = pkg.declaredIn.length > 0;
   const acceptsScriptEvidence =
@@ -101,19 +117,7 @@ function verifyEvidenceOwnership(pkg) {
         if (buildFile && /^\/loadNpmTasks\/(?:0|[1-9]\d*)$/u.test(pointer) && value === pkg.name)
           continue;
         const task = value.split(':', 1)[0];
-        const owners = ['copy', 'less', 'watch', 'connect', 'uglify'].includes(task)
-          ? ['grunt-contrib-' + task, ...(task === 'uglify' ? ['grunt-contrib-uglify-es'] : [])]
-          : [
-                'filerev',
-                'filerev_replace',
-                'jslint',
-                'jsonlint',
-                'processhtml',
-                'svg_sprite',
-                'webfont',
-              ].includes(task)
-            ? ['grunt-' + task.replaceAll('_', '-')]
-            : [];
+        const owners = taskOwners(task);
         if (
           /^grunt\/aliases\.ya?ml$/u.test(file) &&
           /^\/task\/(?:0|[1-9]\d*)\/(?:0|[1-9]\d*)$/u.test(pointer) &&
@@ -165,7 +169,55 @@ function verifyEvidenceOwnership(pkg) {
   }
 }
 
+// Older scans can carry the same hints while still reporting unused findings.
+function informationalStatuses(report) {
+  const statuses = new Map();
+  const command = report.packages.some(
+    (pkg) =>
+      ['grunt', 'grunt-cli'].includes(pkg.name) &&
+      pkg.evidence.some((e) => e.kind === 'script' && e.command === 'grunt'),
+  );
+  const declared = new Set(report.packages.filter((p) => p.declaredIn.length).map((p) => p.name));
+  for (const { packageName: name, reason, file, value } of report.legacyHints ?? []) {
+    const build = /^(?:gruntfile|grunt\/.+)\.[cm]?js$/iu.test(file);
+    if (reason === 'bower-duplicate' && (build || /\.html?$/iu.test(file))) {
+      const path = value
+        .split(/[?#]/u, 1)[0]
+        .replace(/^(?:\/|(?:\.\.?\/)*)bower_components\//u, '');
+      if (
+        path !== value.split(/[?#]/u, 1)[0] &&
+        path.toLowerCase().startsWith(name + '/') &&
+        path.split('/').every((part) => part && part !== '.' && part !== '..')
+      )
+        statuses.set(name, 'externally-used');
+    } else if (
+      !statuses.has(name) &&
+      ((reason === 'grunt-command' &&
+        command &&
+        file === 'package.json' &&
+        value === 'grunt' &&
+        name === 'grunt-cli' &&
+        declared.has('grunt')) ||
+        (reason === 'grunt-jit' && build && value === 'jitGrunt' && name === 'jit-grunt') ||
+        (reason === 'grunt-alias' &&
+          command &&
+          /^grunt\/aliases\.ya?ml$/u.test(file) &&
+          /^[\w-]+(?::[\w.-]+)*$/u.test(value) &&
+          taskOwners(value.split(':')[0]).includes(name)) ||
+        (reason === 'grunt-task' &&
+          /^grunt\/aliases\.ya?ml$/u.test(file) &&
+          /^uglify(?::[\w.-]+)*$/u.test(value) &&
+          ['grunt-contrib-uglify', 'grunt-contrib-uglify-es'].includes(name) &&
+          declared.has('grunt-contrib-uglify') &&
+          declared.has('grunt-contrib-uglify-es')))
+    )
+      statuses.set(name, 'needs-review');
+  }
+  return statuses;
+}
+
 function verifyPackageFindings(report) {
+  const informational = informationalStatuses(report);
   const remaining = new Map(categories.map((key) => [key, new Set(report.findings[key])]));
   for (const [key, names] of remaining) {
     if (names.size !== report.counts[key]) throw new Error('Invalid findings or counts.');
@@ -196,7 +248,13 @@ function verifyPackageFindings(report) {
     if (pkg.declaredIn.length === 0 && pkg.evidence.some(({ kind }) => kind === 'source')) {
       expectedUnderlying.push('missingDependencies');
     }
-    if (pkg.evidence.length === 0) {
+    const info =
+      pkg.evidence.length === 0 &&
+      pkg.underlyingFindings.length === 0 &&
+      pkg.declaredIn.some((group) => group === 'dependencies' || group === 'devDependencies')
+        ? informational.get(pkg.name)
+        : undefined;
+    if (pkg.evidence.length === 0 && !info) {
       if (pkg.declaredIn.includes('dependencies')) expectedUnderlying.push('unusedDependencies');
       if (pkg.declaredIn.includes('devDependencies'))
         expectedUnderlying.push('unusedDevDependencies');
@@ -215,7 +273,7 @@ function verifyPackageFindings(report) {
           ? 'unused'
           : pkg.evidence.length > 0
             ? 'used'
-            : 'declared';
+            : (info ?? 'declared');
     if (pkg.status !== expectedStatus) throw new Error('Package status disagrees with findings.');
     verifyEvidenceOwnership(pkg);
   }
