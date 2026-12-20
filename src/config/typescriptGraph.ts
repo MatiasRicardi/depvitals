@@ -116,7 +116,12 @@ function settings(
         key,
         strings(value).map((path) => local(directory, path)),
       );
-    } else if (key === 'baseUrl' || key === 'outDir' || key === 'declarationDir') {
+    } else if (
+      key === 'baseUrl' ||
+      key === 'rootDir' ||
+      key === 'outDir' ||
+      key === 'declarationDir'
+    ) {
       if (typeof value !== 'string') throw new InputError('invalid');
       options.set(key, local(directory, value || '.'));
     } else options.set(key, value);

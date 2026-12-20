@@ -1288,3 +1288,68 @@ describe('staged v2 project graph', () => {
     });
   }, 30000);
 });
+
+describe('staged v2 nested project inputs', () => {
+  it('resolves a nested rootDir and binds listed JSON without granting source credit', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(root, 'tsconfig.json', '{"files":[],"references":[{"path":"app"}]}');
+      await write(
+        root,
+        'app/tsconfig.json',
+        JSON.stringify({
+          compilerOptions: { module: 'commonjs', rootDir: './src', resolveJsonModule: true },
+          files: ['src/main.ts', 'src/data.json', 'src/data.json', 'src/a.ts'],
+        }),
+      );
+      await write(
+        root,
+        'app/src/main.ts',
+        'import data = require("./data.json"); export const n = data.n;',
+      );
+      await write(root, 'app/src/a.ts', 'export const a = 1;');
+      await write(root, 'app/src/data.json', '{"n":1}');
+      const { text, verifySources } = await collectGraphEvidence(root);
+      await verifySources();
+      const artifact = parseGraphEvidence(Buffer.from(text));
+      expect(artifact.projects[0]?.files).toEqual([
+        'app/src/a.ts',
+        'app/src/data.json',
+        'app/src/main.ts',
+      ]);
+      expect(artifact.claims).toEqual([]);
+      const output = join(scratch, 'artifact.json');
+      await writeFile(output, text);
+      const bound = await readBoundTypeScriptEvidence(root, output, undefined, 2);
+      expect(bound.artifact).toEqual(artifact);
+      await write(root, 'app/src/data.json', '{"n":2}');
+      await expect(verifySources()).rejects.toThrow('changed during collection');
+      await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
+    });
+  }, 30000);
+
+  it('rejects missing, ignored, nested and disabled JSON roots', async () => {
+    await project(async (root) => {
+      await write(root, 'main.ts', 'export {};');
+      await write(root, 'depvitals.config.json', '{"ignorePaths":["ignored.json"]}');
+      await write(root, 'child/package.json', '{}');
+      for (const name of ['ignored.json', 'child/data.json', 'data.json'])
+        await write(root, name, '{}');
+      for (const name of ['missing.json', 'ignored.json', 'child/data.json', 'data.json']) {
+        await write(
+          root,
+          'tsconfig.json',
+          JSON.stringify({
+            compilerOptions: { module: 'commonjs', resolveJsonModule: name !== 'data.json' },
+            files: ['main.ts', name],
+          }),
+        );
+        await expect(readTypeScriptInputs(root, undefined, undefined, false, true)).rejects.toThrow(
+          'outside the collector fingerprint',
+        );
+      }
+    });
+  });
+});

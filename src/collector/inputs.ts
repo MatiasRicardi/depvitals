@@ -222,6 +222,7 @@ export async function readTypeScriptInputs(
   const coveredSources: string[] = [];
   const evidenceFiles = new Set<string>();
   const ownedFiles = new Set<string>();
+  const jsonInputs = new Set<string>();
   const components = new Map<string, Buffer>();
   const includeJsonInputs =
     graphMode || (rootConfig.kind === 'usable' && rootConfig.resolveJsonModule === true);
@@ -235,6 +236,7 @@ export async function readTypeScriptInputs(
         throw new TypeScriptInputError(`JSON input changed during discovery: ${file}`);
       }
       if (artifact) evidenceFiles.add(file);
+      else if (graphMode) jsonInputs.add(file);
       fileDigests.set(file, digest);
       continue;
     }
@@ -269,6 +271,10 @@ export async function readTypeScriptInputs(
         rootBytes,
         ownedFiles,
         components,
+        async (name) => {
+          const file = join(project, name);
+          return jsonInputs.has(file) && (await belongsToRoot(dirname(file)));
+        },
         (name, bytes) => {
           const path = join(project, name);
           const digest = sha256(bytes);

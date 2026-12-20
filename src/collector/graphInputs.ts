@@ -33,6 +33,7 @@ export async function graphSnapshot(
   rootBytes: Buffer,
   owned: Set<string>,
   components: Map<string, Buffer>,
+  isOwnedJson: (name: string) => Promise<boolean>,
   capture: (file: string, bytes: Buffer) => void,
 ): Promise<GraphSnapshot> {
   const root = manifest.root;
@@ -70,12 +71,20 @@ export async function graphSnapshot(
   for (const project of graph.projects) {
     if (project.unresolvedBases.length)
       throw new InvalidEvidenceData('Unsupported external compiler base in ' + project.file);
-    for (const name of project.files ?? [])
-      if (!owned.has(name))
-        throw new InvalidEvidenceData(
-          'Configured source outside the collector fingerprint: ' + name,
-        );
     const files: string[] = [];
+    // Explicit JSON roots belong to the Program but never to the claim inventory.
+    for (const name of new Set(project.files)) {
+      if (owned.has(name)) continue;
+      if (
+        name.endsWith('.json') &&
+        project.options['resolveJsonModule'] === true &&
+        (await isOwnedJson(name))
+      ) {
+        files.push(name);
+        continue;
+      }
+      throw new InvalidEvidenceData('Configured source outside the collector fingerprint: ' + name);
+    }
     members.set(project.file, files);
     projects.push({
       config: project.file,
@@ -120,6 +129,7 @@ export async function graphSnapshot(
     if (component || (isTypeScriptSource(file) && !isTypeScriptDeclaration(file)))
       selected.set(file, membership.selected.file);
   }
+  for (const files of members.values()) files.sort(compareStrings);
   if (!projects.some((row) => row.files.length))
     throw new InvalidEvidenceData('TypeScript graph selected no source files');
   return { config: primary, projects, spans, configs: graph.configs, selected, virtual };
