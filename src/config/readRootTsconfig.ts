@@ -134,13 +134,18 @@ function readAliases(options: Record<string, unknown>): TypeScriptAliases | unde
 
   const baseUrl = options['baseUrl'];
   const rawPaths = options['paths'];
-  if (
-    (baseUrl !== undefined && typeof baseUrl !== 'string') ||
-    (rawPaths !== undefined && !isObject(rawPaths))
-  )
-    return undefined;
+  if (baseUrl !== undefined && typeof baseUrl !== 'string') return undefined;
   if (baseUrl === undefined && rawPaths === undefined) return undefined;
 
+  const paths = readAliasPaths(rawPaths);
+  if (!paths) return undefined;
+  return { ...(baseUrl === undefined ? {} : { baseUrl }), paths };
+}
+
+export function readAliasPaths(
+  rawPaths: unknown,
+): ReadonlyMap<string, readonly string[]> | undefined {
+  if (rawPaths !== undefined && !isObject(rawPaths)) return undefined;
   const paths = new Map<string, readonly string[]>();
   for (const [pattern, targets] of Object.entries(rawPaths ?? {})) {
     if (
@@ -151,7 +156,7 @@ function readAliases(options: Record<string, unknown>): TypeScriptAliases | unde
       return undefined;
     paths.set(pattern, targets);
   }
-  return { ...(baseUrl === undefined ? {} : { baseUrl }), paths };
+  return paths;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
