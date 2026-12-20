@@ -26,6 +26,7 @@ import {
   collectTypescriptConfigUsage,
   collectTypescriptTypeUsage,
 } from '../detectors/typescriptConfig.js';
+import { readTypeScriptGraph, type TypeScriptGraph } from '../config/typescriptGraph.js';
 import { loadProjectManifestData, type ProjectManifest } from '../scanner/projectManifest.js';
 import { collectNodemonExecUsage } from '../scanner/scriptUsage.js';
 import type { BoundTypeScriptEvidence } from '../scanner/typescriptEvidence.js';
@@ -36,6 +37,7 @@ export type ScanContext = {
   readonly rawManifest: Readonly<Record<string, unknown>>;
   readonly config: ProjectConfig;
   readonly frameworkInputs: FrameworkInputs;
+  readonly typescriptGraph: TypeScriptGraph;
   readonly rootEntries: readonly string[];
   readonly eslintPrecedence: LegacyEslintPrecedence;
   readonly jestConfigBarrier: boolean;
@@ -138,6 +140,7 @@ export async function createScanContext(
     config,
     rootEntries,
     frameworkInputs,
+    typescriptGraph: await readTypeScriptGraph(frameworkInputs, rootEntries, config.ignorePaths),
     eslintPrecedence,
     jestConfigBarrier,
     tsconfigSkipped: tsconfig.kind === 'skipped',

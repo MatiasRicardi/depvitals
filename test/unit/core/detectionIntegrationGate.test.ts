@@ -535,6 +535,8 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'config/readConfigFile.ts',
       'config/readProjectConfig.ts',
       'config/readRootTsconfig.ts',
+      'config/typescriptGraph.ts',
+      'config/typescriptMembership.ts',
       'core/analyzeProject.ts',
       'core/evidence.ts',
       'core/scanContext.ts',

@@ -91,10 +91,10 @@ function workspace(doc: Record<string, unknown>): Selected['targets'] {
   return selected;
 }
 
-function compilerOptions(doc: Record<string, unknown>): void {
+export function validateCompilerOptions(doc: Record<string, unknown>): void {
   if (!('compilerOptions' in doc)) return;
   const options = record(doc['compilerOptions']);
-  if (!('paths' in options)) return;
+  if (!('paths' in options) || options['paths'] === null) return;
   const targets = Object.values(record(options['paths']));
   if (targets.length > 128) throw new InputError('limit');
   for (const paths of targets) {
@@ -128,7 +128,7 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
     return { family, file, ...parsed, targets: new Map() };
   }
   const document = readFrameworkJson(source.replace(/^\uFEFF/u, ''));
-  if (family === 'typescript') compilerOptions(document);
+  if (family === 'typescript') validateCompilerOptions(document);
   const targets =
     family === 'angular' ? workspace(document) : new Map<string, Record<string, unknown>>();
   return { family, file, document, targets, calls: [], offsets: new Map() };
