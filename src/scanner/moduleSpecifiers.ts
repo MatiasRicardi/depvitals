@@ -3415,7 +3415,7 @@ function skipTrivia(source: string, start: number, n: number): number {
   return readTrivia(source, start, n).end;
 }
 
-function readTrivia(
+export function readTrivia(
   source: string,
   start: number,
   n: number,
@@ -5541,7 +5541,7 @@ function skipRegexFlags(source: string, i: number): number {
  *
  * @throws {ModuleSpecifierError} on an unterminated string or a malformed escape sequence.
  */
-function readString(source: string, start: number): { value: string; next: number } {
+export function readString(source: string, start: number): { value: string; next: number } {
   const quote = source[start];
   const n = source.length;
   let i = start + 1;

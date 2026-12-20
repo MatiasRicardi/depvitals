@@ -1,0 +1,234 @@
+import { jsonPointer } from '../core/evidence.js';
+import { readString, readTrivia } from '../scanner/moduleSpecifiers.js';
+import { InputError } from './inputError.js';
+
+type Binding = { specifier: string; imported: string; importOffset: number };
+export type PluginCall = Binding & {
+  local: string;
+  offset: number;
+  pointer: string;
+  options: Readonly<Record<string, unknown>>;
+};
+
+const plugins = new Set([
+  '@vitejs/plugin-react',
+  '@vitejs/plugin-react-swc',
+  '@vitejs/plugin-vue',
+  '@vitejs/plugin-vue-jsx',
+  'unplugin-vue-components/vite',
+  'unplugin-auto-import/vite',
+]);
+
+/**
+ * Consume the entire module, including statement boundaries. A successful parse
+ * has one export and no places where an import could be shadowed or reassigned.
+ * The calls table is separate from literal values so data cannot impersonate a call.
+ */
+export function readLiteralConfig(
+  source: string,
+  vite: boolean,
+): {
+  document: Record<string, unknown>;
+  calls: readonly PluginCall[];
+  offsets: ReadonlyMap<string, number>;
+} {
+  const imports = new Map<string, Binding>();
+  const calls: PluginCall[] = [];
+  const offsets = new Map<string, number>();
+  const word = /[a-zA-Z_$][\w$]*/y;
+  const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  // Limit expanded provenance too. A long ancestor key may occur in many pointers.
+  let pointerBudget = 4 * 1024 * 1024;
+  let cursor = 0;
+  let lineBreak = false;
+  function advance(end: number): void {
+    const trivia = readTrivia(source, end, source.length);
+    cursor = trivia.end;
+    lineBreak = trivia.lineBreak;
+  }
+  function take(text: string): boolean {
+    if (!source.startsWith(text, cursor)) return false;
+    if (/^\w/.test(text) && /[\w$]/.test(source[cursor + text.length] ?? '')) return false;
+    advance(cursor + text.length);
+    return true;
+  }
+  function expect(text: string): void {
+    if (!take(text)) throw new InputError('unsupported');
+  }
+  function match(pattern: RegExp): string {
+    pattern.lastIndex = cursor;
+    const result = pattern.exec(source);
+    if (!result) throw new InputError('unsupported');
+    advance(pattern.lastIndex);
+    return result[0];
+  }
+  function quoted(): boolean {
+    return source[cursor] === "'" || source[cursor] === '"';
+  }
+  function string(): string {
+    if (!quoted()) throw new InputError('unsupported');
+    const result = readString(source, cursor);
+    advance(result.next);
+    return result.value;
+  }
+  function endStatement(): void {
+    if (!take(';') && !lineBreak && cursor !== source.length) throw new InputError('invalid');
+  }
+
+  function importClause(): void {
+    const bindings = new Map<string, string>();
+    function bind(local: string, imported: string): void {
+      if (imports.has(local) || bindings.has(local)) throw new InputError('ambiguous');
+      bindings.set(local, imported);
+    }
+    if (!quoted()) {
+      if (source[cursor] !== '{') {
+        bind(match(word), 'default');
+        if (source[cursor] === '{') throw new InputError('invalid');
+        if (take(',') && source[cursor] !== '{') throw new InputError('unsupported');
+      }
+      if (take('{')) {
+        while (!take('}')) {
+          const name = match(word);
+          bind(take('as') ? match(word) : name, name);
+          if (!take(',')) {
+            expect('}');
+            break;
+          }
+        }
+      }
+      expect('from');
+    }
+    const importOffset = cursor;
+    const specifier = string();
+    for (const [local, imported] of bindings)
+      imports.set(local, { specifier, imported, importOffset });
+    endStatement();
+  }
+
+  function object(path: string[], depth: number): Record<string, unknown> {
+    if (depth > 16) throw new InputError('limit');
+    expect('{');
+    const entries = new Map<string, unknown>();
+    while (!take('}')) {
+      const key = quoted() ? string() : match(word);
+      if (entries.has(key)) throw new InputError('ambiguous');
+      if (key === '__proto__') throw new InputError('unsafe');
+      expect(':');
+      entries.set(key, value([...path, key], depth + 1));
+      if (!take(',')) {
+        expect('}');
+        break;
+      }
+    }
+    return Object.fromEntries(entries);
+  }
+
+  function call(path: string[], depth: number): null {
+    const offset = cursor;
+    const local = match(word);
+    const binding = imports.get(local);
+    const resolver = path.length === 4 && path[2] === 'resolvers';
+    if (!binding || !vite || path[0] !== 'plugins') throw new InputError('unsupported');
+    if (resolver) {
+      if (
+        binding.specifier !== 'unplugin-vue-components/resolvers' ||
+        binding.imported !== 'ElementPlusResolver'
+      )
+        throw new InputError('unsupported');
+    } else if (
+      path.length !== 2 ||
+      binding.imported !== 'default' ||
+      !plugins.has(binding.specifier)
+    )
+      throw new InputError('unsupported');
+    expect('(');
+    const before = calls.length;
+    const options = take(')') ? {} : argumentsObject(path, depth);
+    if (calls.length !== before) {
+      const resolvers = options['resolvers'];
+      if (
+        binding.specifier !== 'unplugin-vue-components/vite' ||
+        !Array.isArray(resolvers) ||
+        resolvers.length !== calls.length - before
+      )
+        throw new InputError('unsupported');
+      if (resolvers.length > 1) throw new InputError('ambiguous');
+    }
+    const pointer = jsonPointer(...path);
+    calls.push({ ...binding, local, offset, pointer, options });
+    return null;
+  }
+
+  function argumentsObject(path: string[], depth: number): Record<string, unknown> {
+    const options = object(path, depth + 1);
+    take(',');
+    expect(')');
+    return options;
+  }
+
+  function value(path: string[], depth: number): unknown {
+    const pointer = jsonPointer(...path);
+    pointerBudget -= pointer.length;
+    if (pointerBudget < 0) throw new InputError('limit');
+    offsets.set(pointer, cursor);
+    if (quoted()) return string();
+    if (take('true')) return true;
+    if (take('false')) return false;
+    if (take('null')) return null;
+    if (source[cursor] === '{') return object(path, depth);
+    if (take('[')) {
+      if (depth > 16) throw new InputError('limit');
+      const items: unknown[] = [];
+      while (!take(']')) {
+        items.push(value([...path, String(items.length)], depth + 1));
+        if (!take(',')) {
+          expect(']');
+          break;
+        }
+      }
+      return items;
+    }
+    if (/[-0-9]/.test(source[cursor] ?? '')) {
+      const result = Number(match(number));
+      if (!Number.isFinite(result)) throw new InputError('invalid');
+      return result;
+    }
+    return call(path, depth);
+  }
+
+  function config(): Record<string, unknown> {
+    if (source[cursor] === '{') return object([], 1);
+    const wrapper = imports.get(match(word));
+    if (!vite || wrapper?.specifier !== 'vite' || wrapper.imported !== 'defineConfig')
+      throw new InputError('unsupported');
+    expect('(');
+    return argumentsObject([], 0);
+  }
+  advance(0);
+  while (take('import')) importClause();
+  let document: Record<string, unknown>;
+  if (take('const')) {
+    const name = match(word);
+    if (imports.has(name)) throw new InputError('ambiguous');
+    expect('=');
+    document = config();
+    endStatement();
+    expect('export');
+    expect('default');
+    expect(name);
+  } else if (take('export')) {
+    expect('default');
+    document = config();
+  } else {
+    if (imports.has('module')) throw new InputError('ambiguous');
+    expect('module');
+    expect('.');
+    expect('exports');
+    expect('=');
+    document = object([], 1);
+  }
+  take(';');
+  if (cursor !== source.length) throw new InputError('unsupported');
+  return { document, calls: calls.sort((a, b) => a.offset - b.offset), offsets };
+}
