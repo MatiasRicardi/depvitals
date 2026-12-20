@@ -532,6 +532,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'config/inputError.ts',
       'config/literalConfig.ts',
       'config/projectConfigError.ts',
+      'config/readConfigFile.ts',
       'config/readProjectConfig.ts',
       'config/readRootTsconfig.ts',
       'core/analyzeProject.ts',

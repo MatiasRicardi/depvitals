@@ -253,3 +253,35 @@ it('retains a valid TS root over jsconfig and does not promote inactive imports'
   expect(selected.map((input) => input.file)).toEqual(['tsconfig.json', 'vite.config.js']);
   expect(selected[1]?.calls).toEqual([]);
 });
+
+it.each([
+  "import function from '@vitejs/plugin-react'; export default {plugins:[function()]}",
+  "import default from '@vitejs/plugin-react'; export default {plugins:[default()]}",
+  "import {default as await} from '@vitejs/plugin-react'; export default {plugins:[await()]}",
+  "import {yield} from 'other'; export default {}",
+  'const default = {}; export default default',
+  'const arguments = {}; export default arguments',
+  'const eval = {}; export default eval',
+  'const implements = {}; export default implements',
+  "import r from '\\100vitejs/plugin-react'; export default {plugins:[r()]}",
+  "export default {value:'\\08'}",
+  "export default {value:'\\9'}",
+  "export default {value:'\\01'}",
+])('rejects invalid module syntax in %s', async (source) => {
+  await put('vite.config.js', source);
+  expect((await createScanContext(root)).frameworkInputs).toEqual({
+    root,
+    selected: [],
+    skipped: [{ file: 'vite.config.js', reason: 'invalid' }],
+  });
+});
+
+it('allows reserved property and export names, null escapes and literal backslashes', async () => {
+  await put(
+    'vite.config.js',
+    "import {default as react} from '@vitejs/plugin-react'; const cfg={default:true, function:'\\0', path:'\\\\123', plugins:[react()]}; export default cfg",
+  );
+  const input = (await createScanContext(root)).frameworkInputs.selected[0];
+  expect(input?.document).toMatchObject({ default: true, function: '\0', path: '\\123' });
+  expect(input?.calls).toHaveLength(1);
+});

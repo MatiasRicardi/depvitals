@@ -10,6 +10,19 @@ export type PluginCall = Binding & {
   options: Readonly<Record<string, unknown>>;
 };
 
+// Module bindings are strict, including await, eval and arguments. Property
+// keys and the imported side of a named alias are IdentifierNames instead.
+const forbiddenBindings = new Set(
+  `arguments await break case catch class const continue debugger default delete do else enum
+   eval export extends false finally for function if implements import in instanceof interface
+   let new null package private protected public return static super switch this throw true try
+   typeof var void while with yield`.split(/\s+/u),
+);
+
+function checkBinding(name: string): void {
+  if (forbiddenBindings.has(name)) throw new InputError('invalid');
+}
+
 const plugins = new Set([
   '@vitejs/plugin-react',
   '@vitejs/plugin-react-swc',
@@ -67,7 +80,7 @@ export function readLiteralConfig(
   }
   function string(): string {
     if (!quoted()) throw new InputError('unsupported');
-    const result = readString(source, cursor);
+    const result = readString(source, cursor, 'module');
     advance(result.next);
     return result.value;
   }
@@ -78,6 +91,7 @@ export function readLiteralConfig(
   function importClause(): void {
     const bindings = new Map<string, string>();
     function bind(local: string, imported: string): void {
+      checkBinding(local);
       if (imports.has(local) || bindings.has(local)) throw new InputError('ambiguous');
       bindings.set(local, imported);
     }
@@ -210,6 +224,7 @@ export function readLiteralConfig(
   let document: Record<string, unknown>;
   if (take('const')) {
     const name = match(word);
+    checkBinding(name);
     if (imports.has(name)) throw new InputError('ambiguous');
     expect('=');
     document = config();

@@ -1,7 +1,7 @@
 /** Internal input reader for the canonical tsconfig in the selected scan root. */
-import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { InputError } from './inputError.js';
+import { readConfigFile } from './readConfigFile.js';
 
 export type TypeScriptAliases = {
   readonly baseUrl?: string;
@@ -42,11 +42,13 @@ export async function readRootTsconfigSnapshot(
   if (!rootEntries.includes(ROOT_TSCONFIG_FILENAME)) return { config: { kind: 'absent' } };
   const path = join(root, ROOT_TSCONFIG_FILENAME);
   try {
-    if (!(await lstat(path)).isFile()) return { config: { kind: 'skipped' }, unsafe: true };
-    const bytes = await readFile(path);
+    const bytes = await readConfigFile(path);
     return { config: parseRootTsconfig(bytes), bytes };
-  } catch {
-    return { config: { kind: 'skipped' } };
+  } catch (error) {
+    return {
+      config: { kind: 'skipped' },
+      unsafe: error instanceof InputError && error.reason === 'unsafe',
+    };
   }
 }
 

@@ -4,12 +4,18 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { readCompilerConfig } from '../../../src/collector/inputs.js';
 import { readRootTsconfig } from '../../../src/config/readRootTsconfig.js';
 import { createScanContext } from '../../../src/core/scanContext.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
-  return { ...actual, lstat: vi.fn(actual.lstat), readFile: vi.fn(actual.readFile) };
+  return {
+    ...actual,
+    lstat: vi.fn(actual.lstat),
+    open: vi.fn(actual.open),
+    readFile: vi.fn(actual.readFile),
+  };
 });
 
 let root: string;
@@ -35,7 +41,7 @@ describe('readRootTsconfig', () => {
 
     expect(await readRootTsconfig(root, await fs.readdir(root))).toEqual({ kind: 'absent' });
     expect(fs.lstat).not.toHaveBeenCalled();
-    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(fs.open).not.toHaveBeenCalled();
   });
 
   it('uses the existing scan context root snapshot and reads the selected file once', async () => {
@@ -48,12 +54,13 @@ describe('readRootTsconfig', () => {
     );
     const context = await createScanContext(root);
 
-    expect(vi.mocked(fs.readFile).mock.calls.filter(([path]) => path === config)).toEqual([
-      [config],
+    expect(vi.mocked(fs.open).mock.calls.filter(([path]) => path === config)).toEqual([
+      [config, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK],
     ]);
     expect(
-      vi.mocked(fs.readFile).mock.calls.some(([path]) => path === join(root, 'secondary.json')),
+      vi.mocked(fs.open).mock.calls.some(([path]) => path === join(root, 'secondary.json')),
     ).toBe(false);
+    expect(vi.mocked(fs.readFile).mock.calls.map(([path]) => path)).not.toContain(config);
     expect(context.tsconfigSkipped).toBe(false);
     expect(context.configEvidence).toEqual([
       {
@@ -74,7 +81,11 @@ describe('readRootTsconfig', () => {
       types: ['node'],
     });
     expect(fs.lstat).toHaveBeenCalledExactlyOnceWith(config);
-    expect(vi.mocked(fs.readFile).mock.calls).toEqual([[config]]);
+    expect(fs.open).toHaveBeenCalledExactlyOnceWith(
+      config,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+    expect(fs.readFile).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -262,21 +273,25 @@ describe('readRootTsconfig', () => {
   it('skips a present non-regular entry without reading it', async () => {
     await fs.mkdir(config);
     expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({ kind: 'skipped' });
-    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(fs.open).not.toHaveBeenCalled();
   });
 
   it('skips a file selected in the snapshot that has since vanished', async () => {
     expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({ kind: 'skipped' });
-    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(fs.open).not.toHaveBeenCalled();
   });
 
   it('skips an unreadable regular file after selection', async () => {
     await fs.writeFile(config, '{}');
-    vi.mocked(fs.readFile).mockRejectedValueOnce(
+    vi.mocked(fs.open).mockRejectedValueOnce(
       Object.assign(new Error('denied'), { code: 'EACCES' }),
     );
     expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({ kind: 'skipped' });
-    expect(vi.mocked(fs.readFile).mock.calls).toEqual([[config]]);
+    expect(fs.open).toHaveBeenCalledExactlyOnceWith(
+      config,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+    expect(fs.readFile).not.toHaveBeenCalled();
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -286,7 +301,51 @@ describe('readRootTsconfig', () => {
       await fs.writeFile(target, '{"extends":"linked"}');
       await fs.symlink(target, config);
       expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({ kind: 'skipped' });
-      expect(fs.readFile).not.toHaveBeenCalled();
+      expect(fs.open).not.toHaveBeenCalled();
     },
   );
 });
+
+it.each(['static', 'collector'])(
+  'rejects a different regular file opened after selection (%s)',
+  async (route) => {
+    await fs.writeFile(config, '{}');
+    const actual = await vi.importActual<typeof fs>('node:fs/promises');
+    vi.mocked(fs.open).mockImplementationOnce(async (path, flags) => {
+      await fs.rename(config, join(root, 'original.json'));
+      await fs.writeFile(config, '{"extends":"replacement"}');
+      return actual.open(path, flags);
+    });
+    if (route === 'static') {
+      await fs.writeFile(join(root, 'package.json'), '{}');
+      const context = await createScanContext(root);
+      expect(context.tsconfigSkipped).toBe(true);
+      expect(context.frameworkInputs.selected).toEqual([]);
+      expect(context.frameworkInputs.skipped).toEqual([
+        { file: 'tsconfig.json', reason: 'unsafe' },
+      ]);
+    } else {
+      await expect(readCompilerConfig(root)).rejects.toThrow('regular root tsconfig.json');
+    }
+  },
+);
+
+it.skipIf(process.platform === 'win32').each(['static', 'collector'])(
+  'rejects a symlink swapped in just before open (%s)',
+  async (route) => {
+    await fs.writeFile(config, '{}');
+    const actual = await vi.importActual<typeof fs>('node:fs/promises');
+    vi.mocked(fs.open).mockImplementationOnce(async (path, flags) => {
+      const original = join(root, 'original.json');
+      await fs.rename(config, original);
+      // A link to the original inode would pass an identity-only check.
+      await fs.symlink(original, config);
+      return actual.open(path, flags);
+    });
+    if (route === 'static') {
+      expect(await readRootTsconfig(root, ['tsconfig.json'])).toEqual({ kind: 'skipped' });
+    } else {
+      await expect(readCompilerConfig(root)).rejects.toThrow('regular root tsconfig.json');
+    }
+  },
+);

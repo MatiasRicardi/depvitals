@@ -5541,7 +5541,11 @@ function skipRegexFlags(source: string, i: number): number {
  *
  * @throws {ModuleSpecifierError} on an unterminated string or a malformed escape sequence.
  */
-export function readString(source: string, start: number): { value: string; next: number } {
+export function readString(
+  source: string,
+  start: number,
+  mode: 'source' | 'module' = 'source',
+): { value: string; next: number } {
   const quote = source[start];
   const n = source.length;
   let i = start + 1;
@@ -5551,6 +5555,15 @@ export function readString(source: string, start: number): { value: string; next
     const ch = source[i];
 
     if (ch === '\\') {
+      // Strict modules permit a lone null escape, but no octal or decimal escapes.
+      // Check at the escape boundary so escaped backslashes stay literal.
+      if (
+        mode === 'module' &&
+        /[0-9]/.test(source[i + 1] ?? '') &&
+        (source[i + 1] !== '0' || /[0-9]/.test(source[i + 2] ?? ''))
+      ) {
+        throw new ModuleSpecifierError('Invalid module string escape', 'invalid-source', i);
+      }
       const decoded = decodeEscape(source, i);
       i = decoded.next;
       out += decoded.value;

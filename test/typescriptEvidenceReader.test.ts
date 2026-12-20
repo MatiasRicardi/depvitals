@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../src/cli/runCli.js';
 import { typeScriptEvidenceByteLimit } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
+import type * as configFile from '../src/config/readConfigFile.js';
 import type * as moduleSpecifiers from '../src/scanner/moduleSpecifiers.js';
 import {
   parseTypeScriptEvidence,
@@ -33,6 +34,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     readFile: async (path: string, encoding?: BufferEncoding): Promise<string | Buffer> => {
       const result = await actual.readFile(path, encoding);
       await readHooks.afterRead?.(path);
+      return result;
+    },
+  };
+});
+
+// The root compiler config is read from a checked descriptor, not fs.readFile(path).
+vi.mock('../src/config/readConfigFile.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof configFile>();
+  return {
+    readConfigFile: async (...args: Parameters<typeof actual.readConfigFile>): Promise<Buffer> => {
+      const result = await actual.readConfigFile(...args);
+      await readHooks.afterRead?.(args[0]);
       return result;
     },
   };

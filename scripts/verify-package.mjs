@@ -125,6 +125,7 @@ const REQUIRED_FILES = [
   'package/dist/config/frameworkInputs.js',
   'package/dist/config/inputError.js',
   'package/dist/config/literalConfig.js',
+  'package/dist/config/readConfigFile.js',
   'package/dist/config/readProjectConfig.js',
   'package/dist/config/readRootTsconfig.js',
   'package/dist/detectors/typescriptConfig.js',

@@ -1,10 +1,10 @@
-import { constants, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { compareStrings, jsonPointer } from '../core/evidence.js';
 import type { ProjectManifest } from '../scanner/projectManifest.js';
 import { matchesIgnoredPath } from './ignorePaths.js';
 import { InputError } from './inputError.js';
 import { readLiteralConfig, type PluginCall } from './literalConfig.js';
+import { readConfigFile } from './readConfigFile.js';
 import type { ProjectConfig } from './readProjectConfig.js';
 import { readFrameworkJson, ROOT_TSCONFIG_FILENAME } from './readRootTsconfig.js';
 
@@ -134,29 +134,6 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
   return { family, file, document, targets, calls: [], offsets: new Map() };
 }
 
-async function readOptional(path: string): Promise<Buffer> {
-  const stat = await lstat(path);
-  if (!stat.isFile()) throw new InputError('unsafe');
-  if (stat.size > limit) throw new InputError('limit');
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const current = await file.stat();
-    if (!current.isFile() || stat.ino !== current.ino || stat.dev !== current.dev)
-      throw new InputError('unsafe');
-    const bytes = Buffer.alloc(stat.size + 1);
-    let length = 0;
-    while (length < bytes.length) {
-      const { bytesRead } = await file.read(bytes, length, bytes.length - length, null);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    if (length !== stat.size) throw new InputError('invalid');
-    return bytes.subarray(0, length);
-  } finally {
-    await file.close();
-  }
-}
-
 /** Only exact basenames from the validated root snapshot can reach a reader. */
 export async function selectFrameworkInputs(
   manifest: ProjectManifest,
@@ -187,7 +164,7 @@ export async function selectFrameworkInputs(
         const bytes =
           file === ROOT_TSCONFIG_FILENAME
             ? ts.bytes
-            : await readOptional(join(manifest.root, file));
+            : await readConfigFile(join(manifest.root, file), { maxBytes: limit });
         if (!bytes) throw new InputError(ts.unsafe ? 'unsafe' : 'invalid');
         selected.push(parse(family, file, bytes));
       } catch (error) {
