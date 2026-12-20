@@ -128,6 +128,8 @@ const REQUIRED_FILES = [
   'package/dist/config/readConfigFile.js',
   'package/dist/config/readProjectConfig.js',
   'package/dist/config/readRootTsconfig.js',
+  'package/dist/config/typescriptGraph.js',
+  'package/dist/config/typescriptMembership.js',
   'package/dist/detectors/typescriptConfig.js',
   'package/dist/config/ignorePaths.js',
   'package/dist/config/ignoreDependencies.js',
