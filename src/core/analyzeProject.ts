@@ -490,7 +490,9 @@ async function collectUsage(
     const verifySource =
       typescriptEvidence !== undefined &&
       ((nodeScope?.nested === false && isTypeScriptSource(relativeFile)) ||
-        (typescriptEvidence.projectInputs.coverJavaScript && !isVue && isSupportedFile(file)))
+        (typescriptEvidence.projectInputs.coverJavaScript &&
+          (!isVue || typescriptEvidence.artifact.artifactVersion === 2) &&
+          isSupportedFile(file)))
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);
@@ -621,7 +623,16 @@ async function collectUsage(
   }
   for (const claim of typescriptEvidence?.artifact.claims ?? []) {
     if (verifiedSourcePaths?.has(claim.file) && manifest.declaredDependencyNames.has(claim.owner)) {
-      add(claim.owner, { kind: 'typescript-resolution', ...claim });
+      const { file, reference, specifier, position, owner, declaration } = claim;
+      add(owner, {
+        kind: 'typescript-resolution',
+        file,
+        reference,
+        specifier,
+        position,
+        owner,
+        declaration,
+      });
     }
   }
   // Only qualifying unused candidates can move to an informational section.

@@ -523,6 +523,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'collector/automatic.ts',
       'collector/collect.ts',
       'collector/compiler.ts',
+      'collector/graphInputs.ts',
       'collector/index.ts',
       'collector/inputs.ts',
       'collector/launch.ts',

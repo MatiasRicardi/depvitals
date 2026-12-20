@@ -142,6 +142,7 @@ export async function readTypeScriptGraph(
   inputs: FrameworkInputs,
   rootEntries: readonly string[],
   ignore: readonly string[],
+  capture?: (file: string, bytes: Buffer) => void,
 ): Promise<TypeScriptGraph> {
   const configs = new Map<string, TypeScriptProject>();
   const documents = new Map<string, Document>();
@@ -200,6 +201,7 @@ export async function readTypeScriptGraph(
         canonical: true,
         maxBytes: 1024 * 1024,
       });
+      capture?.(path, bytes);
       documents.set(path, readFrameworkJson(decoder.decode(bytes)));
     }
     return path;

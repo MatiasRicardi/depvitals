@@ -50,7 +50,11 @@ export type ScanContext = {
 /** Validate root/manifest, then strict policy, then collect only the selected detector sources. */
 export async function createScanContext(
   projectRoot: string,
-  options: { readonly typescriptEvidencePath?: string; readonly memory?: Buffer } = {},
+  options: {
+    readonly typescriptEvidencePath?: string;
+    readonly memory?: Buffer;
+    readonly artifactVersion?: 1 | 2;
+  } = {},
 ): Promise<ScanContext> {
   const typescriptEvidence =
     options.typescriptEvidencePath === undefined && options.memory === undefined
@@ -61,6 +65,7 @@ export async function createScanContext(
           projectRoot,
           options.typescriptEvidencePath ?? projectRoot,
           options.memory,
+          options.artifactVersion,
         );
   const bound = typescriptEvidence?.projectInputs;
   const { manifest, raw } =

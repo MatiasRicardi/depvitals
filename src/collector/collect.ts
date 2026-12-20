@@ -1,18 +1,31 @@
 /** Compiler-backed declaration attribution for the isolated command. */
 import { realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 
 import type { Identifier, Node, SourceFile, Symbol } from 'typescript';
 
-import { compareStrings, evidencePath, type TypeScriptClaim } from '../core/evidence.js';
 import {
+  compareTypeScriptClaims,
+  compareStrings,
+  evidencePath,
+  type TypeScriptClaim,
+} from '../core/evidence.js';
+import {
+  loadCompiler,
   failDiagnostic,
   localPackage,
   openCompilerProgram,
   type CompilerIdentity,
 } from './compiler.js';
-import { typeScriptEvidenceClaimLimit, typeScriptEvidenceTextLimit } from './artifact.js';
+import {
+  graphCompiler,
+  parseGraphEvidence,
+  type GraphClaim,
+  type GraphEvidence,
+  typeScriptEvidenceClaimLimit,
+  typeScriptEvidenceTextLimit,
+} from './artifact.js';
 import { compilerConfigName, readTypeScriptInputs, type TypeScriptInputs } from './inputs.js';
 
 export type { TypeScriptClaim } from '../core/evidence.js';
@@ -90,13 +103,37 @@ export async function collectFromInputs(
   output?: string,
   automatic = false,
 ): Promise<{ collection: TypeScriptCollection; verifySources: () => Promise<void> }> {
-  const { project, manifest, sources } = inputs;
+  const { project } = inputs;
   const {
     api,
     identity,
     program,
     verifySources: verifyCompilerSources,
   } = await openCompilerProgram(project, inputs, output, automatic);
+  const claims = collectClaims({ api, program }, inputs, output, automatic);
+  return {
+    collection: { compiler: identity, config: compilerConfigName, claims },
+    async verifySources() {
+      // The fingerprint also covers discovered files outside the compiler program.
+      const current = await readTypeScriptInputs(project, undefined, output, automatic);
+      await inputs.verifyRoot();
+      if (current.inputSha256 !== inputs.inputSha256) {
+        throw new Error(
+          'TypeScript evidence inputs changed during collection. Run the collector again.',
+        );
+      }
+      verifyCompilerSources();
+    },
+  };
+}
+
+function collectClaims(
+  { api, program }: Pick<Awaited<ReturnType<typeof openCompilerProgram>>, 'api' | 'program'>,
+  inputs: TypeScriptInputs,
+  output: string | undefined,
+  automatic: boolean,
+): TypeScriptClaim[] {
+  const { project, manifest, sources } = inputs;
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
     throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
   }
@@ -253,18 +290,133 @@ export async function collectFromInputs(
     }
     if (automatic && providers.size > 0) visitSymbol(file, file);
   }
-  return {
-    collection: { compiler: identity, config: compilerConfigName, claims },
-    async verifySources() {
-      // The fingerprint also covers discovered files outside the compiler program.
-      const current = await readTypeScriptInputs(project, undefined, output, automatic);
-      await inputs.verifyRoot();
-      if (current.inputSha256 !== inputs.inputSha256) {
-        throw new Error(
-          'TypeScript evidence inputs changed during collection. Run the collector again.',
-        );
+  return claims;
+}
+
+// The graph already applied inheritance and membership. Give each Program only
+// the selected roots, never a second glob walk or an installed config preset.
+export async function collectGraphEvidence(
+  root: string,
+  output?: string,
+  automatic = false,
+): Promise<{ text: string; verifySources: () => Promise<void> }> {
+  const inputs = await readTypeScriptInputs(root, undefined, output, automatic, true);
+  const { project, graph } = inputs;
+  if (!graph) throw new Error('Missing TypeScript graph');
+  const compiler = loadCompiler(project, true);
+  if (compiler.identity.version !== graphCompiler.version)
+    throw new Error('Graph collection requires TypeScript 5.9.3');
+  const claims: GraphClaim[] = [];
+  const checks: (() => void)[] = [];
+  const virtualNames = new Map([...graph.virtual].map(([name, source]) => [source.file, name]));
+  for (const row of graph.projects) {
+    const config = graph.configs.get(row.config);
+    if (!config) throw new Error('Missing selected project');
+    if (!row.files.length) {
+      if (!row.references.length) throw new Error('Empty compiler project ' + row.config);
+      continue;
+    }
+    const options = { ...config.options };
+    if (options['paths'] !== undefined && options['baseUrl'] === undefined) {
+      const origin = posix.dirname(config.origins.get('paths') ?? row.config);
+      const paths = options['paths'] as Record<string, string[]>;
+      options['paths'] = Object.fromEntries(
+        Object.entries(paths).map(([key, targets]) => [
+          key,
+          targets.map((target) => posix.join(origin, target)),
+        ]),
+      );
+    }
+    const names = row.files.map((file) => virtualNames.get(file) ?? join(project, file));
+    const sources = names.filter(
+      (name) =>
+        graph.selected.get(graph.virtual.get(name)?.file ?? evidencePath(project, name)) ===
+        row.config,
+    );
+    const current = {
+      ...inputs,
+      sources,
+      scopedAliasResolution: true,
+      configBytes: Buffer.from(JSON.stringify({ compilerOptions: options, files: names })),
+    };
+    const opened = await openCompilerProgram(project, current, output, true, {
+      compiler,
+      virtual: graph.virtual,
+    });
+    checks.push(opened.verifySources);
+    for (const name of sources) {
+      const source = opened.program.getSourceFile(name);
+      if (
+        !source ||
+        source.isDeclarationFile ||
+        opened.program.isSourceFileFromExternalLibrary(source)
+      )
+        throw new Error('Incomplete source coverage in ' + row.config);
+      const virtual = graph.virtual.get(name);
+      if (!virtual) continue;
+      // A comment or unfinished expression in one script must not swallow
+      // statements from the following script in the combined virtual source.
+      if (virtual.indices.length > 1) {
+        let statements = 0;
+        for (const i of virtual.indices) {
+          const span = graph.spans[i];
+          if (!span) throw new Error('Missing Vue script span');
+          const fragment = compiler.api.createSourceFile(
+            name,
+            virtual.text.slice(span.start, span.end),
+            compiler.api.ScriptTarget.Latest,
+          );
+          statements += fragment.statements.length;
+        }
+        if (statements !== source.statements.length)
+          throw new Error('Vue statement crosses script blocks in ' + virtual.file);
       }
-      verifyCompilerSources();
+      for (const statement of source.statements) {
+        if (
+          !virtual.indices.some((index) => {
+            const range = graph.spans[index];
+            return range && statement.getStart(source) >= range.start && statement.end <= range.end;
+          })
+        )
+          throw new Error('Vue statement crosses script blocks in ' + virtual.file);
+      }
+    }
+    for (const claim of collectClaims(opened, current, output, automatic)) {
+      const virtual = graph.virtual.get(join(project, claim.file));
+      const index = virtual?.indices.find((i) => {
+        const span = graph.spans[i];
+        return span && span.start <= claim.position.offset && claim.position.offset < span.end;
+      });
+      if (virtual && index === undefined) throw new Error('Unbound Vue reference');
+      claims.push({
+        ...claim,
+        file: virtual?.file ?? claim.file,
+        project: row.config,
+        spanIndex: index ?? null,
+      });
+      if (claims.length > typeScriptEvidenceClaimLimit)
+        throw new Error('TypeScript evidence exceeds 50,000 claims');
+    }
+  }
+  const artifact: GraphEvidence = {
+    artifactVersion: 2,
+    compiler: graphCompiler,
+    config: graph.config,
+    inputSha256: inputs.inputSha256,
+    projects: graph.projects,
+    spans: graph.spans,
+    claims: claims.sort(compareTypeScriptClaims),
+  };
+  const text = JSON.stringify(artifact) + '\n';
+  parseGraphEvidence(Buffer.from(text), automatic);
+  return {
+    text,
+    async verifySources() {
+      const latest = await readTypeScriptInputs(root, undefined, output, automatic, true);
+      await inputs.verifyRoot();
+      if (inputs.inputSha256 !== latest.inputSha256)
+        throw new Error('TypeScript graph changed during collection');
+      for (const check of checks) check();
     },
   };
 }
