@@ -156,7 +156,7 @@ function transform(
 }
 
 type ProjectAliases = {
-  node16: boolean;
+  mode: 'node10' | 'node16' | 'bundler';
   paths: ReadonlyMap<string, readonly string[]>;
   base: string;
   implicit: boolean;
@@ -190,10 +190,19 @@ function projectAliases(project: TypeScriptProject): ProjectAliases | undefined 
   const baseUrl = options['baseUrl'];
   const base =
     typeof baseUrl === 'string' ? baseUrl : posix.dirname(origins.get('paths') ?? project.file);
-  return { node16, paths, base, implicit: baseUrl !== undefined };
+  return {
+    mode: node16 ? 'node16' : module === 'commonjs' ? 'node10' : 'bundler',
+    paths,
+    base,
+    implicit: baseUrl !== undefined,
+  };
 }
 
 const sourceSuffixes = [...suffixes, '.vue'];
+// Node10 tries TS and declarations across all targets before implicit JS.
+// Bundler and Node16 exhaust each target before moving to the next.
+const node10Passes = ['typescript', 'javascript'] as const;
+const combinedPass = ['all'] as const;
 
 // Undefined means a miss. A blocked candidate stops fallback, including across
 // configured targets. Never stat a path or follow a link to establish locality.
@@ -202,6 +211,8 @@ function findSource(
   base: string,
   target: string,
   esm: boolean,
+  explicit: boolean,
+  pass: 'typescript' | 'javascript' | 'all',
 ): Resolution | undefined {
   if (!target || target.startsWith('/') || /[\\:*?#]|\p{Cc}/u.test(target))
     return { kind: 'unresolved' };
@@ -212,17 +223,29 @@ function findSource(
     if (owned === undefined) return undefined;
     return owned ? { kind: 'local', file } : { kind: 'unresolved' };
   };
-  const exact = probe(path);
-  if (exact) return exact;
+  // Explicit mappings can name an exact JS file even in the first pass.
+  // Implicit baseUrl requests must try extension substitutions first.
+  if (explicit) {
+    const exact = probe(path);
+    if (exact) return exact;
+  }
+  const eligible = (suffix: string): boolean =>
+    pass === 'all' || isTypeScriptSource(suffix) === (pass === 'typescript');
   const extension = /\.d\.[cm]?ts$/u.exec(path)?.[0] ?? posix.extname(path);
+  if (!explicit && extension === '.vue' && eligible(extension)) {
+    const vue = probe(path);
+    if (vue) return vue;
+  }
   const stem = path.slice(0, -extension.length);
   for (const suffix of substitutions.get(extension) ?? []) {
+    if (!eligible(suffix)) continue;
     const hit = probe(stem + suffix);
     if (hit) return hit;
   }
   if (esm) return undefined;
   for (const prefix of [path, posix.join(path, 'index')]) {
     for (const suffix of sourceSuffixes) {
+      if (!eligible(suffix)) continue;
       const hit = probe(prefix + suffix);
       if (hit) return hit;
     }
@@ -267,17 +290,27 @@ export function createTypeScriptSourceResolver(
           return fallback;
         const mapped = mapTargets(specifier, config.paths);
         if (!mapped && !config.implicit) return fallback;
-        const explicitExtension = config.node16 && (esm || kind === 'dynamic-import');
-        for (const target of mapped ?? [specifier]) {
-          const result = findSource(files, config.base, target, explicitExtension);
-          if (!result) continue;
-          if (
-            result.kind === 'local' &&
-            classified.kind === 'external' &&
-            manifest.declaredDependencyNames.has(classified.packageName)
-          )
-            return { kind: 'collision', packageName: classified.packageName };
-          return result;
+        const explicitExtension = config.mode === 'node16' && (esm || kind === 'dynamic-import');
+        const targets = mapped ?? [specifier];
+        for (const pass of config.mode === 'node10' ? node10Passes : combinedPass) {
+          for (const target of targets) {
+            const result = findSource(
+              files,
+              config.base,
+              target,
+              explicitExtension,
+              mapped !== undefined,
+              pass,
+            );
+            if (!result) continue;
+            if (
+              result.kind === 'local' &&
+              classified.kind === 'external' &&
+              manifest.declaredDependencyNames.has(classified.packageName)
+            )
+              return { kind: 'collision', packageName: classified.packageName };
+            return result;
+          }
         }
         return { kind: 'unresolved' };
       },

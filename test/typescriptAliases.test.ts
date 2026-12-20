@@ -323,3 +323,62 @@ it('uses only discovered targets and preserves explicit dependency evidence in t
     missingDependencies: ['lodash'],
   });
 });
+
+it.each(['node10', 'node', undefined])(
+  'prioritizes TS across CommonJS targets with resolution %s',
+  async (moduleResolution) => {
+    await put('tsconfig.json', {
+      compilerOptions: {
+        module: 'commonjs',
+        moduleResolution,
+        paths: {
+          lib: ['child/first', 'src/second'],
+          blocked: ['src/first', 'child/second'],
+          owned: ['src/first', 'src/second'],
+          exact: ['src/first.js', 'src/second'],
+          fallback: ['src/first', 'absent'],
+          index: ['src/first', 'src/types'],
+        },
+      },
+    });
+    const context = await resolver(
+      ['main.ts', 'src/first.js', 'src/second.ts', 'src/types/index.d.ts'],
+      ['child/first.js', 'child/second.ts'],
+    );
+    const app = context('main.ts');
+    for (const name of ['lib', 'owned'])
+      expect(app.resolve(name, 'import')).toEqual({ kind: 'local', file: 'src/second.ts' });
+    expect(app.resolve('blocked', 'import')).toEqual({ kind: 'unresolved' });
+    expect(app.resolve('index', 'import')).toEqual({ kind: 'local', file: 'src/types/index.d.ts' });
+    for (const name of ['exact', 'fallback'])
+      expect(app.resolve(name, 'import')).toEqual({ kind: 'local', file: 'src/first.js' });
+  },
+);
+
+it.each([{ module: 'commonjs' }, bundler, { module: 'Node16' }])(
+  'tries substitutions before implicit baseUrl matches in %j',
+  async (options) => {
+    await put('tsconfig.json', {
+      compilerOptions: { ...options, baseUrl: 'src', paths: { exact: ['helper.js'] } },
+    });
+    const names = ['main.ts', 'src/helper.js', 'src/App.vue'];
+    const app = (await resolver([...names, 'src/helper.ts']))('main.ts');
+    expect(app.resolve('helper.js', 'import')).toEqual({ kind: 'local', file: 'src/helper.ts' });
+    expect(app.resolve('exact', 'import')).toEqual({ kind: 'local', file: 'src/helper.js' });
+    expect(app.resolve('App.vue', 'import')).toEqual({ kind: 'local', file: 'src/App.vue' });
+    const blocked = (await resolver(names, ['src/helper.ts']))('main.ts');
+    expect(blocked.resolve('helper.js', 'import')).toEqual({ kind: 'unresolved' });
+    expect(blocked.resolve('exact', 'import')).toEqual({ kind: 'local', file: 'src/helper.js' });
+  },
+);
+
+it.each([bundler, { module: 'Node16' }])(
+  'retains target order for %j in a CommonJS source',
+  async (options) => {
+    await put('tsconfig.json', {
+      compilerOptions: { ...options, paths: { lib: ['src/first', 'src/second'] } },
+    });
+    const app = (await resolver(['main.cts', 'src/first.js', 'src/second.ts']))('main.cts');
+    expect(app.resolve('lib', 'import')).toEqual({ kind: 'local', file: 'src/first.js' });
+  },
+);
