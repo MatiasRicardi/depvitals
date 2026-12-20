@@ -94,7 +94,7 @@ function workspace(doc: Record<string, unknown>): Selected['targets'] {
 export function validateCompilerOptions(doc: Record<string, unknown>): void {
   if (!('compilerOptions' in doc)) return;
   const options = record(doc['compilerOptions']);
-  if (!('paths' in options)) return;
+  if (!('paths' in options) || options['paths'] === null) return;
   const targets = Object.values(record(options['paths']));
   if (targets.length > 128) throw new InputError('limit');
   for (const paths of targets) {

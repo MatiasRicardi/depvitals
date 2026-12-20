@@ -2,6 +2,8 @@ import { posix } from 'node:path';
 import { isTypeScriptSource } from '../scanner/sourceFiles.js';
 import type { TypeScriptGraph, TypeScriptProject } from './typescriptGraph.js';
 
+const packageFolders = new Set(['node_modules', 'bower_components', 'jspm_packages']);
+
 // Match stars without compiling untrusted patterns into regular expressions.
 // A star consumes characters in one segment, ** consumes whole directories.
 function wildcard(
@@ -9,7 +11,7 @@ function wildcard(
   value: string | readonly string[],
   star: string,
   accept: (a: string, b: string) => boolean,
-  skipHidden = false,
+  canConsume?: (index: number) => boolean,
 ): boolean {
   let p = 0,
     v = 0,
@@ -25,7 +27,7 @@ function wildcard(
       p++;
       v++;
     } else if (retry >= 0) {
-      if (skipHidden && value[start]?.startsWith('.')) return false;
+      if (canConsume && !canConsume(start)) return false;
       p = retry + 1;
       v = ++start;
     } else return false;
@@ -39,17 +41,32 @@ function match(pattern: string, file: string, exclude: boolean): boolean {
   const leaf = parts.at(-1) ?? '';
   if (!exclude && !/[.*?]/u.test(leaf)) parts.push('**', '*');
   if (exclude) parts.push('**');
+  const segments = file.split('/');
+  const filename = segments.at(-1);
   return wildcard(
     parts,
-    file.split('/'),
+    segments,
     '**',
     (a, b) => {
       if (!exclude && b.startsWith('.') && !a.startsWith('.')) return false;
-      if (!exclude && b.endsWith('.min.js') && a.includes('*') && !a.endsWith('.min.js'))
-        return false;
-      return wildcard(a, b, '*', (x, y) => x === '?' || x === y);
+      if (!exclude && packageFolders.has(b) && a !== b) return false;
+      // A star cannot consume the dot starting a final .min.js suffix.
+      // A literal dot or question mark can still match that position.
+      const restricted = !exclude && b === filename && b.endsWith('.min.js');
+      return wildcard(
+        a,
+        b,
+        '*',
+        (x, y) => x === '?' || x === y,
+        restricted ? (index) => index !== b.length - '.min.js'.length : undefined,
+      );
     },
-    !exclude,
+    exclude
+      ? undefined
+      : (index) => {
+          const segment = segments[index];
+          return segment !== undefined && !segment.startsWith('.') && !packageFolders.has(segment);
+        },
   );
 }
 
@@ -112,6 +129,14 @@ function signature(project: TypeScriptProject): string {
     lower('jsx'),
     options['jsxImportSource'],
     options['resolveJsonModule'] ?? false,
+    options['customConditions'],
+    options['moduleSuffixes'],
+    options['rootDirs'],
+    options['resolvePackageJsonExports'],
+    options['resolvePackageJsonImports'],
+    options['typeRoots'],
+    options['noResolve'] ?? false,
+    options['preserveSymlinks'] ?? false,
     project.unresolvedBases,
   ]);
 }

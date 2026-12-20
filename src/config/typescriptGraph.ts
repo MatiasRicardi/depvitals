@@ -16,6 +16,7 @@ export type TypeScriptProject = {
   readonly references: readonly string[];
   readonly unresolvedBases: readonly string[];
   readonly options: Document;
+  readonly unsetOptions: readonly string[];
   readonly origins: ReadonlyMap<string, string>;
   // Portable patterns relative to the selected inventory, not the inheriting child.
   readonly files?: readonly string[];
@@ -58,13 +59,23 @@ function settings(
   validateCompilerOptions(doc);
   const options = new Map<string, unknown>();
   const origins = new Map<string, string>();
+  // TS 5.9.3 converts null to undefined. Retain resets through multiple
+  // bases so a later base can clear an earlier base's value and origin.
+  const unsetOptions = new Set<string>();
+  function unset(key: string): void {
+    options.delete(key);
+    origins.delete(key);
+    unsetOptions.add(key);
+  }
   if (posix.basename(file) === 'jsconfig.json') {
     options.set('allowJs', true);
     origins.set('allowJs', file);
   }
   const patterns: Partial<Record<'files' | 'include' | 'exclude', readonly string[]>> = {};
   for (const base of bases) {
+    for (const key of base.unsetOptions) unset(key);
     for (const [key, origin] of base.origins) {
+      unsetOptions.delete(key);
       options.set(key, base.options[key]);
       origins.set(key, origin);
     }
@@ -88,6 +99,11 @@ function settings(
   }
   const own = doc['compilerOptions'] === undefined ? {} : object(doc['compilerOptions']);
   for (const [key, value] of Object.entries(own)) {
+    if (value === null) {
+      unset(key);
+      continue;
+    }
+    unsetOptions.delete(key);
     if (['allowJs', 'checkJs', 'resolveJsonModule'].includes(key) && typeof value !== 'boolean')
       throw new InputError('invalid');
     if (
@@ -95,7 +111,12 @@ function settings(
       typeof value !== 'string'
     )
       throw new InputError('invalid');
-    if (key === 'baseUrl' || key === 'outDir' || key === 'declarationDir') {
+    if (key === 'rootDirs' || key === 'typeRoots') {
+      options.set(
+        key,
+        strings(value).map((path) => local(directory, path)),
+      );
+    } else if (key === 'baseUrl' || key === 'outDir' || key === 'declarationDir') {
       if (typeof value !== 'string') throw new InputError('invalid');
       options.set(key, local(directory, value || '.'));
     } else options.set(key, value);
@@ -109,6 +130,7 @@ function settings(
     unresolvedBases: [
       ...new Set([...bases.flatMap((base) => base.unresolvedBases), ...unresolved]),
     ],
+    unsetOptions: [...unsetOptions],
     options: Object.fromEntries(options),
     origins,
   };
@@ -197,9 +219,9 @@ export async function readTypeScriptGraph(
     if (!doc) throw new InputError('invalid');
     const value = doc['extends'];
     const parents = value === undefined ? [] : strings(typeof value === 'string' ? [value] : value);
-    const bases = new Map<string, TypeScriptProject>();
+    const bases: TypeScriptProject[] = [];
     const unresolved: string[] = [];
-    for (const request of new Set(parents)) {
+    for (const request of parents) {
       current = file;
       if (!/^\.{1,2}(?:\/|$)/u.test(request)) {
         if (
@@ -211,14 +233,14 @@ export async function readTypeScriptGraph(
         continue;
       }
       const path = await resolveConfig(local(posix.dirname(file), request), true);
-      bases.set(path, await inherit(path, depth + 1));
+      bases.push(await inherit(path, depth + 1));
     }
     current = file;
     heights.set(
       file,
-      Math.max(0, ...[...bases.keys()].map((base) => 1 + (heights.get(base) ?? 0))),
+      bases.reduce((height, base) => Math.max(height, 1 + (heights.get(base.file) ?? 0)), 0),
     );
-    const project = settings(file, doc, [...bases.values()], unresolved);
+    const project = settings(file, doc, bases, unresolved);
     configs.set(file, project);
     resolving.delete(file);
     return project;

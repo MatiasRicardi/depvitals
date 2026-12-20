@@ -268,3 +268,105 @@ it('checks depth even when the end of the chain was previously selected', async 
   await put('tsconfig.json', { references: refs('1.json', '0.json') });
   expect((await graph()).skipped[0]?.reason).toBe('limit');
 });
+
+it.each(['./a.json', './a'])('applies repeated bases in order including %s', async (last) => {
+  await put('a.json', { include: ['src'], compilerOptions: { jsx: 'preserve' } });
+  await put('b.json', { include: ['tools'], compilerOptions: { jsx: 'react', strict: true } });
+  await put('tsconfig.json', { extends: ['./a.json', './b.json', last] });
+  const g = await graph();
+  expect(g.configs.size).toBe(3);
+  expect(lookup(g, 'src/main.ts', false).selected).toMatchObject({
+    bases: ['a.json', 'b.json', 'a.json'],
+    options: { jsx: 'preserve', strict: true },
+  });
+  expect(lookup(g, 'tools/main.ts', false).selected).toBeUndefined();
+});
+
+it('clears inherited values and origins through multiple bases and root null paths', async () => {
+  const compilerOptions = {
+    allowJs: true,
+    checkJs: true,
+    jsx: 'react',
+    jsxImportSource: 'x',
+    module: 'esnext',
+    moduleResolution: 'bundler',
+    resolveJsonModule: true,
+    outDir: 'out',
+    declarationDir: 'types',
+    baseUrl: '.',
+    outFile: 'x.js',
+    noImplicitAny: true,
+    paths: { x: ['src'] },
+  };
+  const reset = Object.fromEntries(Object.keys(compilerOptions).map((key) => [key, null]));
+  await put('base.json', { compilerOptions });
+  await put('reset.json', { extends: './base.json', compilerOptions: reset });
+  await put('tsconfig.json', {
+    extends: ['./base.json', './reset.json'],
+    compilerOptions: { paths: null, strict: true },
+  });
+  const g = await graph();
+  expect(g.projects[0]?.options).toEqual({ strict: true });
+  expect(g.projects[0]?.origins).toEqual(new Map([['strict', 'tsconfig.json']]));
+  expect(lookup(g, 'src/main.js', false).selected).toBeUndefined();
+  expect(lookup(g, 'out/main.ts', false).selected).toBeDefined();
+});
+
+it.each([
+  ['customConditions', ['browser']],
+  ['moduleSuffixes', ['.native', '']],
+  ['rootDirs', ['src']],
+  ['resolvePackageJsonExports', false],
+  ['resolvePackageJsonImports', false],
+  ['typeRoots', ['types']],
+  ['preserveSymlinks', true],
+  ['noResolve', true],
+] as const)('declines equal project matches with different %s', async (key, value) => {
+  await put('tsconfig.json', { files: [], references: refs('a.json', 'b.json') });
+  await put('a.json', { compilerOptions: { moduleResolution: 'bundler' } });
+  await put('b.json', { compilerOptions: { moduleResolution: 'bundler', [key]: value } });
+  const match = lookup(await graph(), 'src/main.ts', false);
+  expect(match.ambiguous).toBe(true);
+  expect(match.selected).toBeUndefined();
+});
+
+it('resolves inherited rootDirs relative to their declaring files', async () => {
+  await put('tsconfig.json', { files: [], references: refs('a.json', 'b.json') });
+  for (const name of ['a', 'b']) {
+    await put(name + '/base.json', { compilerOptions: { rootDirs: ['src'] } });
+    await put(name + '.json', { extends: './' + name + '/base.json' });
+  }
+  expect(lookup(await graph(), 'main.ts', false).ambiguous).toBe(true);
+});
+
+it.each(['node_modules', 'bower_components', 'jspm_packages'])(
+  'requires literal or explicit membership in %s',
+  async (folder) => {
+    const file = 'src/' + folder + '/util.ts';
+    await put('tsconfig.json', {
+      include: ['**/*.ts', 'src/*/*.ts', 'src/?*/*.ts', 'src/' + folder + '/literal.ts'],
+      files: [file],
+    });
+    const g = await graph();
+    expect(lookup(g, file, false).selected).toBeDefined();
+    expect(lookup(g, 'src/' + folder + '/literal.ts', false).selected).toBeDefined();
+    expect(lookup(g, 'src/' + folder + '/other.ts', false).selected).toBeUndefined();
+    expect(lookup(g, folder + '/util.ts', false).selected).toBeUndefined();
+  },
+);
+
+it.each([
+  ['*.*', true],
+  ['*.js', false],
+  ['*', false],
+  ['*.min.js', true],
+  ['bundle?min.js', true],
+] as const)(
+  'matches minified files with src/%s using TS star semantics',
+  async (pattern, expected) => {
+    await put('tsconfig.json', { include: ['src/' + pattern], compilerOptions: { allowJs: true } });
+    expect(lookup(await graph(), 'src/bundle.min.js', false).candidates.length).toBe(
+      expected ? 1 : 0,
+    );
+  },
+);
