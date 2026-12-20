@@ -5,6 +5,8 @@ import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/pro
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
+import { InputError } from '../config/inputError.js';
+import { readConfigFile } from '../config/readConfigFile.js';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
 import { compilerDocument, parseRootTsconfig } from '../config/readRootTsconfig.js';
 import { compareStrings, evidencePath } from '../core/evidence.js';
@@ -116,9 +118,14 @@ export async function readCompilerConfig(project: string): Promise<Buffer> {
     if (!(await readdir(project)).includes(compilerConfigName)) {
       throw new TypeScriptInputError('Missing root tsconfig.json');
     }
-    return await readRegularFile(join(project, compilerConfigName));
+    return await readConfigFile(join(project, compilerConfigName), { canonical: true });
   } catch (cause) {
-    if (!(cause instanceof TypeScriptInputError) && !isFileSystemError(cause)) throw cause;
+    if (
+      !(cause instanceof TypeScriptInputError) &&
+      !(cause instanceof InputError) &&
+      !isFileSystemError(cause)
+    )
+      throw cause;
     throw new TypeScriptInputError('Select a project with a regular root tsconfig.json', { cause });
   }
 }

@@ -1,6 +1,7 @@
 /** Internal input reader for the canonical tsconfig in the selected scan root. */
-import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { InputError } from './inputError.js';
+import { readConfigFile } from './readConfigFile.js';
 
 export type TypeScriptAliases = {
   readonly baseUrl?: string;
@@ -26,15 +27,36 @@ export async function readRootTsconfig(
   root: string,
   rootEntries: readonly string[],
 ): Promise<RootTsconfig> {
-  if (!rootEntries.includes(ROOT_TSCONFIG_FILENAME)) return { kind: 'absent' };
+  return (await readRootTsconfigSnapshot(root, rootEntries)).config;
+}
 
+/** Share the selected bytes with the stricter framework reader, without rereading the file. */
+export async function readRootTsconfigSnapshot(
+  root: string,
+  rootEntries: readonly string[],
+): Promise<{
+  config: RootTsconfig;
+  bytes?: Buffer;
+  unsafe?: boolean;
+}> {
+  if (!rootEntries.includes(ROOT_TSCONFIG_FILENAME)) return { config: { kind: 'absent' } };
   const path = join(root, ROOT_TSCONFIG_FILENAME);
   try {
-    if (!(await lstat(path)).isFile()) return { kind: 'skipped' };
-    return parseRootTsconfig(await readFile(path));
-  } catch {
-    return { kind: 'skipped' };
+    const bytes = await readConfigFile(path);
+    return { config: parseRootTsconfig(bytes), bytes };
+  } catch (error) {
+    return {
+      config: { kind: 'skipped' },
+      unsafe: error instanceof InputError && error.reason === 'unsafe',
+    };
   }
+}
+
+export function readFrameworkJson(text: string): Record<string, unknown> {
+  const { json } = stripJsoncTrivia(text, true);
+  const document: unknown = JSON.parse(json);
+  if (!isObject(document)) throw new InputError('invalid');
+  return document;
 }
 
 /** Interpret the exact tsconfig bytes already selected by the evidence reader. */
@@ -144,13 +166,17 @@ function isStringArray(value: unknown): value is readonly string[] {
  * Leave JSON.parse in charge of JSON grammar, and remove only comment text and an eligible
  * trailing comma. Track relevant decoded keys before JSON.parse can collapse duplicates.
  */
-function stripJsoncTrivia(text: string): {
+function stripJsoncTrivia(
+  text: string,
+  strict = false,
+): {
   json: string;
   ambiguousOptions: boolean;
   ambiguousTypes: boolean;
   ambiguousAliases: boolean;
 } {
   const chunks: string[] = [];
+  const keys: (Set<string> | undefined)[] = [];
   let segmentStart = 0;
   let trailingComma: number | undefined;
   let depth = 0;
@@ -183,6 +209,7 @@ function stripJsoncTrivia(text: string): {
       if (trailingComma !== undefined) chunks[trailingComma] = '';
       if (depth === 2) compilerOptionsObject = false;
       if (depth === 3) aliasPaths = false;
+      if (strict) keys.pop();
       depth--;
     } else if (ch === '{' || ch === '[') {
       if (previous === undefined) rootObject = ch === '{';
@@ -197,10 +224,20 @@ function stripJsoncTrivia(text: string): {
         optionKey === 'paths'
       )
         aliasPaths = true;
+      if (strict) {
+        if (depth >= 16) throw new InputError('limit');
+        keys.push(ch === '{' ? new Set<string>() : undefined);
+      }
       depth++;
     } else if (ch === '"') {
       const end = stringEnd(text, i);
       if (previous === '{' || previous === ',') {
+        const current = keys.at(-1);
+        if (current) {
+          const key = JSON.parse(text.slice(i, end)) as string;
+          if (current.has(key)) throw new InputError('ambiguous');
+          current.add(key);
+        }
         if (rootObject && depth === 1) {
           rootProperty = JSON.parse(text.slice(i, end)) as string;
           if (rootProperty === 'extends') {

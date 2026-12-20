@@ -1,9 +1,10 @@
 /** Internal per-invocation inputs. No global cache or atomic filesystem snapshot is implied. */
 import { readdir } from 'node:fs/promises';
+import { selectFrameworkInputs, type FrameworkInputs } from '../config/frameworkInputs.js';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
 import {
   parseRootTsconfig,
-  readRootTsconfig,
+  readRootTsconfigSnapshot,
   type TypeScriptAliases,
 } from '../config/readRootTsconfig.js';
 import {
@@ -34,6 +35,7 @@ export type ScanContext = {
   readonly manifest: ProjectManifest;
   readonly rawManifest: Readonly<Record<string, unknown>>;
   readonly config: ProjectConfig;
+  readonly frameworkInputs: FrameworkInputs;
   readonly rootEntries: readonly string[];
   readonly eslintPrecedence: LegacyEslintPrecedence;
   readonly jestConfigBarrier: boolean;
@@ -102,10 +104,12 @@ export async function createScanContext(
     const occurrences = collectJestConfigUsage(raw['jest'], manifest.declaredDependencyNames);
     for (const occurrence of occurrences) configEvidence.push(occurrence);
   }
-  const tsconfig =
+  const snapshot =
     bound === undefined
-      ? await readRootTsconfig(manifest.root, rootEntries)
-      : parseRootTsconfig(bound.rootBytes);
+      ? await readRootTsconfigSnapshot(manifest.root, rootEntries)
+      : { config: parseRootTsconfig(bound.rootBytes), bytes: bound.rootBytes };
+  const tsconfig = snapshot.config;
+  const frameworkInputs = await selectFrameworkInputs(manifest, config, rootEntries, snapshot);
   const typesConfig =
     bound && bound.configBytes !== bound.rootBytes
       ? parseRootTsconfig(bound.configBytes)
@@ -133,6 +137,7 @@ export async function createScanContext(
     rawManifest: raw,
     config,
     rootEntries,
+    frameworkInputs,
     eslintPrecedence,
     jestConfigBarrier,
     tsconfigSkipped: tsconfig.kind === 'skipped',

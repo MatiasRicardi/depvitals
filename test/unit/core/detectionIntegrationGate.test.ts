@@ -507,6 +507,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
     // Step 193 adds the internal, I/O-free Vue script span reader.
     // Step 195 adds the explicit TypeScript collector, separate from the analysis path.
     // v0.8.4 confines the compiler worker and its process launcher to collector/.
+    // Step 213 adds bounded framework readers and their input rejection reasons.
     expect(modules).toEqual([
       'cli/entry.ts',
       'cli/index.ts',
@@ -525,9 +526,13 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'collector/index.ts',
       'collector/inputs.ts',
       'collector/launch.ts',
+      'config/frameworkInputs.ts',
       'config/ignoreDependencies.ts',
       'config/ignorePaths.ts',
+      'config/inputError.ts',
+      'config/literalConfig.ts',
       'config/projectConfigError.ts',
+      'config/readConfigFile.ts',
       'config/readProjectConfig.ts',
       'config/readRootTsconfig.ts',
       'core/analyzeProject.ts',
