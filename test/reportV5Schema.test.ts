@@ -179,6 +179,74 @@ describe('standalone v5 verifier', () => {
     next.origin.selector = '<';
     expect(verify(JSON.stringify(doc))).toBe(0);
   });
+  it.each([
+    ['grunt-cli', 'grunt-command'],
+    ['grunt-contrib-uglify', 'grunt-alias'],
+    ['grunt-contrib-uglify', 'grunt-task'],
+  ])('verifies %s with a projected %s hint', async (name, reason) => {
+    const root = join(dir, reason);
+    mkdirSync(join(root, 'grunt'), { recursive: true });
+    const loader = reason === 'grunt-task';
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        scripts: { build: 'grunt build' },
+        devDependencies: {
+          grunt: '1',
+          'grunt-cli': '1',
+          'grunt-contrib-uglify': '1',
+          ...(loader ? { 'grunt-contrib-uglify-es': '1', 'load-grunt-config': '1' } : {}),
+        },
+      }),
+    );
+    writeFileSync(join(root, 'grunt/aliases.yml'), 'build: [uglify:prod]');
+    if (loader)
+      writeFileSync(
+        join(root, 'Gruntfile.js'),
+        "require('load-grunt-config')(grunt,{jitGrunt:true});",
+      );
+    const result = await analyzeProjectDetailed(await createScanContext(root));
+    const explanation = projectPackageExplanation(result, name);
+    expect(explanation).toMatchObject({
+      packages: [{ name, status: 'needs-review' }],
+      legacyHints: [{ packageName: name, reason }],
+    });
+    const report = createJsonReportV5({ mode: 'explain', result: explanation }, '0.9.0');
+    expect(verify(JSON.stringify(report))).toBe(0);
+    expect(
+      verify(
+        JSON.stringify({
+          ...report,
+          legacyHints: explanation.legacyHints?.map((h) => ({ ...h, value: 'invalid' })),
+        }),
+      ),
+    ).toBe(2);
+    // Full scans still need the supporting command or competing declarations.
+    expect(verify(JSON.stringify({ ...report, mode: 'scan', query: null }))).toBe(2);
+    expect(verify(JSON.stringify(createJsonReportV5({ mode: 'scan', result }, '0.9.0')))).toBe(0);
+  });
+  it('keeps an unused grunt-cli explanation when only the command collides', async () => {
+    const root = join(dir, 'command-only');
+    mkdirSync(root);
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        scripts: { build: 'grunt build' },
+        devDependencies: { grunt: '1', 'grunt-cli': '1' },
+      }),
+    );
+    const result = projectPackageExplanation(
+      await analyzeProjectDetailed(await createScanContext(root)),
+      'grunt-cli',
+    );
+    expect(result).toMatchObject({
+      packages: [{ status: 'unused' }],
+      legacyHints: [{ reason: 'grunt-command' }],
+    });
+    expect(
+      verify(JSON.stringify(createJsonReportV5({ mode: 'explain', result }, '0.9.0')), 1),
+    ).toBe(1);
+  });
   it('accepts dynamic pages but excludes API-only routes', () => {
     const page = fixture('scan-clean').replace('app/page.tsx', 'pages/docs/[...slug].tsx');
     expect(verify(page)).toBe(0);

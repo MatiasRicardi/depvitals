@@ -489,15 +489,22 @@ function createTypeScriptEvidenceVerifier(scope) {
   };
 }
 
-// Older scans can carry the same hints while still reporting unused findings.
 function informationalStatuses(report) {
   const statuses = new Map();
+  // Explanations retain only the selected package and its own hints. Cross-package
+  // command evidence and competing declarations are visible only in full scans.
+  const explaining = report.mode === 'explain';
   const command = report.packages.some(
     (pkg) =>
       ['grunt', 'grunt-cli'].includes(pkg.name) &&
       pkg.evidence.some((e) => e.kind === 'script' && e.command === 'grunt'),
   );
   const declared = new Set(report.packages.filter((p) => p.declaredIn.length).map((p) => p.name));
+  // A command collision alone can leave grunt-cli unused. An explanation
+  // omits the project context that distinguishes that case from a review.
+  const reviewCommand = explaining
+    ? report.packages[0].underlyingFindings.length === 0
+    : command && declared.has('grunt');
   for (const { packageName: name, reason, file, value } of report.legacyHints ?? []) {
     const build = /^(?:gruntfile|grunt\/.+)\.[cm]?js$/iu.test(file);
     if (reason === 'bower-duplicate' && (build || /\.html?$/iu.test(file))) {
@@ -513,14 +520,13 @@ function informationalStatuses(report) {
     } else if (
       !statuses.has(name) &&
       ((reason === 'grunt-command' &&
-        command &&
         file === 'package.json' &&
         value === 'grunt' &&
         name === 'grunt-cli' &&
-        declared.has('grunt')) ||
+        reviewCommand) ||
         (reason === 'grunt-jit' && build && value === 'jitGrunt' && name === 'jit-grunt') ||
         (reason === 'grunt-alias' &&
-          command &&
+          (explaining || command) &&
           /^grunt\/aliases\.ya?ml$/u.test(file) &&
           /^[\w-]+(?::[\w.-]+)*$/u.test(value) &&
           taskOwners(value.split(':')[0]).includes(name)) ||
@@ -528,8 +534,8 @@ function informationalStatuses(report) {
           /^grunt\/aliases\.ya?ml$/u.test(file) &&
           /^uglify(?::[\w.-]+)*$/u.test(value) &&
           ['grunt-contrib-uglify', 'grunt-contrib-uglify-es'].includes(name) &&
-          declared.has('grunt-contrib-uglify') &&
-          declared.has('grunt-contrib-uglify-es')))
+          (explaining ||
+            (declared.has('grunt-contrib-uglify') && declared.has('grunt-contrib-uglify-es')))))
     )
       statuses.set(name, 'needs-review');
   }
