@@ -4,6 +4,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 
 import { compileFunction } from 'node:vm';
 
+import type { VirtualSource } from './graphInputs.js';
+import { graphCompiler } from './artifact.js';
 import type * as TypeScript from 'typescript';
 
 import {
@@ -17,6 +19,9 @@ import {
 type Compiler = typeof TypeScript & {
   isInExpressionContext(node: TypeScript.Node): boolean;
   // This entry point is present in the exact supported compiler build.
+  getSetExternalModuleIndicator(
+    options: TypeScript.CompilerOptions,
+  ): (file: TypeScript.SourceFile) => void;
   matchFiles(
     path: string,
     extensions: readonly string[],
@@ -34,7 +39,7 @@ export const supportedVersion = '5.9.3';
 export const compilerDigests = {
   '5.8.3': 'dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0',
   '5.9.2': 'e5f1f6b3e82228a89873cc7b941b2465185e839c0692860f83e3e63e53f94c2b',
-  '5.9.3': '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675',
+  '5.9.3': graphCompiler.entrySha256,
 } as const;
 
 export type CompilerIdentity = {
@@ -86,7 +91,7 @@ export function localPackage(project: string, name: string): LocalPackage | unde
   }
 }
 
-function loadCompiler(
+export function loadCompiler(
   project: string,
   automatic: boolean,
 ): { api: Compiler; identity: CompilerIdentity } {
@@ -294,6 +299,10 @@ export async function openCompilerProgram(
   >,
   output?: string,
   automatic = false,
+  graph?: {
+    compiler: ReturnType<typeof loadCompiler>;
+    virtual: ReadonlyMap<string, VirtualSource>;
+  },
 ): Promise<{
   readonly api: Compiler;
   readonly identity: CompilerIdentity;
@@ -307,7 +316,7 @@ export async function openCompilerProgram(
   } catch (cause) {
     throw new Error('The root tsconfig.json must be valid UTF-8', { cause });
   }
-  const { api, identity } = loadCompiler(project, automatic);
+  const { api, identity } = graph?.compiler ?? loadCompiler(project, automatic);
   const filename = join(project, compilerConfigName);
   const decoded = api.parseConfigFileTextToJson(filename, config);
   if (decoded.error !== undefined) failDiagnostic(api, [decoded.error]);
@@ -341,10 +350,17 @@ export async function openCompilerProgram(
     moduleKind === api.ModuleKind.CommonJS &&
     (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.Node10);
   const modern =
-    automatic &&
+    (automatic || graph !== undefined) &&
     ((moduleKind === api.ModuleKind.NodeNext &&
       (moduleResolution === undefined || moduleResolution === api.ModuleResolutionKind.NodeNext)) ||
       moduleResolution === api.ModuleResolutionKind.Bundler);
+  if (
+    graph &&
+    modern &&
+    moduleResolution === api.ModuleResolutionKind.Bundler &&
+    moduleKind !== api.ModuleKind.ESNext
+  )
+    throw new Error('Unsupported Bundler module mode');
   if (!node16 && !commonjs && !modern) {
     throw new Error(
       automatic
@@ -381,6 +397,7 @@ export async function openCompilerProgram(
     if (output !== undefined && relative(file, output) === '') {
       throw new Error(`TypeScript evidence output must not replace a project input: ${output}`);
     }
+    if (graph?.virtual.has(file)) continue;
     assertProjectSource(project, file);
     if (inputs !== undefined && fingerprintRequired(file) && !inputs.fileDigests.has(file)) {
       throw new Error(
@@ -419,10 +436,24 @@ export async function openCompilerProgram(
     return false;
   }
 
+  if (graph?.virtual.size) {
+    // Vue scripts are modules even without imports. Override only virtual
+    // source creation so ordinary global scripts retain their configured scope.
+    const getSourceFile = host.getSourceFile.bind(host);
+    const setExternalModuleIndicator = api.getSetExternalModuleIndicator({
+      ...parsed.options,
+      moduleDetection: api.ModuleDetectionKind.Force,
+    });
+    host.getSourceFile = (name, options, onError, fresh) => {
+      if (!graph.virtual.has(inputPath(name))) return getSourceFile(name, options, onError, fresh);
+      const settings = typeof options === 'number' ? { languageVersion: options } : options;
+      return getSourceFile(name, { ...settings, setExternalModuleIndicator }, onError, fresh);
+    };
+  }
   host.getCurrentDirectory = () => project;
   host.fileExists = (name) => {
     const file = inputPath(name);
-    return canRead(file) && api.sys.fileExists(file);
+    return graph?.virtual.has(file) === true || (canRead(file) && api.sys.fileExists(file));
   };
   host.directoryExists = (name) => localDirectory(resolve(project, name));
   host.getDirectories = (name) => {
@@ -431,6 +462,8 @@ export async function openCompilerProgram(
   };
   host.readFile = (filename) => {
     const file = inputPath(filename);
+    const virtual = graph?.virtual.get(file);
+    if (virtual) return virtual.text;
     if (!canRead(file)) return undefined;
     try {
       if (
@@ -442,12 +475,15 @@ export async function openCompilerProgram(
         if (!api.sys.fileExists(file)) return undefined;
         const canonical = realpathSync(file);
         if (!isInside(project, canonical)) return undefined;
+        if (graph && inNodeModules(file) && !inputs?.fileDigests.has(canonical))
+          throw new Error('Unbound installed compiler input: ' + file);
         if (inNodeModules(file) && /\.d\.[cm]?ts$/iu.test(file)) {
           // Track both the resolved bytes and the link used by npm or pnpm.
           assertProjectSource(project, canonical);
           const bytes = readFileSync(canonical);
           const digest = sha256(bytes);
           if (
+            (graph && inputs?.fileDigests.get(canonical) !== digest) ||
             (declarationPaths.get(file) ?? canonical) !== canonical ||
             (sourceDigests.get(canonical) ?? digest) !== digest
           ) {
@@ -496,7 +532,8 @@ export async function openCompilerProgram(
       !program.isSourceFileFromExternalLibrary(file) &&
       !program.isSourceFileDefaultLibrary(file)
     ) {
-      assertProjectSource(project, inputPath(file.fileName));
+      const path = inputPath(file.fileName);
+      if (!graph?.virtual.has(path)) assertProjectSource(project, path);
     }
   }
   return {

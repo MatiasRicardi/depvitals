@@ -6,6 +6,8 @@ import { ProjectConfigError } from '../config/projectConfigError.js';
 import {
   decodeText,
   InvalidEvidenceData,
+  parseGraphEvidence,
+  type GraphEvidence,
   parseTypeScriptEvidence,
   type TypeScriptEvidence,
   typeScriptEvidenceByteLimit,
@@ -31,7 +33,7 @@ import { TypeScriptEvidenceError } from './typescriptEvidenceError.js';
 export { parseTypeScriptEvidence, type TypeScriptEvidence } from '../collector/artifact.js';
 
 export type BoundTypeScriptEvidence = {
-  readonly artifact: TypeScriptEvidence;
+  readonly artifact: TypeScriptEvidence | GraphEvidence;
   readonly projectInputs: Pick<
     TypeScriptInputs,
     | 'manifest'
@@ -84,7 +86,9 @@ export async function readTypeScriptEvidence(
   projectRoot: string,
   artifactPath: string,
 ): Promise<TypeScriptEvidence> {
-  return (await readBoundTypeScriptEvidence(projectRoot, artifactPath)).artifact;
+  const { artifact } = await readBoundTypeScriptEvidence(projectRoot, artifactPath);
+  if (artifact.artifactVersion !== 1) throw new InvalidEvidenceData('Unexpected graph evidence');
+  return artifact;
 }
 
 /** Carry the validated fingerprints forward to the ordinary source scan. */
@@ -92,11 +96,13 @@ export async function readBoundTypeScriptEvidence(
   projectRoot: string,
   artifactPath: string,
   memory?: Buffer,
+  version: 1 | 2 = 1,
 ): Promise<BoundTypeScriptEvidence> {
   const path = resolve(artifactPath);
   if (path.includes('\0')) throw new TypeScriptEvidenceError(path, 'invalid artifact path');
   try {
-    const artifact = parseTypeScriptEvidence(
+    const graphMode = version === 2;
+    const artifact = (graphMode ? parseGraphEvidence : parseTypeScriptEvidence)(
       memory ?? (await readArtifact(jsonDiskPath(path))),
       memory !== undefined,
     );
@@ -114,7 +120,15 @@ export async function readBoundTypeScriptEvidence(
         if (claims !== undefined) {
           if (bindingFailure === undefined) {
             try {
-              bindReferences(file, bytes, packageType, claims);
+              bindReferences(
+                file,
+                bytes,
+                packageType,
+                claims,
+                file.endsWith('.vue') &&
+                  artifact.artifactVersion === 2 &&
+                  artifact.spans.some((span) => span.file === file && span.language === 'tsx'),
+              );
             } catch (cause) {
               if (
                 !(cause instanceof InvalidEvidenceData) &&
@@ -133,11 +147,32 @@ export async function readBoundTypeScriptEvidence(
       },
       undefined,
       memory !== undefined,
+      graphMode,
     );
     if (artifact.inputSha256 !== inputs.inputSha256) {
       throw new InvalidEvidenceData(
         'project input fingerprint changed. Regenerate the artifact for this project',
       );
+    }
+    if (artifact.artifactVersion === 2) {
+      const graph = inputs.graph;
+      if (
+        artifact.config !== graph?.config ||
+        JSON.stringify(artifact.projects) !== JSON.stringify(graph.projects) ||
+        JSON.stringify(artifact.spans) !== JSON.stringify(graph.spans)
+      )
+        throw new InvalidEvidenceData('graph or span inventory mismatch');
+      for (const claim of artifact.claims) {
+        if (graph.selected.get(claim.file) !== claim.project)
+          throw new InvalidEvidenceData('incorrect claim project');
+        const provider = await realpath(resolve(inputs.project, 'node_modules', claim.owner));
+        const path = resolve(provider, claim.declaration);
+        if (
+          !inputs.fileDigests.has(path) ||
+          !evidencePath(inputs.project, path).startsWith('node_modules/')
+        )
+          throw new InvalidEvidenceData('missing declaration input');
+      }
     }
     if (bindingFailure !== undefined) throw bindingFailure;
     if (byFile.size > 0) {
@@ -155,6 +190,7 @@ export async function readBoundTypeScriptEvidence(
       undefined,
       undefined,
       memory !== undefined,
+      graphMode,
     );
     await inputs.verifyRoot();
     if (current.inputSha256 !== inputs.inputSha256) {
@@ -203,6 +239,7 @@ export async function readBoundTypeScriptEvidence(
               undefined,
               undefined,
               memory !== undefined,
+              graphMode,
             );
             await inputs.verifyRoot();
             if (latest.inputSha256 !== inputs.inputSha256) {
@@ -264,10 +301,14 @@ function bindReferences(
   bytes: Buffer,
   packageType: string | undefined,
   claims: readonly TypeScriptClaim[],
+  tsx = false,
 ): void {
   const source = decodeText(bytes);
-  const module = file.endsWith('.mts') || (!file.endsWith('.cts') && packageType === 'module');
-  const references = collectTypeScriptReferences(source, file.endsWith('.tsx'), module);
+  const module =
+    file.endsWith('.vue') ||
+    file.endsWith('.mts') ||
+    (!file.endsWith('.cts') && packageType === 'module');
+  const references = collectTypeScriptReferences(source, tsx || file.endsWith('.tsx'), module);
   const positionAt = createSourcePositioner(source);
   for (const { reference, specifier, position } of claims) {
     const found = references.get(position.offset);

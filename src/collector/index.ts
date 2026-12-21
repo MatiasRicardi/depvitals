@@ -13,7 +13,7 @@ import {
   isTypeScriptEvidenceOutput,
   typeScriptEvidenceByteLimit,
 } from './artifact.js';
-import { collectFromInputs } from './collect.js';
+import { collectGraphEvidence, collectFromInputs } from './collect.js';
 import { supportedVersion } from './compiler.js';
 import { compilerConfigName, jsonDiskPath, readTypeScriptInputs } from './inputs.js';
 
@@ -153,7 +153,7 @@ async function writeArtifact(
   }
 }
 
-export async function runCollector(args: readonly string[]): Promise<number> {
+export async function runCollector(args: readonly string[], version: 1 | 2 = 1): Promise<number> {
   try {
     const [flag] = args;
     if (args.length === 1 && (flag === '--help' || flag === '-h')) {
@@ -169,6 +169,13 @@ export async function runCollector(args: readonly string[]): Promise<number> {
     }
     const { project, output: requestedOutput } = parseArguments(args);
     const output = jsonDiskPath(requestedOutput);
+    if (version === 2) {
+      const root = await realpath(project);
+      await assertOutput(root, output);
+      const { text, verifySources } = await collectGraphEvidence(project, output);
+      await writeArtifact(root, output, text, verifySources);
+      return 0;
+    }
     const inputs = await readTypeScriptInputs(project, undefined, output);
     await assertOutput(inputs.project, output);
     const { collection, verifySources } = await collectFromInputs(inputs, output);

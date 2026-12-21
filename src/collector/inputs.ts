@@ -4,6 +4,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { graphSnapshot, declarationInventory, type GraphSnapshot } from './graphInputs.js';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { InputError } from '../config/inputError.js';
 import { readConfigFile } from '../config/readConfigFile.js';
@@ -24,6 +25,8 @@ import {
   isTypeScriptSource,
 } from '../scanner/sourceFiles.js';
 import {
+  graphCompiler,
+  InvalidEvidenceData,
   isPortableEvidencePath,
   isTypeScriptEvidenceOutput,
   typeScriptEvidenceByteLimit,
@@ -44,6 +47,7 @@ export function isFileSystemError(error: unknown): error is NodeJS.ErrnoExceptio
 }
 
 export type TypeScriptInputs = {
+  readonly graph?: GraphSnapshot;
   readonly project: string;
   readonly manifest: ProjectManifest;
   readonly rawManifest: ProjectManifestData['raw'];
@@ -135,6 +139,7 @@ export async function readTypeScriptInputs(
   inspectSource?: (file: string, bytes: Buffer, packageType: string | undefined) => void,
   output?: string,
   automatic = false,
+  graphMode = false,
 ): Promise<TypeScriptInputs> {
   const requestedRoot = resolve(projectRoot);
   const selected = await assertReadableRoot(requestedRoot);
@@ -164,11 +169,15 @@ export async function readTypeScriptInputs(
 
   const { manifest, raw: rawManifest } = await loadProjectManifestData(project, captureText);
   const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
-  const rootBytes = await readCompilerConfig(project);
+  const rootBytes =
+    graphMode && !rootEntries.includes(compilerConfigName)
+      ? Buffer.from('{}')
+      : await readCompilerConfig(project);
   let configBytes = rootBytes;
   let typesFile = compilerConfigName;
-  fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
-  if (automatic) {
+  if (rootEntries.includes(compilerConfigName))
+    fileDigests.set(join(project, compilerConfigName), sha256(configBytes));
+  if (automatic && !graphMode) {
     const config = parseRootTsconfig(rootBytes);
     const base = config.kind === 'usable' ? config.extends : undefined;
     if (typeof base === 'string' && /^\.\/[A-Za-z0-9_.-]+\.json$/u.test(base)) {
@@ -194,7 +203,9 @@ export async function readTypeScriptInputs(
   const scopedAliasResolution = rootConfig.kind === 'usable' && rootConfig.aliases !== undefined;
 
   const coverJavaScript =
-    scopedAliasResolution || (rootConfig.kind === 'usable' && rootConfig.allowJs === true);
+    graphMode ||
+    scopedAliasResolution ||
+    (rootConfig.kind === 'usable' && rootConfig.allowJs === true);
 
   const ownership = new Map([[project, true]]);
   async function belongsToRoot(directory: string): Promise<boolean> {
@@ -210,7 +221,11 @@ export async function readTypeScriptInputs(
   const sources: string[] = [];
   const coveredSources: string[] = [];
   const evidenceFiles = new Set<string>();
-  const includeJsonInputs = rootConfig.kind === 'usable' && rootConfig.resolveJsonModule === true;
+  const ownedFiles = new Set<string>();
+  const jsonInputs = new Set<string>();
+  const components = new Map<string, Buffer>();
+  const includeJsonInputs =
+    graphMode || (rootConfig.kind === 'usable' && rootConfig.resolveJsonModule === true);
   for (const file of await discoverSourceFiles(project, {
     ignorePaths: policy.ignorePaths,
     includeJsonInputs,
@@ -221,22 +236,81 @@ export async function readTypeScriptInputs(
         throw new TypeScriptInputError(`JSON input changed during discovery: ${file}`);
       }
       if (artifact) evidenceFiles.add(file);
+      else if (graphMode) jsonInputs.add(file);
       fileDigests.set(file, digest);
       continue;
     }
     const typeScript = isTypeScriptSource(file);
-    if (!typeScript && !(coverJavaScript && /\.(?:[cm]?js|jsx)$/u.test(file))) continue;
+    if (
+      !typeScript &&
+      !(graphMode && file.endsWith('.vue')) &&
+      !(coverJavaScript && /\.(?:[cm]?js|jsx)$/u.test(file))
+    )
+      continue;
     const owned = await belongsToRoot(dirname(file));
     if (!owned && !coverJavaScript) continue;
     coveredSources.push(file);
     const bytes = await readRegularFile(file);
     fileDigests.set(file, sha256(bytes));
+    if (graphMode && owned) {
+      const name = evidencePath(project, file);
+      ownedFiles.add(name);
+      if (file.endsWith('.vue')) components.set(name, bytes);
+    }
     if (owned && typeScript && !isTypeScriptDeclaration(file)) {
       sources.push(file);
       inspectSource?.(evidencePath(project, file), bytes, manifest.packageType);
     }
   }
 
+  const graph = graphMode
+    ? await graphSnapshot(
+        manifest,
+        policy,
+        rootEntries,
+        rootBytes,
+        ownedFiles,
+        components,
+        async (name) => {
+          const file = join(project, name);
+          return jsonInputs.has(file) && (await belongsToRoot(dirname(file)));
+        },
+        (name, bytes) => {
+          const path = join(project, name);
+          const digest = sha256(bytes);
+          if (fileDigests.has(path) && fileDigests.get(path) !== digest)
+            throw new TypeScriptInputError('Config changed: ' + name);
+          fileDigests.set(path, digest);
+        },
+      )
+    : undefined;
+  if (graph) {
+    for (const component of graph.virtual.values())
+      inspectSource?.(component.file, Buffer.from(component.text), manifest.packageType);
+    await declarationInventory(project, async (path, link) => {
+      fileDigests.set(path, sha256(link ?? (await readRegularFile(path))));
+    });
+    const installation = await realpath(join(project, 'node_modules', 'typescript'));
+    const entry = join(installation, 'lib', 'typescript.js');
+    const metadata = join(installation, 'package.json');
+    if (
+      !fileDigests.has(metadata) ||
+      !evidencePath(project, installation).startsWith('node_modules/')
+    )
+      throw new InvalidEvidenceData('Unsupported compiler installation');
+    const compiler = JSON.parse((await readRegularFile(metadata)).toString('utf8')) as unknown;
+    if (
+      !compiler ||
+      typeof compiler !== 'object' ||
+      !('version' in compiler) ||
+      compiler.version !== graphCompiler.version ||
+      !('name' in compiler) ||
+      compiler.name !== 'typescript' ||
+      sha256(await readRegularFile(entry)) !== graphCompiler.entrySha256
+    )
+      throw new InvalidEvidenceData('Unverified graph compiler identity');
+    fileDigests.set(entry, graphCompiler.entrySha256);
+  }
   // Include the destination's future presence so the first in-project write
   // and subsequent reads agree. Never grant the compiler access to a missing file.
   const fingerprintFiles = new Map(fileDigests);
@@ -255,13 +329,17 @@ export async function readTypeScriptInputs(
     }
   }
   for (const file of evidenceFiles) fingerprintFiles.set(file, 'artifact');
-  const entries = [...fingerprintFiles].map(([file, digest]) => {
-    const path = evidencePath(project, file);
-    if (!isPortableEvidencePath(path)) {
-      throw new TypeScriptInputError(`TypeScript evidence input has a non-portable path: ${path}`);
-    }
-    return [path, digest] as const;
-  });
+  const entries = [...fingerprintFiles]
+    .filter(([, digest]) => !graphMode || digest !== 'artifact')
+    .map(([file, digest]) => {
+      const path = evidencePath(project, file);
+      if (!isPortableEvidencePath(path)) {
+        throw new TypeScriptInputError(
+          `TypeScript evidence input has a non-portable path: ${path}`,
+        );
+      }
+      return [path, digest] as const;
+    });
   entries.sort(([left], [right]) => compareStrings(left, right));
 
   await verifyRoot();
@@ -281,7 +359,10 @@ export async function readTypeScriptInputs(
     scopedAliasResolution,
     coverJavaScript,
     fileDigests,
-    inputSha256: sha256(JSON.stringify(entries)),
+    ...(graph ? { graph } : {}),
+    inputSha256: sha256(
+      JSON.stringify(graph ? [2, graphCompiler, graph.projects, graph.spans, entries] : entries),
+    ),
     verifyRoot,
   };
 }

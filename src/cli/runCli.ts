@@ -58,6 +58,8 @@ export type CliResult = {
 export type CliOptions = {
   version: string;
   cwd: string;
+  /** Internal staging only. The process adapter retains the published version. */
+  artifactVersion?: 1 | 2;
 };
 
 const HELP_MESSAGE = [
@@ -99,7 +101,7 @@ export async function runCli(args: readonly string[], options: CliOptions): Prom
     case 'error':
       return { exitCode: 1, stdout: '', stderr: `${command.message}\n` };
     case 'scan':
-      return await runScan(command, options.version);
+      return await runScan(command, options.version, options.artifactVersion);
   }
 }
 
@@ -113,6 +115,7 @@ export async function runCli(args: readonly string[], options: CliOptions): Prom
 async function runScan(
   command: Extract<ParsedCommand, { kind: 'scan' }>,
   version: string,
+  artifactVersion: 1 | 2 = 1,
 ): Promise<CliResult> {
   const projectPath = command.projectPath;
   try {
@@ -120,16 +123,16 @@ async function runScan(
       projectPath,
       command.typescriptEvidencePath === undefined
         ? {}
-        : { typescriptEvidencePath: command.typescriptEvidencePath },
+        : { typescriptEvidencePath: command.typescriptEvidencePath, artifactVersion },
     );
     const mode = command.typescript ?? context.config.typescript ?? 'auto';
     let warning = '';
     let summary = '';
     if (!context.typescriptEvidence && mode !== 'off') {
-      const result = collectAutomaticEvidence(projectPath, context, mode);
+      const result = collectAutomaticEvidence(projectPath, context, mode, artifactVersion);
       if (result && 'bytes' in result) {
         try {
-          context = await createScanContext(projectPath, { memory: result.bytes });
+          context = await createScanContext(projectPath, { memory: result.bytes, artifactVersion });
         } catch (cause) {
           if (mode !== 'auto' || !(cause instanceof TypeScriptEvidenceError)) throw cause;
           // Drop both the rejected evidence and the original project snapshot.

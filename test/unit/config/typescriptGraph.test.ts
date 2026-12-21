@@ -70,6 +70,7 @@ it('inherits per key from declaring directories without inheriting project refer
   await put('shared/base.json', {
     compilerOptions: {
       baseUrl: '../src',
+      rootDir: '../src',
       strict: true,
       jsx: 'preserve',
       paths: { old: ['removed'] },
@@ -86,8 +87,10 @@ it('inherits per key from declaring directories without inheriting project refer
     strict: false,
     jsx: 'react-jsx',
     baseUrl: 'src',
+    rootDir: 'src',
     paths: { '@/*': ['lib/*'] },
   });
+  expect(app?.origins.get('rootDir')).toBe('shared/base.json');
   expect(app?.origins.get('baseUrl')).toBe('shared/base.json');
   expect(app?.origins.get('paths')).toBe('tsconfig.json');
   expect(app?.references).toEqual([]);

@@ -1,7 +1,7 @@
 /** A half-open range in the original SFC string, measured in UTF-16 code units. */
 export type VueScriptSpan = {
   readonly kind: 'normal' | 'setup';
-  readonly language: 'js' | 'ts';
+  readonly language: 'js' | 'ts' | 'tsx';
   readonly start: number;
   readonly end: number;
 };
@@ -91,7 +91,7 @@ function decodeAttributeToken(value: string): string {
   );
 }
 
-function readTag(source: string, offset: number): Tag | undefined {
+function readTag(source: string, offset: number, tsx = false): Tag | undefined {
   const closing = source[offset + 1] === '/';
   const nameStart = offset + (closing ? 2 : 1);
   if (!letter.test(source[nameStart] ?? '')) return undefined;
@@ -157,7 +157,7 @@ function readTag(source: string, offset: number): Tag | undefined {
     }
     if (attribute === 'lang' && typeof value === 'string') {
       value = decodeAttributeToken(value);
-      if (value === 'js' || value === 'ts') hasSupportedLanguage = true;
+      if (value === 'js' || value === 'ts' || (tsx && value === 'tsx')) hasSupportedLanguage = true;
     }
     if (scriptAttributes.has(attribute) && attributes.has(attribute))
       repeatedScriptAttribute = true;
@@ -357,12 +357,14 @@ function skipTemplate(source: string, open: Tag): number {
   throw new VueScriptError('Unterminated Vue <template> block', open.offset);
 }
 
-function isSupported(language: ScriptBlock['language']): boolean {
-  return language === undefined || language === 'js' || language === 'ts';
+function isSupported(language: ScriptBlock['language'], tsx: boolean): boolean {
+  return (
+    language === undefined || language === 'js' || language === 'ts' || (tsx && language === 'tsx')
+  );
 }
 
-function scriptSpans(blocks: readonly ScriptBlock[]): readonly VueScriptSpan[] {
-  const eligible = blocks.filter((block) => !block.external && isSupported(block.language));
+function scriptSpans(blocks: readonly ScriptBlock[], tsx: boolean): readonly VueScriptSpan[] {
+  const eligible = blocks.filter((block) => !block.external && isSupported(block.language, tsx));
   for (const block of eligible) {
     for (const other of blocks) {
       if (other === block) continue;
@@ -385,7 +387,7 @@ function scriptSpans(blocks: readonly ScriptBlock[]): readonly VueScriptSpan[] {
   }
   return eligible.map(({ kind, language, start, end }) => ({
     kind,
-    language: language === 'ts' ? 'ts' : 'js',
+    language: language === 'tsx' ? 'tsx' : language === 'ts' ? 'ts' : 'js',
     start,
     end,
   }));
@@ -395,6 +397,7 @@ function scriptSpans(blocks: readonly ScriptBlock[]): readonly VueScriptSpan[] {
 export function collectVueScriptSpans(
   source: string,
   onStyle?: (language: string, index: number) => void,
+  tsx = false,
 ): readonly VueScriptSpan[] {
   const blocks: ScriptBlock[] = [];
   let hasTemplate = false;
@@ -411,7 +414,7 @@ export function collectVueScriptSpans(
       boundaries.lastIndex = markupEnd;
       continue;
     }
-    const tag = readTag(source, cursor);
+    const tag = readTag(source, cursor, tsx);
     if (tag === undefined) continue;
     if (tag.closing) throw new VueScriptError('Unexpected Vue closing tag', tag.offset);
     boundaries.lastIndex = tag.end;
@@ -444,13 +447,13 @@ export function collectVueScriptSpans(
     const language = tag.attributes.get('lang');
     const external = tag.attributes.has('src');
     if (!external && source.slice(tag.end, end).trim() === '') continue;
-    if (tag.repeatedScriptAttribute && (isSupported(language) || tag.hasSupportedLanguage)) {
+    if (tag.repeatedScriptAttribute && (isSupported(language, tsx) || tag.hasSupportedLanguage)) {
       throw new VueScriptError('Ambiguous Vue script attribute', tag.offset);
     }
-    if (kind === 'setup' && external && isSupported(language)) {
+    if (kind === 'setup' && external && isSupported(language, tsx)) {
       throw new VueScriptError('Vue script setup cannot use src', tag.offset);
     }
     blocks.push({ kind, language, external, offset: tag.offset, start: tag.end, end });
   }
-  return scriptSpans(blocks);
+  return scriptSpans(blocks, tsx);
 }

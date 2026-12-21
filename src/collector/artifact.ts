@@ -8,7 +8,7 @@ export const typeScriptEvidenceClaimLimit = 50_000;
 export const typeScriptEvidenceTextLimit = 1024;
 const digestPattern = /^[0-9a-f]{64}$/u;
 
-const artifactPrefix = Buffer.from('{"artifactVersion":1');
+const artifactPrefix = Buffer.from('{"artifactVersion":');
 
 // Only the exact serialization emitted by this collector qualifies for replacement.
 export function isTypeScriptEvidenceOutput(bytes: Buffer): boolean {
@@ -18,6 +18,10 @@ export function isTypeScriptEvidenceOutput(bytes: Buffer): boolean {
   )
     return false;
   try {
+    if (bytes[artifactPrefix.length] === '2'.charCodeAt(0)) {
+      const artifact = parseGraphEvidence(bytes);
+      return bytes.equals(Buffer.from(JSON.stringify(artifact) + '\n'));
+    }
     const artifact = parseTypeScriptEvidence(bytes);
     return bytes.equals(Buffer.from(encodeTypeScriptEvidence(artifact, artifact.inputSha256)));
   } catch (cause) {
@@ -303,6 +307,168 @@ export function parseTypeScriptEvidence(bytes: Buffer, automatic = false): TypeS
     compiler: { name, version, entrySha256 },
     config,
     inputSha256,
+    claims: checked,
+  };
+}
+
+// Graph artifacts are staged separately from the published v1 codec.
+export const graphCompiler = {
+  name: 'typescript',
+  version: '5.9.3',
+  entrySha256: '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675',
+} as const;
+export type GraphProject = {
+  config: string;
+  bases: readonly string[];
+  references: readonly string[];
+  files: readonly string[];
+};
+export type GraphSpan = { file: string; start: number; end: number; language: 'ts' | 'tsx' };
+export type GraphClaim = TypeScriptClaim & { project: string; spanIndex: number | null };
+export type GraphEvidence = {
+  artifactVersion: 2;
+  compiler: typeof graphCompiler;
+  config: string;
+  inputSha256: string;
+  projects: GraphProject[];
+  spans: GraphSpan[];
+  claims: GraphClaim[];
+};
+
+function graphPath(value: unknown): string {
+  if (typeof value !== 'string' || !isPortableEvidencePath(value))
+    throw new InvalidEvidenceData('invalid graph path');
+  return value;
+}
+function paths(value: unknown, ordered = true): string[] {
+  if (!Array.isArray(value)) throw new InvalidEvidenceData('invalid graph paths');
+  const list = value.map(graphPath);
+  if (ordered && list.some((path, i) => i > 0 && path <= (list[i - 1] ?? '')))
+    throw new InvalidEvidenceData('unordered graph paths');
+  return list;
+}
+
+export function parseGraphEvidence(bytes: Buffer, automatic = false): GraphEvidence {
+  if (bytes.length > typeScriptEvidenceByteLimit)
+    throw new InvalidEvidenceData('artifact exceeds 8 MiB');
+  const text = decodeText(bytes);
+  rejectDuplicateMembers(text);
+  const raw = parseJson(text);
+  if (
+    typeof raw === 'object' &&
+    raw !== null &&
+    'artifactVersion' in raw &&
+    raw.artifactVersion === 1
+  )
+    throw new InvalidEvidenceData('Legacy artifact v1. Regenerate with the v2 collector');
+  const { artifactVersion, compiler, config, inputSha256, projects, spans, claims } =
+    recordWithKeys(
+      raw,
+      ['artifactVersion', 'compiler', 'config', 'inputSha256', 'projects', 'spans', 'claims'],
+      'graph artifact',
+    );
+  const identity = recordWithKeys(compiler, ['name', 'version', 'entrySha256'], 'compiler');
+  if (
+    artifactVersion !== 2 ||
+    identity['name'] !== graphCompiler.name ||
+    identity['version'] !== graphCompiler.version ||
+    identity['entrySha256'] !== graphCompiler.entrySha256 ||
+    typeof inputSha256 !== 'string' ||
+    !digestPattern.test(inputSha256) ||
+    !Array.isArray(projects) ||
+    projects.length > 64 ||
+    !Array.isArray(spans) ||
+    !Array.isArray(claims) ||
+    claims.length > typeScriptEvidenceClaimLimit
+  )
+    throw new InvalidEvidenceData('invalid graph artifact identity or inventory');
+  const rows: GraphProject[] = [];
+  const members = new Map<string, Set<string>>();
+  for (const entry of projects as unknown[]) {
+    const row = recordWithKeys(entry, ['config', 'bases', 'references', 'files'], 'project');
+    const file = graphPath(row['config']);
+    if (file <= (rows.at(-1)?.config ?? ''))
+      throw new InvalidEvidenceData('unordered graph projects');
+    const files = paths(row['files']);
+    rows.push({
+      config: file,
+      bases: paths(row['bases'], false),
+      references: paths(row['references']),
+      files,
+    });
+    members.set(file, new Set(files));
+  }
+  const primary = graphPath(config);
+  if (!members.has(primary)) throw new InvalidEvidenceData('missing primary config');
+  const ranges: GraphSpan[] = [];
+  for (const entry of spans as unknown[]) {
+    const { file, start, end, language } = recordWithKeys(
+      entry,
+      ['file', 'start', 'end', 'language'],
+      'span',
+    );
+    const path = graphPath(file);
+    const last = ranges.at(-1);
+    if (
+      !path.endsWith('.vue') ||
+      !integer(start, 0) ||
+      !integer(end, start + 1) ||
+      (language !== 'ts' && language !== 'tsx') ||
+      (last &&
+        (path < last.file ||
+          (path === last.file && (start < last.end || language !== last.language))))
+    )
+      throw new InvalidEvidenceData('invalid graph span');
+    ranges.push({ file: path, start, end, language });
+  }
+  const checked: GraphClaim[] = [];
+  for (const entry of claims as unknown[]) {
+    const { project, spanIndex, ...fields } = recordWithKeys(
+      entry,
+      [
+        'file',
+        'reference',
+        'specifier',
+        'position',
+        'owner',
+        'declaration',
+        'project',
+        'spanIndex',
+      ],
+      'graph claim',
+    );
+    const claim = parseClaim(fields, automatic);
+    const last = checked.at(-1);
+    if (
+      last &&
+      (compareTypeScriptClaims(last, claim) >= 0 ||
+        (sameTypeScriptOccurrence(last, claim) && last.owner !== claim.owner))
+    )
+      throw new InvalidEvidenceData('duplicate, conflicting or unordered graph claims');
+    if (
+      typeof project !== 'string' ||
+      !members.get(project)?.has(claim.file) ||
+      (spanIndex !== null && !integer(spanIndex, 0))
+    )
+      throw new InvalidEvidenceData('invalid claim membership');
+    if (spanIndex !== null) {
+      const span = ranges[spanIndex];
+      if (
+        span?.file !== claim.file ||
+        claim.position.offset < span.start ||
+        claim.position.offset >= span.end
+      )
+        throw new InvalidEvidenceData('invalid claim span');
+    } else if (claim.file.endsWith('.vue')) throw new InvalidEvidenceData('missing claim span');
+    checked.push({ ...claim, project, spanIndex });
+  }
+  return {
+    artifactVersion,
+    compiler: graphCompiler,
+    config: primary,
+    inputSha256,
+    projects: rows,
+    spans: ranges,
     claims: checked,
   };
 }

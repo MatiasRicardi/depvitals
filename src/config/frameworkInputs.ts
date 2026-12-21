@@ -140,6 +140,7 @@ export async function selectFrameworkInputs(
   policy: ProjectConfig,
   entries: readonly string[],
   ts: { bytes?: Buffer; unsafe?: boolean },
+  capture?: (file: string, bytes: Buffer) => void,
 ): Promise<FrameworkInputs> {
   const selected: Selected[] = [];
   const skipped: Skipped[] = [];
@@ -166,6 +167,7 @@ export async function selectFrameworkInputs(
             ? ts.bytes
             : await readConfigFile(join(manifest.root, file), { maxBytes: limit });
         if (!bytes) throw new InputError(ts.unsafe ? 'unsafe' : 'invalid');
+        capture?.(file, bytes);
         selected.push(parse(family, file, bytes));
       } catch (error) {
         skipped.push({ file, reason: error instanceof InputError ? error.reason : 'invalid' });

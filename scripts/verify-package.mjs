@@ -119,6 +119,7 @@ const REQUIRED_FILES = [
   'package/dist/collector/automatic.js',
   'package/dist/collector/collect.js',
   'package/dist/collector/compiler.js',
+  'package/dist/collector/graphInputs.js',
   'package/dist/collector/index.js',
   'package/dist/collector/inputs.js',
   'package/dist/collector/launch.js',

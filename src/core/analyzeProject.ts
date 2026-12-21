@@ -472,6 +472,14 @@ async function collectUsage(
     isTypeScriptAlias = createTypeScriptAliasCheck(manifest.root, aliasFiles, typescriptAliases);
   }
 
+  const tsxComponents =
+    typescriptEvidence?.artifact.artifactVersion === 2
+      ? new Set(
+          typescriptEvidence.artifact.spans
+            .filter((span) => span.language === 'tsx')
+            .map((span) => span.file),
+        )
+      : undefined;
   let sourceFilesScanned = 0;
   let nestedPackageSourceFiles = 0;
   for (const file of sourceFiles) {
@@ -490,7 +498,9 @@ async function collectUsage(
     const verifySource =
       typescriptEvidence !== undefined &&
       ((nodeScope?.nested === false && isTypeScriptSource(relativeFile)) ||
-        (typescriptEvidence.projectInputs.coverJavaScript && !isVue && isSupportedFile(file)))
+        (typescriptEvidence.projectInputs.coverJavaScript &&
+          (!isVue || typescriptEvidence.artifact.artifactVersion === 2) &&
+          isSupportedFile(file)))
         ? (bytes: Buffer): void => {
             typescriptEvidence.verifySource(relativeFile, bytes);
             verifiedSourcePaths?.add(relativeFile);
@@ -501,6 +511,7 @@ async function collectUsage(
       file,
       nodeScope?.packageType,
       isVue,
+      tsxComponents?.has(relativeFile) ?? false,
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
       nodeScope?.nested === false ? legacy.inspector(relativeFile) : undefined,
@@ -621,7 +632,16 @@ async function collectUsage(
   }
   for (const claim of typescriptEvidence?.artifact.claims ?? []) {
     if (verifiedSourcePaths?.has(claim.file) && manifest.declaredDependencyNames.has(claim.owner)) {
-      add(claim.owner, { kind: 'typescript-resolution', ...claim });
+      const { file, reference, specifier, position, owner, declaration } = claim;
+      add(owner, {
+        kind: 'typescript-resolution',
+        file,
+        reference,
+        specifier,
+        position,
+        owner,
+        declaration,
+      });
     }
   }
   // Only qualifying unused candidates can move to an informational section.
@@ -780,6 +800,7 @@ async function readAndExtract(
   file: string,
   packageType: string | undefined,
   isVue: boolean,
+  vueTsx: boolean,
   verifySource?: (bytes: Buffer) => void,
   onStyle?: (language: string, index: number) => void,
   inspectTokens?: (tokens: readonly Token[]) => void,
@@ -820,7 +841,7 @@ async function readAndExtract(
   }
 
   try {
-    if (isVue) return collectVueModuleSpecifiers(source, onStyle);
+    if (isVue) return collectVueModuleSpecifiers(source, vueTsx, onStyle);
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
       jsx: usesJsxSyntax(file, source),
@@ -846,17 +867,18 @@ async function readAndExtract(
  */
 function collectVueModuleSpecifiers(
   source: string,
+  vueTsx: boolean,
   onStyle?: (language: string, index: number) => void,
 ): readonly PositionedModuleSpecifierOccurrence[] | undefined {
-  const spans = collectVueScriptSpans(source, onStyle);
+  const spans = collectVueScriptSpans(source, onStyle, vueTsx);
   if (spans.length === 0) return undefined;
 
   const positionAt = createSourcePositioner(source);
   return spans.flatMap(({ start, end, language }) =>
     collectModuleSpecifiers(source.slice(start, end), {
       module: true,
-      typescript: language === 'ts',
-      jsx: false,
+      typescript: language === 'ts' || language === 'tsx',
+      jsx: language === 'tsx',
     }).map((occurrence) => ({
       ...occurrence,
       position: positionAt(start + occurrence.position.offset),

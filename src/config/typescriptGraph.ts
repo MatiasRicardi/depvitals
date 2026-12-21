@@ -116,7 +116,12 @@ function settings(
         key,
         strings(value).map((path) => local(directory, path)),
       );
-    } else if (key === 'baseUrl' || key === 'outDir' || key === 'declarationDir') {
+    } else if (
+      key === 'baseUrl' ||
+      key === 'rootDir' ||
+      key === 'outDir' ||
+      key === 'declarationDir'
+    ) {
       if (typeof value !== 'string') throw new InputError('invalid');
       options.set(key, local(directory, value || '.'));
     } else options.set(key, value);
@@ -142,6 +147,7 @@ export async function readTypeScriptGraph(
   inputs: FrameworkInputs,
   rootEntries: readonly string[],
   ignore: readonly string[],
+  capture?: (file: string, bytes: Buffer) => void,
 ): Promise<TypeScriptGraph> {
   const configs = new Map<string, TypeScriptProject>();
   const documents = new Map<string, Document>();
@@ -200,6 +206,7 @@ export async function readTypeScriptGraph(
         canonical: true,
         maxBytes: 1024 * 1024,
       });
+      capture?.(path, bytes);
       documents.set(path, readFrameworkJson(decoder.decode(bytes)));
     }
     return path;

@@ -20,11 +20,14 @@ import * as launch from '../src/collector/launch.js';
 import { runCli } from '../src/cli/runCli.js';
 import { createScanContext } from '../src/core/scanContext.js';
 import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
-import { collectFromInputs } from '../src/collector/collect.js';
+import { collectFromInputs, collectGraphEvidence } from '../src/collector/collect.js';
 
-import { encodeTypeScriptEvidence } from '../src/collector/artifact.js';
+import { encodeTypeScriptEvidence, parseGraphEvidence } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
-import { readTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
+import {
+  readTypeScriptEvidence,
+  readBoundTypeScriptEvidence,
+} from '../src/scanner/typescriptEvidence.js';
 import { openCompilerProgram } from '../src/collector/compiler.js';
 import { runCollector, collectTypeScriptDeclarations } from '../src/collector/index.js';
 
@@ -1087,4 +1090,358 @@ describe('collector publication and automatic analysis', () => {
       });
     },
   );
+});
+
+describe('staged v2 project graph', () => {
+  const component =
+    '<template>😺</template>\r\n<script lang="ts">import { api } from "plain";</script>\r\n<script setup lang="ts">\r\nimport "plain";</script>';
+  async function setup(root: string, layout: 'npm' | 'pnpm'): Promise<string> {
+    await installCompiler(root, layout);
+    const provider = packagePath(root, '@types/plain', layout);
+    await write(provider, 'package.json', '{"name":"@types/plain","types":"index.d.ts"}');
+    await write(provider, 'index.d.ts', 'export declare const api:string;');
+    await expose(root, '@types/plain', provider, layout);
+    await write(
+      root,
+      'tsconfig.json',
+      '{"files":[],"references":[{"path":"tools.json"},{"path":"app.json"}]}',
+    );
+    await write(
+      root,
+      'shared/base.json',
+      '{"compilerOptions":{"module":"ESNext","moduleResolution":"bundler","jsx":"preserve","resolveJsonModule":true,"allowJs":true}}',
+    );
+    await write(root, 'app.json', '{"extends":"./shared/base.json","include":["src"]}');
+    await write(
+      root,
+      'tools.json',
+      '{"compilerOptions":{"module":"commonjs"},"files":["tool.ts"]}',
+    );
+    await write(root, 'tool.ts', 'import "plain";');
+    await write(root, 'src/App.vue', component);
+    await write(
+      root,
+      'vite.config.js',
+      "import jsx from '@vitejs/plugin-vue-jsx'; export default {plugins:[jsx()]};",
+    );
+    await write(
+      root,
+      'src/Other.vue',
+      '<script lang="tsx">import "plain"; const el=<div/>;</script>',
+    );
+    await write(root, 'src/main.ts', 'import "plain"; import settings from "./data.json";');
+    await write(root, 'src/helper.js', 'export const helper=1;');
+    await write(root, 'src/data.json', '{}');
+    return join(provider, 'index.d.ts');
+  }
+  it.each(['npm', 'pnpm'] as const)(
+    'binds manual and isolated worker claims to %s graph inputs',
+    async (layout) => {
+      await project(async (root, scratch) => {
+        const declaration = await setup(root, layout);
+        const output = join(scratch, 'artifact.json');
+        expect(await runCollector([root, '--output', output], 2)).toBe(0);
+        const bytes = await readFile(output);
+        const artifact = parseGraphEvidence(bytes);
+        expect(artifact.projects.map((row) => row.config)).toEqual([
+          'app.json',
+          'tools.json',
+          'tsconfig.json',
+        ]);
+        expect(artifact.projects[0]?.bases).toEqual(['shared/base.json']);
+        expect(artifact.spans.map((span) => span.language)).toEqual(['ts', 'ts', 'tsx']);
+        expect(
+          artifact.claims.map(({ file, project, spanIndex }) => [file, project, spanIndex]),
+        ).toEqual([
+          ['src/App.vue', 'app.json', 0],
+          ['src/App.vue', 'app.json', 1],
+          ['src/Other.vue', 'app.json', 2],
+          ['src/main.ts', 'app.json', null],
+          ['tool.ts', 'tools.json', null],
+        ]);
+        expect(artifact.claims[0]?.position.offset).toBe(component.indexOf('"plain"'));
+        const bound = await createScanContext(root, {
+          typescriptEvidencePath: output,
+          artifactVersion: 2,
+        });
+        expect((await analyzeProjectDetailed(bound)).typescriptResolution?.inputSha256).toBe(
+          artifact.inputSha256,
+        );
+        const worker = launch.collectAutomaticEvidence(root, bound, 'strict', 2);
+        if (!worker || 'failure' in worker) throw new Error(worker?.failure ?? 'missing worker');
+        const automated = await createScanContext(root, {
+          memory: worker.bytes,
+          artifactVersion: 2,
+        });
+        expect(automated.typescriptEvidence?.artifact.inputSha256).toBe(artifact.inputSha256);
+        expect(automated.typescriptEvidence?.artifact.claims).toMatchObject(artifact.claims);
+        await appendFile(declaration, '\n');
+        await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+          'fingerprint changed',
+        );
+        await expect(analyzeProjectDetailed(bound)).rejects.toThrow('inputs changed');
+      });
+    },
+    60000,
+  );
+  it('rejects stale inputs, edits and source coverage gaps before use', async () => {
+    await project(async (root, scratch) => {
+      await setup(root, 'npm');
+      const output = join(scratch, 'saved.json');
+      const { text, verifySources } = await collectGraphEvidence(root);
+      await writeFile(output, text);
+      const read = (): ReturnType<typeof readBoundTypeScriptEvidence> =>
+        readBoundTypeScriptEvidence(root, output, undefined, 2);
+      for (const name of [
+        'shared/base.json',
+        'tools.json',
+        'src/App.vue',
+        'src/helper.js',
+        'src/data.json',
+        'package.json',
+      ]) {
+        const file = join(root, name);
+        const original = await readFile(file);
+        await appendFile(file, ' ');
+        await expect(read()).rejects.toThrow('fingerprint changed');
+        await writeFile(file, original);
+      }
+      await write(root, 'src/new.ts', '');
+      await expect(verifySources()).rejects.toThrow('changed during collection');
+      await expect(read()).rejects.toThrow('fingerprint changed');
+      await rm(join(root, 'src/new.ts'));
+      const artifact = parseGraphEvidence(Buffer.from(text));
+      for (const edited of [
+        { ...artifact, extra: 1 },
+        { ...artifact, spans: [] },
+        { ...artifact, projects: artifact.projects.slice().reverse() },
+        {
+          ...artifact,
+          claims: artifact.claims.map((claim) => ({ ...claim, project: 'tools.json' })),
+        },
+        {
+          ...artifact,
+          claims: artifact.claims.map((claim) => ({
+            ...claim,
+            position: { ...claim.position, line: 55 },
+          })),
+        },
+        { ...artifact, compiler: { ...artifact.compiler, entrySha256: '0'.repeat(64) } },
+      ]) {
+        await writeFile(output, JSON.stringify(edited));
+        await expect(read()).rejects.toThrow();
+      }
+      await writeFile(output, text);
+      await rm(join(root, 'src/helper.js'));
+      await expect(read()).rejects.toThrow('fingerprint changed');
+    });
+  }, 60000);
+  it('binds zero claims, rejects v1 and preserves auto, strict and off behavior', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(root, 'main.ts', 'export const value=1;');
+      const output = join(root, 'artifact.json');
+      const options = { cwd: root, version: '0.9.0', artifactVersion: 2 as const };
+      expect(await runCollector([root, '--output', output], 2)).toBe(0);
+      expect(parseGraphEvidence(await readFile(output)).claims).toEqual([]);
+      const result = await runCli(['--typescript-evidence', output, '--format', 'json'], options);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('"artifactVersion": 2');
+      expect(await runCollector([root, '--output', output], 2)).toBe(0);
+      const entry = join(root, 'node_modules/typescript/lib/typescript.js');
+      const original = await readFile(entry);
+      await appendFile(entry, '\n');
+      await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+        'Unverified graph compiler',
+      );
+      await writeFile(entry, original);
+      await writeFile(output, '{"artifactVersion":1}');
+      const legacy = await runCli(['--typescript-evidence', output], options);
+      expect(legacy.stdout).toBe('');
+      expect(legacy.stderr).toContain('Regenerate');
+      await write(root, 'tsconfig.json', '{"references":[{"path":"missing.json"}]}');
+      const auto = await runCli(['--typescript', 'auto'], options);
+      expect(auto.stderr.match(/Continuing with static analysis/gu)).toHaveLength(1);
+      expect(auto.stdout).not.toBe('');
+      expect(await runCli(['--typescript', 'strict'], options)).toMatchObject({
+        exitCode: 1,
+        stdout: '',
+      });
+      expect((await runCli(['--typescript', 'off'], options)).stderr).toBe('');
+    });
+  }, 60000);
+  it('rejects virtual collisions and statements split across blocks', async () => {
+    await project(async (root) => {
+      await setup(root, 'npm');
+      await rm(join(root, 'vite.config.js'));
+      const inputs = await readTypeScriptInputs(root, undefined, undefined, false, true);
+      expect(inputs.graph?.spans.map((span) => span.language)).toEqual(['ts', 'ts']);
+      await write(root, 'src/App.vue.ts', '');
+      await expect(collectGraphEvidence(root)).rejects.toThrow('Conflicting virtual');
+      await rm(join(root, 'src/App.vue.ts'));
+      await write(
+        root,
+        'src/App.vue',
+        '<script lang="ts">import</script><script setup lang="ts">"plain";</script>',
+      );
+      await expect(collectGraphEvidence(root)).rejects.toThrow('crosses script');
+    });
+  }, 30000);
+});
+
+describe('staged v2 nested project inputs', () => {
+  it('resolves a nested rootDir and binds listed JSON without granting source credit', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(root, 'tsconfig.json', '{"files":[],"references":[{"path":"app"}]}');
+      await write(
+        root,
+        'app/tsconfig.json',
+        JSON.stringify({
+          compilerOptions: { module: 'commonjs', rootDir: './src', resolveJsonModule: true },
+          files: ['src/main.ts', 'src/data.json', 'src/data.json', 'src/a.ts'],
+        }),
+      );
+      await write(
+        root,
+        'app/src/main.ts',
+        'import data = require("./data.json"); export const n = data.n;',
+      );
+      await write(root, 'app/src/a.ts', 'export const a = 1;');
+      await write(root, 'app/src/data.json', '{"n":1}');
+      const { text, verifySources } = await collectGraphEvidence(root);
+      await verifySources();
+      const artifact = parseGraphEvidence(Buffer.from(text));
+      expect(artifact.projects[0]?.files).toEqual([
+        'app/src/a.ts',
+        'app/src/data.json',
+        'app/src/main.ts',
+      ]);
+      expect(artifact.claims).toEqual([]);
+      const output = join(scratch, 'artifact.json');
+      await writeFile(output, text);
+      const bound = await readBoundTypeScriptEvidence(root, output, undefined, 2);
+      expect(bound.artifact).toEqual(artifact);
+      await write(root, 'app/src/data.json', '{"n":2}');
+      await expect(verifySources()).rejects.toThrow('changed during collection');
+      await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
+    });
+  }, 30000);
+
+  it('rejects missing, ignored, nested and disabled JSON roots', async () => {
+    await project(async (root) => {
+      await write(root, 'main.ts', 'export {};');
+      await write(root, 'depvitals.config.json', '{"ignorePaths":["ignored.json"]}');
+      await write(root, 'child/package.json', '{}');
+      for (const name of ['ignored.json', 'child/data.json', 'data.json'])
+        await write(root, name, '{}');
+      for (const name of ['missing.json', 'ignored.json', 'child/data.json', 'data.json']) {
+        await write(
+          root,
+          'tsconfig.json',
+          JSON.stringify({
+            compilerOptions: { module: 'commonjs', resolveJsonModule: name !== 'data.json' },
+            files: ['main.ts', name],
+          }),
+        );
+        await expect(readTypeScriptInputs(root, undefined, undefined, false, true)).rejects.toThrow(
+          'outside the collector fingerprint',
+        );
+      }
+    });
+  });
+});
+
+describe('staged v2 Vue source isolation', () => {
+  it('keeps import-free components separate and preserves Unicode line breaks and UTF-16 offsets', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(root, 'tsconfig.json', '{"compilerOptions":{"module":"commonjs"}}');
+      await write(
+        root,
+        'node_modules/@types/node/package.json',
+        '{"name":"@types/node","types":"index.d.ts"}',
+      );
+      await write(
+        root,
+        'node_modules/@types/node/index.d.ts',
+        'declare var process: { cwd(): string };',
+      );
+      await write(root, 'A.vue', '<script lang="ts">const process = {};</script>');
+      const source =
+        '<template>😺\u2028text\u2029</template><script lang="ts">process.cwd();</script>';
+      await write(root, 'B.vue', source);
+      const { text } = await collectGraphEvidence(root);
+      const artifact = parseGraphEvidence(Buffer.from(text));
+      expect(artifact.claims).toMatchObject([
+        {
+          file: 'B.vue',
+          owner: '@types/node',
+          reference: 'process',
+          position: {
+            offset: source.indexOf('process'),
+            line: 3,
+            column: source.indexOf('process') - source.lastIndexOf('\u2029'),
+          },
+        },
+      ]);
+      const output = join(scratch, 'claims.json');
+      await writeFile(output, text);
+      expect((await readBoundTypeScriptEvidence(root, output, undefined, 2)).artifact).toEqual(
+        artifact,
+      );
+
+      // Ordinary CommonJS scripts must still share the configured global scope.
+      await rm(join(root, 'A.vue'));
+      await rm(join(root, 'B.vue'));
+      await write(root, 'A.ts', 'const process = {};');
+      await write(root, 'B.ts', 'process.cwd();');
+      expect(
+        parseGraphEvidence(Buffer.from((await collectGraphEvidence(root)).text)).claims,
+      ).toEqual([]);
+    });
+  }, 30000);
+  it('credits imports only in verified TSX spans and keeps the legacy scanner unchanged', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"commonjs","jsx":"preserve"},"include":["src"]}',
+      );
+      await write(
+        root,
+        'vite.config.js',
+        "import jsx from '@vitejs/plugin-vue-jsx'; export default {plugins:[jsx()]};",
+      );
+      const source =
+        '<template>😺\u2028</template><script lang="tsx">import "plain"; const view: unknown = <div>import "decoy"</div>;</script>';
+      await write(root, 'src/Only.vue', source);
+      await write(root, 'outside.vue', '<script lang="tsx">import "bundled";</script>');
+      await write(root, 'src/main.ts', 'export {};');
+      const output = join(scratch, 'artifact.json');
+      expect(await runCollector([root, '--output', output], 2)).toBe(0);
+      const context = await createScanContext(root, {
+        typescriptEvidencePath: output,
+        artifactVersion: 2,
+      });
+      const analysis = await analyzeProjectDetailed(context);
+      expect(analysis.findings.unusedDependencies).not.toContain('plain');
+      expect(analysis.findings.unusedDependencies).toContain('bundled');
+      expect(analysis.findings.missingDependencies).not.toContain('decoy');
+      expect(analysis.packages.find((pkg) => pkg.name === 'plain')?.evidence).toMatchObject([
+        {
+          kind: 'source',
+          file: 'src/Only.vue',
+          position: { offset: source.indexOf('"plain"'), line: 2 },
+        },
+      ]);
+      const legacy = join(scratch, 'legacy.json');
+      expect(await runCollector([root, '--output', legacy])).toBe(0);
+      const v1 = await createScanContext(root, { typescriptEvidencePath: legacy });
+      expect((await analyzeProjectDetailed(v1)).findings.unusedDependencies).toContain('plain');
+    });
+  }, 30000);
 });
