@@ -333,11 +333,24 @@ export async function collectGraphEvidence(
         graph.selected.get(graph.virtual.get(name)?.file ?? evidencePath(project, name)) ===
         row.config,
     );
+    // The graph owns script membership. Let the scoped compiler host also
+    // check JSON globs against ignored inputs and the future output path.
+    const include =
+      options['resolveJsonModule'] === true
+        ? config.include?.filter((pattern) => pattern.endsWith('.json'))
+        : undefined;
     const current = {
       ...inputs,
       sources,
       scopedAliasResolution: true,
-      configBytes: Buffer.from(JSON.stringify({ compilerOptions: options, files: names })),
+      configBytes: Buffer.from(
+        JSON.stringify({
+          compilerOptions: options,
+          files: names,
+          include,
+          exclude: config.exclude,
+        }),
+      ),
     };
     const opened = await openCompilerProgram(project, current, output, true, {
       compiler,
@@ -415,7 +428,7 @@ export async function collectGraphEvidence(
       const latest = await readTypeScriptInputs(root, undefined, output, automatic, true);
       await inputs.verifyRoot();
       if (inputs.inputSha256 !== latest.inputSha256)
-        throw new Error('TypeScript graph changed during collection');
+        throw new Error('TypeScript graph inputs changed during collection');
       for (const check of checks) check();
     },
   };

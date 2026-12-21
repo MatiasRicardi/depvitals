@@ -1,5 +1,5 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { compareStrings } from '../core/evidence.js';
 import { sourceDiscoveryDefaults } from '../scanner/sourceFiles.js';
 import { type FrameworkInputs, validateCompilerOptions } from './frameworkInputs.js';
@@ -51,6 +51,7 @@ function local(directory: string, request: string): string {
 }
 
 function settings(
+  root: string,
   file: string,
   doc: Document,
   bases: TypeScriptProject[],
@@ -123,7 +124,11 @@ function settings(
       key === 'declarationDir'
     ) {
       if (typeof value !== 'string') throw new InputError('invalid');
-      options.set(key, local(directory, value || '.'));
+      // Preserve standalone absolute baseUrl only when it resolves inside this root.
+      if (key === 'baseUrl' && isAbsolute(value)) {
+        const path = relative(root, value).split(sep).join('/');
+        options.set(key, local('.', path || '.'));
+      } else options.set(key, local(directory, value || '.'));
     } else options.set(key, value);
     origins.set(key, file);
   }
@@ -247,7 +252,7 @@ export async function readTypeScriptGraph(
       file,
       bases.reduce((height, base) => Math.max(height, 1 + (heights.get(base.file) ?? 0)), 0),
     );
-    const project = settings(file, doc, bases, unresolved);
+    const project = settings(inputs.root, file, doc, bases, unresolved);
     configs.set(file, project);
     resolving.delete(file);
     return project;

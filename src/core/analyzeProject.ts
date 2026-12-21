@@ -71,7 +71,7 @@ import {
   type PositionedModuleSpecifierOccurrence,
 } from '../scanner/moduleSpecifiers.js';
 import { classifyPackageSpecifier, isPackageSelfReference } from '../scanner/packageSpecifier.js';
-import { createTypeScriptAliasCheck } from '../scanner/typescriptAliases.js';
+import { createTypeScriptSourceResolver } from '../scanner/typescriptAliases.js';
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
 import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
@@ -258,7 +258,7 @@ export async function analyzeProjectDetailed(
     config.ignorePaths,
     context.configEvidence,
     typescriptEvidence,
-    context.typescriptAliases,
+    context.typescriptGraph,
     options.frameworkEvidence,
   );
   const artifact = typescriptEvidence?.artifact;
@@ -439,7 +439,7 @@ async function collectUsage(
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
   typescriptEvidence?: ScanContext['typescriptEvidence'],
-  typescriptAliases?: ScanContext['typescriptAliases'],
+  graph?: ScanContext['typescriptGraph'],
   frameworkEvidence: readonly FrameworkEvidence[] = [],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
@@ -467,15 +467,15 @@ async function collectUsage(
     ],
   ]);
 
-  let isTypeScriptAlias: ReturnType<typeof createTypeScriptAliasCheck> | undefined;
-  if (typescriptAliases !== undefined) {
-    const aliasFiles = new Map<string, boolean>();
+  let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
+  if (graph?.projects.length) {
+    const inventory = new Map<string, boolean>();
     for (const file of sourceFiles) {
-      if (extname(file) === '.vue' || !isSupportedFile(file)) continue;
+      if (!isSupportedFile(file)) continue;
       const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
-      aliasFiles.set(file, !scope.nested);
+      inventory.set(evidencePath(manifest.root, file), !scope.nested);
     }
-    isTypeScriptAlias = createTypeScriptAliasCheck(manifest.root, aliasFiles, typescriptAliases);
+    resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
   const tsxComponents =
@@ -556,19 +556,15 @@ async function collectUsage(
     sourceFilesScanned += 1;
     if (scope.nested) nestedPackageSourceFiles += 1;
 
+    const sourceContext =
+      !scope.nested && occurrences.length ? resolveSource?.(relativeFile) : undefined;
     for (const occurrence of occurrences) {
       const specifier = occurrence.specifier;
       if (isPackageSelfReference(specifier, scope.selfReference)) continue;
       const classified = classifyPackageSpecifier(specifier);
 
       if (classified.kind === 'external') {
-        if (
-          !scope.nested &&
-          isTypeScriptSource(relativeFile) &&
-          occurrence.kind !== 'require' &&
-          isTypeScriptAlias?.(specifier) === true
-        )
-          continue;
+        if (sourceContext?.resolve(specifier, occurrence.kind).kind === 'local') continue;
         if (
           !scope.nested &&
           specifier === 'primevue/chart' &&

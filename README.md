@@ -151,7 +151,7 @@ depvitals --format json --explain demo-missing ./project
 ```
 
 An explanation reports one exact package. Its exit status follows that package's result. Use a full
-scan to enforce a project-wide check. Static scans use report v3. Automatic or explicit compiler evidence selects v4, even with zero claims. Use `schemaVersion` to select the matching [schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md).
+scan to enforce a project-wide check. This development build emits report v5 for every completed scan and explanation. Check `analysis.mode` for `static` or `typescript`, including runs with zero compiler claims. Use `schemaVersion` to select the matching [schema and examples](https://github.com/MatiasRicardi/depvitals/blob/main/schemas/README.md).
 `tool.version` identifies the CLI package version.
 For v0.6.1, use the [tagged report v2 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.6.1/schemas).
 For the historical v0.5.0 producer, use its [report v1 schema and guide](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/schemas).
@@ -188,16 +188,16 @@ use the local tarball procedure in the CI guide. The
 [pinned Puppeteer Stream example](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#public-example-puppeteer-stream)
 shows the same behavior for both Node and Chrome types in a public project.
 
-### Automatic TypeScript analysis in v0.8.4
+### Automatic TypeScript analysis
 
 Run `depvitals` as usual. With a root tsconfig and a declared or installed TypeScript
 compiler, DepVitals tries to collect and validate evidence in memory. It writes no
 artifact. The worker checks the local compiler entry against pinned SHA-256 digests
-for TypeScript 5.8.3, 5.9.2 and 5.9.3 before loading it.
+for TypeScript 5.9.3 before loading it.
 
 - `--typescript auto` (default) warns on collection failure and continues with a static scan.
-- `--typescript off` skips compiler collection and keeps JSON report v3.
-- `--typescript strict` requires successful collection and produces JSON report v4 with `--format json`.
+- `--typescript off` selects static analysis.
+- `--typescript strict` requires successful collection and produces JSON report v5 with `--format json`.
 
 Set `{"typescript":"off"}` in `depvitals.config.json` for a persistent preference.
 The command line takes precedence. See [supported configurations](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#automatic-typescript-analysis).
@@ -206,9 +206,8 @@ The command line takes precedence. See [supported configurations](https://github
 
 The explicit workflow can credit a declared `@types` package when the selected project's
 TypeScript compiler resolves a supported source reference to that declaration. It requires
-project-local TypeScript **5.9.3** and a supported standalone root `tsconfig.json` using Node16 or CommonJS with Node resolution.
-From v0.8.2, both modes accept `allowJs`. The collector includes JavaScript inputs in
-the fingerprint and attributes declarations from supported TypeScript references.
+project-local TypeScript **5.9.3** and a supported local project graph.
+The development build requires evidence v2. Regenerate all saved v1 artifacts.
 Generate the artifact with `depvitals-collect-typescript`, then pass its path to a scan or
 explanation with `--typescript-evidence`. Run the collector on a project and compiler you trust.
 Regenerate the artifact after changes to covered inputs, the compiler or the installed dependency tree.
@@ -216,7 +215,13 @@ See the [commands, supported inputs and walkthrough](https://github.com/MatiasRi
 
 ## CI with a fixed version
 
-For a fixed report v3, install DepVitals v0.8.8 once published and commit
+For the v0.9.0 development build, install the locally packed CLI and use the
+[v5 workflows and verifier](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md).
+Upgrade the CLI, copied scripts, verifier and lockfile in the same change.
+
+### Historical v0.8.8 workflows
+
+For the published v3 static workflow, pin DepVitals v0.8.8 and commit
 the npm lockfile. For a build before publication, follow the [local tarball procedure](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#pre-release-local-consumer).
 
 ```sh
@@ -236,7 +241,7 @@ npm ci --ignore-scripts --include=dev
 npm run --silent check:dependencies
 ```
 
-The [v3 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md)
+The [historical v3 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/v0.8.8/docs/examples/ci/README.md)
 captures and uploads the report, diagnostics and status, then enforces the result with the
 installed v3 schema and requires `ajv@6.15.0` as an exact dev dependency. When adopting the recipe,
 update the DepVitals and Ajv pins, copied recipe files and lockfile in the same change. For v2, keep `depvitals@0.6.1` and its
@@ -245,7 +250,7 @@ Use `--diagnostics` to include scope facts. Notices alone do
 not fail a check. For a historical JSON v1 workflow, pair the exact `depvitals@0.5.0` pin with its
 [tagged v1 recipe](https://github.com/MatiasRicardi/depvitals/tree/v0.5.0/docs/examples/ci).
 
-For the opt-in workflow, use the [v4 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/main/docs/examples/ci/README.md#opt-in-to-typescript-evidence-on-v08).
+For the opt-in workflow, use the [v4 CI recipe](https://github.com/MatiasRicardi/depvitals/blob/v0.8.8/docs/examples/ci/README.md#opt-in-to-typescript-evidence-on-v08).
 It runs the collector after the locked install and verifies the scan with the installed v4 schema.
 
 ## Optional configuration
@@ -272,9 +277,9 @@ Scans cover JS/TS, JSX/TSX, declaration files and supported inline Vue scripts, 
 script commands and bounded ESLint/Jest hints. The selected root's `tsconfig.json` can credit an
 exact declared package through `extends` or an eligible explicit `compilerOptions.types` list.
 `--explain` shows the selector. Only source evidence creates missing findings.
-Automatic compiler analysis supports one local sibling base config. Static scanning
+Compiler analysis supports local base configs and project references. Static scanning
 recognizes [local aliases](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#local-typescript-specifiers)
-in standalone CommonJS projects with Node resolution. Workspace aggregation,
+in supported CommonJS, Node16 and ESNext/Bundler projects. Workspace aggregation,
 blanket `@types` inference and automatic fixes remain outside the scope. See the
 [TypeScript configuration rules](https://github.com/MatiasRicardi/depvitals/blob/main/docs/reference.md#root-typescript-configuration)
 and [v0.6.0 release notes](https://github.com/MatiasRicardi/depvitals/blob/main/docs/releases/v0.6.0.md).

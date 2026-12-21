@@ -185,7 +185,7 @@ it.skipIf(process.platform === 'win32')('does not follow symlinked configs', asy
   ]);
 });
 
-it('keeps imports as ordinary source evidence without executing config or changing report v3', async () => {
+it('keeps imports as ordinary source evidence without executing config in a static v5 report', async () => {
   await put(
     'vite.config.js',
     `import react from '@vitejs/plugin-react';
@@ -199,7 +199,8 @@ it('keeps imports as ordinary source evidence without executing config or changi
   });
   expect(result.exitCode).toBe(1);
   expect(JSON.parse(result.stdout)).toMatchObject({
-    schemaVersion: 3,
+    schemaVersion: 5,
+    analysis: { mode: 'static' },
     findings: { unusedDependencies: ['react'], unusedDevDependencies: [] },
   });
   expect(await readdir(root)).not.toContain('executed');
@@ -284,4 +285,29 @@ it('allows reserved property and export names, null escapes and literal backslas
   const input = (await createScanContext(root)).frameworkInputs.selected[0];
   expect(input?.document).toMatchObject({ default: true, function: '\0', path: '\\123' });
   expect(input?.calls).toHaveLength(1);
+});
+
+it('resolves aliases per project in the CLI and retains declared collisions and nonmembers', async () => {
+  await put('tsconfig.json', JSON.stringify({ files: [], references: [{ path: './app.json' }] }));
+  await put(
+    'app.json',
+    JSON.stringify({
+      files: ['main.ts', 'target.ts'],
+      compilerOptions: {
+        module: 'commonjs',
+        paths: { local: ['./target.ts'], react: ['./target.ts'], outside: ['./target.ts'] },
+      },
+    }),
+  );
+  await put('main.ts', 'import "local";import "react";');
+  await put('target.ts', 'export {};');
+  await put('tool.ts', 'import "outside";');
+  const result = await runCli(['--format', 'json', '--typescript', 'off'], {
+    cwd: root,
+    version: '0.9.0',
+  });
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    analysis: { mode: 'static' },
+    findings: { unusedDependencies: [], missingDependencies: ['outside'] },
+  });
 });

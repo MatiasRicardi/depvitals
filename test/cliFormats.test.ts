@@ -1014,7 +1014,7 @@ describe('compiled diagnostic scans', () => {
       nestedPackageSourceFiles: 0,
       notices: [],
     });
-    expect(Object.keys(report).slice(-1)).toEqual(['diagnostics']);
+    expect(Object.keys(report).slice(-2)).toEqual(['diagnostics', 'analysis']);
   });
 
   it('reports zero sources cleanly with an implicit cwd or a literal path', () => {

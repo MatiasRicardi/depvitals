@@ -24,7 +24,7 @@ const historicalSchema = readFileSync(
   new URL('./fixtures/report-schemas/v0.4.1.schema.json', import.meta.url),
 );
 const validate = new Ajv({ allErrors: true }).compile(
-  JSON.parse(readFileSync(new URL('report-v3.schema.json', schemas), 'utf8')) as object,
+  JSON.parse(readFileSync(new URL('report-v5.schema.json', schemas), 'utf8')) as object,
 );
 // Exact schema bytes from the verified published v0.4.1 archive, SHA-256
 // a5f241de21a61018fd4a3023bc56bb0db9789c2ac5052e369b9ec0229bcd5285.
@@ -49,7 +49,7 @@ type Scenario = {
   files: Record<string, string>;
   sources: number;
   nested: number;
-  notices: readonly string[];
+  notices: readonly (string | object)[];
   terminalSection: string;
   exit: number;
   missing: readonly string[];
@@ -256,7 +256,7 @@ describe('compiled diagnostics compatibility', () => {
       notices: scenario.notices,
     });
     expect(run(['--format', 'json', '--diagnostics']).status).toBe(scenario.exit);
-    expect(Object.keys(diagnostic).slice(-2)).toEqual(['query', 'diagnostics']);
+    expect(Object.keys(diagnostic).slice(-3)).toEqual(['query', 'diagnostics', 'analysis']);
     expect(Object.keys(diagnostics ?? {})).toEqual([
       'sourceFilesScanned',
       'nestedPackageSourceFiles',
@@ -299,11 +299,16 @@ describe('compiled diagnostics compatibility', () => {
     expect(diagnostics).toEqual({
       sourceFilesScanned: 2,
       nestedPackageSourceFiles: 1,
-      notices: ['nested-package-inputs', 'workspace-declared', 'tsconfig-skipped'],
+      notices: [
+        'nested-package-inputs',
+        'workspace-declared',
+        'tsconfig-skipped',
+        { kind: 'framework-input-skipped', file: 'tsconfig.json', reason: 'invalid' },
+      ],
     });
     expect(run(['--diagnostics'])).toMatchObject({ status: 1, stderr: '' });
     expect(run(['--diagnostics']).stdout).toContain(
-      'Root tsconfig.json was skipped. It could not be read as supported TypeScript configuration.\n',
+      'Root tsconfig.json was skipped. It could not be read as supported TypeScript configuration.\n  Framework input skipped: "tsconfig.json" (invalid).\n',
     );
     expect(report(['--explain', 'leaf-only'])).not.toHaveProperty('diagnostics');
   });

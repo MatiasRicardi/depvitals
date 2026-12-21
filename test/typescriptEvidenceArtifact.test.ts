@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  graphCompiler,
   encodeTypeScriptEvidence,
   typeScriptEvidenceClaimLimit,
 } from '../src/collector/artifact.js';
@@ -30,7 +31,7 @@ import {
 } from '../src/collector/collect.js';
 import { createScanContext } from '../src/core/scanContext.js';
 import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
-import { readTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
+import { readBoundTypeScriptEvidence } from '../src/scanner/typescriptEvidence.js';
 import { openCompilerProgram } from '../src/collector/compiler.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
 
@@ -111,7 +112,7 @@ async function fixture(check: (scratch: string, project: string) => Promise<void
   }
 }
 
-describe('version 1 TypeScript evidence', () => {
+describe('TypeScript evidence encoding and publication', () => {
   it('sorts claims by path and then numeric offset and retains exact field ordering', () => {
     const late = {
       ...fixtureClaim,
@@ -165,6 +166,7 @@ describe('version 1 TypeScript evidence', () => {
       const reference = [
         ['depvitals.config.json', digest(projectPolicy)],
         ['nested/package.json', digest('{}')],
+        ['nested/not-in-scope.ts', digest('separate owner')],
         ['package.json', digest(rootManifest)],
         ['src/not-in-program.ts', digest(outsideProgram)],
         ['src/view.tsx', digest(jsxSource)],
@@ -175,10 +177,34 @@ describe('version 1 TypeScript evidence', () => {
         claims: TypeScriptClaim[];
         inputSha256: string;
       };
-      expect(matches.inputSha256).toBe(digest(JSON.stringify(reference)));
+      const modules = join(project, 'node_modules');
+      for (const path of await readdir(modules, { recursive: true })) {
+        const name = path.replaceAll('\\', '/');
+        if (
+          name.endsWith('/package.json') ||
+          name.endsWith('.d.ts') ||
+          name === 'typescript/lib/typescript.js'
+        )
+          reference.push(['node_modules/' + name, digest(await readFile(join(modules, path)))]);
+      }
+      reference.sort(([a = ''], [b = '']) => (a < b ? -1 : a > b ? 1 : 0));
+      const projects = [
+        { config: 'tsconfig.json', bases: [], references: [], files: ['src/view.tsx'] },
+      ];
+      expect(matches).toMatchObject({
+        artifactVersion: 2,
+        compiler: graphCompiler,
+        projects,
+        spans: [],
+      });
+      expect(matches.inputSha256).toBe(
+        digest(JSON.stringify([2, graphCompiler, projects, [], reference])),
+      );
       expect(matches.claims).toEqual([
         {
           file: 'src/view.tsx',
+          project: 'tsconfig.json',
+          spanIndex: null,
           reference: 'export-from',
           specifier: 'demo',
           position: {
@@ -199,7 +225,12 @@ describe('version 1 TypeScript evidence', () => {
         stdout: '',
         stderr: '',
       });
-      expect(await readFile(join(scratch, 'second.json'), 'utf8')).toBe(first);
+      const nestedChange = JSON.parse(
+        await readFile(join(scratch, 'second.json'), 'utf8'),
+      ) as typeof matches;
+      expect(nestedChange.inputSha256).not.toBe(matches.inputSha256);
+      expect(nestedChange.claims).toEqual(matches.claims);
+      await writeFile(join(project, 'nested/not-in-scope.ts'), 'separate owner');
 
       await writeFile(join(project, 'src/not-in-program.ts'), 'export const unused = false;\n');
       expect(run(scratch, ['./project', '--output', 'second.json'])).toMatchObject({
@@ -309,7 +340,9 @@ describe('version 1 TypeScript evidence', () => {
       );
       expect(run(scratch, args).status).toBe(0);
       expect(run(scratch, args).status).toBe(0);
-      await expect(readTypeScriptEvidence(project, output)).resolves.toBeDefined();
+      await expect(
+        readBoundTypeScriptEvidence(project, output, undefined, 2),
+      ).resolves.toBeDefined();
     });
   }, 30000);
 
@@ -366,7 +399,9 @@ describe('version 1 TypeScript evidence', () => {
       await writeFile(initial, previousEvidence);
       const result = run(scratch, [project, '--output', output]);
       expect(result).toMatchObject({ status: 0, stderr: '' });
-      await expect(readTypeScriptEvidence(project, output)).resolves.toBeDefined();
+      await expect(
+        readBoundTypeScriptEvidence(project, output, undefined, 2),
+      ).resolves.toBeDefined();
       if (!insensitive) expect(await readFile(initial, 'utf8')).toBe(previousEvidence);
     });
   }, 30000);
@@ -407,10 +442,12 @@ describe('version 1 TypeScript evidence', () => {
       const output = join(scratch, 'saved.json');
       const choice = join(project, 'choice.json');
       expect(run(scratch, [project, '--output', output]).status).toBe(0);
-      const saved = await readTypeScriptEvidence(project, output);
-      expect(saved.claims).toHaveLength(1);
+      const saved = await readBoundTypeScriptEvidence(project, output, undefined, 2);
+      expect(saved.artifact.claims).toHaveLength(1);
       await writeFile(choice, previousEvidence);
-      await expect(readTypeScriptEvidence(project, output)).rejects.toThrow('fingerprint changed');
+      await expect(readBoundTypeScriptEvidence(project, output, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
       const before = await readTypeScriptInputs(project);
       await writeFile(choice, encodeTypeScriptEvidence(fixtureCollection, 'b'.repeat(64)));
       expect((await readTypeScriptInputs(project)).inputSha256).toBe(before.inputSha256);
@@ -432,14 +469,19 @@ describe('version 1 TypeScript evidence', () => {
       await writeFile(large, ' '.repeat(9 * 1024 * 1024) + '{}');
       const output = join(scratch, 'saved.json');
       expect(run(scratch, [project, '--output', output]).status).toBe(0);
-      const context = await createScanContext(project, { typescriptEvidencePath: output });
+      const context = await createScanContext(project, {
+        typescriptEvidencePath: output,
+        artifactVersion: 2,
+      });
       await writeFile(data, ordinary + ' ');
       await expect(analyzeProjectDetailed(context)).rejects.toThrow(
         'inputs changed during analysis',
       );
       await writeFile(data, ordinary);
       await writeFile(large, ' '.repeat(9 * 1024 * 1024) + '[]');
-      await expect(readTypeScriptEvidence(project, output)).rejects.toThrow('fingerprint changed');
+      await expect(readBoundTypeScriptEvidence(project, output, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
     });
   }, 30000);
 
@@ -486,13 +528,13 @@ describe('version 1 TypeScript evidence', () => {
       const output = join(project, 'evidence.json');
       const args = [project, '--output', output];
       expect(run(scratch, args)).toMatchObject({ status: 0, stderr: '', stdout: '' });
-      const evidence = await readTypeScriptEvidence(project, output);
-      expect(evidence.claims).toEqual([
+      const evidence = await readBoundTypeScriptEvidence(project, output, undefined, 2);
+      expect(evidence.artifact.claims).toEqual([
         expect.objectContaining({ owner: '@types/demo', specifier: 'demo' }),
       ]);
       for (const file of [selected, imported]) {
         await writeFile(file, '{"changed":true}');
-        await expect(readTypeScriptEvidence(project, output)).rejects.toThrow(
+        await expect(readBoundTypeScriptEvidence(project, output, undefined, 2)).rejects.toThrow(
           'fingerprint changed',
         );
         await writeFile(file, '{}');

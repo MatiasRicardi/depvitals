@@ -173,7 +173,7 @@ describe('automatic TypeScript analysis', () => {
             evidence: { reference?: string; specifier?: string; owner?: string }[];
           }[];
         };
-        expect(report.schemaVersion).toBe(4);
+        expect(report.schemaVersion).toBe(5);
         for (const [owner, specifiers] of Object.entries({
           '@types/node': ['Buffer', 'NodeJS', 'process'],
           '@types/implicit': ['transitive', 'process'],
@@ -195,7 +195,7 @@ describe('automatic TypeScript analysis', () => {
       }
       assertEvidence(scan());
       await write(root, 'depvitals.config.json', '{"typescript":"off"}');
-      expect(scan().stdout).toContain('"schemaVersion": 3');
+      expect(scan().stdout).toContain('"schemaVersion": 5');
       await write(
         root,
         'tsconfig.json',
@@ -284,7 +284,7 @@ describe('automatic TypeScript analysis', () => {
         const options = { cwd: root, version: '0.8.4' };
         const result = await runCli(['--format', 'json'], options);
         expect(result.stderr).toContain('Continuing with static analysis');
-        expect(result.stdout).toContain('"schemaVersion": 3');
+        expect(result.stdout).toContain('"schemaVersion": 5');
         expect(await runCli(['--typescript', 'strict'], options)).toMatchObject({
           exitCode: 1,
           stdout: '',
@@ -313,11 +313,11 @@ describe('automatic TypeScript analysis', () => {
           encoding: 'utf8',
         });
       const result = scan('auto');
-      expect(result.stderr).toContain('Unverified TypeScript');
-      expect(result.stdout).toContain('"schemaVersion": 3');
+      expect(result.stderr).toContain('Unverified graph compiler');
+      expect(result.stdout).toContain('"schemaVersion": 5');
       const strict = scan('strict');
       expect(strict).toMatchObject({ status: 1, stdout: '' });
-      expect(strict.stderr).toContain('Unverified TypeScript');
+      expect(strict.stderr).toContain('Unverified graph compiler');
       expect(scan('off').stderr).toBe('');
     });
   }, 30000);
@@ -359,7 +359,7 @@ describe('v0.8.2 mixed projects', () => {
           expect.objectContaining({ file: 'main.ts', owner: '@types/plain' }),
         ]);
         const artifact = join(scratch, 'evidence.json');
-        await writeFile(artifact, encodeTypeScriptEvidence(collection, inputs.inputSha256));
+        expect(await runCollector([root, '--output', artifact])).toBe(0);
         for (const args of [
           ['--typescript', 'off'],
           ['--typescript-evidence', artifact],
@@ -380,7 +380,9 @@ describe('v0.8.2 mixed projects', () => {
           expect(scan.stdout.match(/Your build may still need/gu)).toHaveLength(1);
         }
         await appendFile(join(root, 'helper.js'), ' // changed');
-        await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
+        await expect(readBoundTypeScriptEvidence(root, artifact, undefined, 2)).rejects.toThrow(
+          'fingerprint changed',
+        );
       });
     },
   );
@@ -606,10 +608,7 @@ describe('v0.8.1 configuration usage', () => {
           declaration: 'index.d.ts',
         }),
       ]);
-      await writeFile(
-        artifact,
-        encodeTypeScriptEvidence(collected, (await readTypeScriptInputs(root)).inputSha256),
-      );
+      expect(await runCollector([root, '--output', artifact])).toBe(0);
 
       const scan = (args: readonly string[]): unknown => {
         const result = spawnSync(process.execPath, [cli, root, '--format', 'json', ...args], {
@@ -639,16 +638,20 @@ describe('v0.8.1 configuration usage', () => {
       };
       expect(scan(['--typescript', 'off'])).toMatchObject({
         ...common,
-        schemaVersion: 3,
+        schemaVersion: 5,
+        analysis: { mode: 'static' },
         findings: { ...common.findings, unusedDependencies: ['@types/plain'] },
       });
       expect(scan(['--typescript-evidence', artifact])).toMatchObject({
         ...common,
-        schemaVersion: 4,
+        schemaVersion: 5,
+        analysis: { mode: 'typescript' },
         findings: { ...common.findings, unusedDependencies: [] },
       });
       await write(root, 'plain.js', 'module.exports = {};');
-      await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
+      await expect(readBoundTypeScriptEvidence(root, artifact, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
       await rm(join(root, 'plain.js'));
       const pathsOnly = {
         module: 'commonjs',
@@ -886,7 +889,7 @@ describe('isolated TypeScript collection', () => {
       });
       expect(result.error).toBeUndefined();
       expect(result.stderr).toContain('TypeScript analysis unavailable');
-      expect(result.stdout).toContain('"schemaVersion": 3');
+      expect(result.stdout).toContain('"schemaVersion": 5');
     });
   });
 
@@ -1084,7 +1087,8 @@ describe('collector publication and automatic analysis', () => {
         await installCompiler(root);
         const result = await runCli(['--format', 'json'], { cwd: root, version: '0.8.6' });
         expect(JSON.parse(result.stdout) as unknown).toMatchObject({
-          schemaVersion: 4,
+          schemaVersion: 5,
+          analysis: { mode: 'typescript' },
           typescriptResolution: { compiler: { version: '5.9.3' } },
         });
       });
@@ -1439,7 +1443,7 @@ describe('staged v2 Vue source isolation', () => {
         },
       ]);
       const legacy = join(scratch, 'legacy.json');
-      expect(await runCollector([root, '--output', legacy])).toBe(0);
+      expect(await runCollector([root, '--output', legacy], 1)).toBe(0);
       const v1 = await createScanContext(root, { typescriptEvidencePath: legacy });
       expect((await analyzeProjectDetailed(v1)).findings.unusedDependencies).toContain('plain');
     });

@@ -25,7 +25,7 @@ const help = [
   '',
   usage,
   '',
-  `Requires project-local TypeScript ${supportedVersion} and a standalone root tsconfig.json using Node16 or CommonJS with Node resolution.`,
+  `Requires project-local TypeScript ${supportedVersion} and a local project graph using Node16, NodeNext, CommonJS/Node or ESNext/Bundler. Writes TypeScript evidence v2.`,
   'Run this command against a project and compiler you trust.',
   '',
   '  -h, --help     Show help',
@@ -153,7 +153,7 @@ async function writeArtifact(
   }
 }
 
-export async function runCollector(args: readonly string[], version: 1 | 2 = 1): Promise<number> {
+export async function runCollector(args: readonly string[], version: 1 | 2 = 2): Promise<number> {
   try {
     const [flag] = args;
     if (args.length === 1 && (flag === '--help' || flag === '-h')) {

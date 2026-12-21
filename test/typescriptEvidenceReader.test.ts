@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runCli } from '../src/cli/runCli.js';
-import { typeScriptEvidenceByteLimit } from '../src/collector/artifact.js';
+import { graphCompiler, typeScriptEvidenceByteLimit } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
 import type * as configFile from '../src/config/readConfigFile.js';
 import type * as moduleSpecifiers from '../src/scanner/moduleSpecifiers.js';
@@ -282,6 +282,19 @@ describe('version 1 TypeScript evidence reader', () => {
           };
         try {
           await expect(readTypeScriptEvidence(root, path)).rejects.toBe(bug);
+          await writeFile(
+            path,
+            bytes({
+              ..._artifact,
+              artifactVersion: 2,
+              compiler: graphCompiler,
+              projects: [{ config: 'tsconfig.json', bases: [], references: [], files: [file] }],
+              spans: [],
+              claims: _artifact.claims
+                .slice(0, 1)
+                .map((c) => ({ ...c, project: 'tsconfig.json', spanIndex: null })),
+            }),
+          );
           const result = await runCli([root, '--typescript-evidence', path, '--format', 'json'], {
             cwd: scratch,
             version: '0.8.0',

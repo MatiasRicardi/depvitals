@@ -56,7 +56,7 @@ export type JsonReportV4 = { readonly schemaVersion: 4 } & ReportBody<PublishedE
     readonly typescriptResolution: NonNullable<DetailedAnalysisResult['typescriptResolution']>;
   };
 
-/** Retain the v3 projection for ordinary commands. */
+/** Retain the v3 projection for historical contract tests. */
 export function createJsonReport(input: JsonReportInput, version: string): JsonReport {
   if (input.result.typescriptResolution !== undefined) {
     throw new Error('Selected TypeScript evidence requires JSON report v4');
@@ -134,7 +134,7 @@ function projectReport<Fact extends Evidence>(
   };
 }
 
-/** Exactly one pretty-printed document and one LF; no process I/O, error envelope or banner. */
+/** Historical v3/v4 formatter used by compatibility tests. */
 export function formatJsonReport(input: JsonReportInput, version: string): string {
   const report =
     input.result.typescriptResolution === undefined
@@ -264,7 +264,13 @@ export type JsonReportV5 = V5Body &
       }
   );
 
-/** Staged independently of the published formatter until the reader and CLI switch together. */
+export function orderedSkippedInputs(skipped: readonly SkippedInput[]): SkippedInput[] {
+  return [...skipped]
+    .sort((a, b) => compareStrings(a.file, b.file) || compareStrings(a.reason, b.reason))
+    .filter((item, index, all) => all[index - 1]?.file !== item.file);
+}
+
+/** The CLI uses one wire version for static and compiler-backed results. */
 export function createJsonReportV5(
   input: JsonReportInput,
   version: string,
@@ -274,12 +280,8 @@ export function createJsonReportV5(
   const { diagnostics, ...body } = projectReport(input, version, evidenceRecord);
   const report: V5Body = { schemaVersion: 5, ...body };
   if (diagnostics) {
-    const rejected = [...skipped].sort(
-      (a, b) => compareStrings(a.file, b.file) || compareStrings(a.reason, b.reason),
-    );
     const notices: V5Diagnostics['notices'][number][] = [...diagnostics.notices];
-    for (const [index, { file, reason }] of rejected.entries()) {
-      if (rejected[index - 1]?.file === file) continue;
+    for (const { file, reason } of orderedSkippedInputs(skipped)) {
       notices.push({ kind: 'framework-input-skipped', file, reason });
     }
     report.diagnostics = { ...diagnostics, notices };
@@ -313,4 +315,12 @@ export function createJsonReportV5(
       inputSha256,
     },
   };
+}
+
+export function formatJsonReportV5(
+  input: JsonReportInput,
+  version: string,
+  skipped: readonly SkippedInput[] = [],
+): string {
+  return JSON.stringify(createJsonReportV5(input, version, skipped), null, 2) + '\n';
 }

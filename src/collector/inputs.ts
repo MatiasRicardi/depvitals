@@ -329,17 +329,13 @@ export async function readTypeScriptInputs(
     }
   }
   for (const file of evidenceFiles) fingerprintFiles.set(file, 'artifact');
-  const entries = [...fingerprintFiles]
-    .filter(([, digest]) => !graphMode || digest !== 'artifact')
-    .map(([file, digest]) => {
-      const path = evidencePath(project, file);
-      if (!isPortableEvidencePath(path)) {
-        throw new TypeScriptInputError(
-          `TypeScript evidence input has a non-portable path: ${path}`,
-        );
-      }
-      return [path, digest] as const;
-    });
+  const entries = [...fingerprintFiles].map(([file, digest]) => {
+    const path = evidencePath(project, file);
+    if (!isPortableEvidencePath(path)) {
+      throw new TypeScriptInputError(`TypeScript evidence input has a non-portable path: ${path}`);
+    }
+    return [path, digest] as const;
+  });
   entries.sort(([left], [right]) => compareStrings(left, right));
 
   await verifyRoot();

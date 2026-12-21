@@ -13,7 +13,7 @@ import type { JsonReport } from '../src/reporters/jsonReporter.js';
 const cli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
 const validate = new Ajv().compile(
   JSON.parse(
-    readFileSync(new URL('../schemas/report-v3.schema.json', import.meta.url), 'utf8'),
+    readFileSync(new URL('../schemas/report-v5.schema.json', import.meta.url), 'utf8'),
   ) as object,
 );
 
@@ -104,7 +104,7 @@ describe('Vue source analysis through the compiled CLI', () => {
     );
   });
 
-  it('reports original v3 evidence and counts one nested component for a script pair', async () => {
+  it('reports original v5 evidence and counts one nested component for a script pair', async () => {
     await project(files, async (root, scratch) => {
       const outside = join(scratch, 'Outside.vue');
       const contents = '<script>import "linked-demo";</script>';

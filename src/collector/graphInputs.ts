@@ -13,6 +13,8 @@ import { decodeText, InvalidEvidenceData, type GraphProject, type GraphSpan } fr
 
 export type VirtualSource = { file: string; text: string; indices: number[] };
 export type GraphSnapshot = {
+  inputs: Awaited<ReturnType<typeof selectFrameworkInputs>>;
+  graph: Awaited<ReturnType<typeof readTypeScriptGraph>>;
   config: string;
   projects: GraphProject[];
   spans: GraphSpan[];
@@ -132,7 +134,16 @@ export async function graphSnapshot(
   for (const files of members.values()) files.sort(compareStrings);
   if (!projects.some((row) => row.files.length))
     throw new InvalidEvidenceData('TypeScript graph selected no source files');
-  return { config: primary, projects, spans, configs: graph.configs, selected, virtual };
+  return {
+    inputs,
+    graph,
+    config: primary,
+    projects,
+    spans,
+    configs: graph.configs,
+    selected,
+    virtual,
+  };
 }
 
 // Include installed declaration and package data even for zero claims. Walk real

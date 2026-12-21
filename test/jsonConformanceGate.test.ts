@@ -63,7 +63,8 @@ type Package = {
   evidence: Evidence[];
 };
 type Report = {
-  schemaVersion: 3;
+  schemaVersion: 5;
+  analysis: { mode: 'static' };
   tool: { name: 'depvitals'; version: string };
   mode: 'scan' | 'explain';
   project: { root: string };
@@ -92,7 +93,7 @@ function readJson(url: URL): unknown {
   return JSON.parse(readFileSync(url, 'utf8'));
 }
 
-const schema = readJson(new URL('report-v3.schema.json', schemaDir)) as {
+const schema = readJson(new URL('report-v5.schema.json', schemaDir)) as {
   $schema: string;
   properties: { schemaVersion: { const: number } };
 };
@@ -106,7 +107,7 @@ function checkSchema(value: unknown): asserts value is Report {
 
 function example(name: string): Report {
   const legacy = readJson(new URL(name + '.json', examplesDir)) as object;
-  const report = { ...legacy, schemaVersion: 3 };
+  const report = { ...legacy, schemaVersion: 5, analysis: { mode: 'static' } };
   checkSchema(report);
   return report;
 }
@@ -374,7 +375,10 @@ describe('public Draft 7 schema and compiled producer', () => {
     {
       name: 'scan-diagnostics',
       manifest: { workspaces: ['packages/*'], peerDependencies: { '@scope/shared': '1' } },
-      files: { 'tsconfig.json': '{"extends":["./local.json","@scope/shared/node22.json"]}' },
+      files: {
+        'tsconfig.json': '{"extends":["./local.json","@scope/shared/node22.json"]}',
+        'local.json': '{}',
+      },
       exit: 0,
     },
     {
@@ -397,7 +401,11 @@ describe('public Draft 7 schema and compiled producer', () => {
   ])(
     'matches the authored v3 example $name with the compiled CLI',
     ({ name, manifest, files, exit, query }) => {
-      const expected = readJson(new URL('v3/' + name + '.json', examplesDir));
+      const expected = {
+        ...(readJson(new URL('v3/' + name + '.json', examplesDir)) as object),
+        schemaVersion: 5,
+        analysis: { mode: 'static' },
+      };
       checkSchema(expected);
       withProject(manifest, files, (root) => {
         assertCompiled(
@@ -423,9 +431,9 @@ describe('public Draft 7 schema and compiled producer', () => {
     },
   );
 
-  it('identifies the v3 schema and the preserved example inventory', () => {
+  it('identifies the v5 schema and the preserved example inventory', () => {
     expect(schema.$schema).toBe('http://json-schema.org/draft-07/schema#');
-    expect(schema.properties.schemaVersion.const).toBe(3);
+    expect(schema.properties.schemaVersion.const).toBe(5);
     expect(ajv.validateSchema(schema)).toBe(true);
     expect(
       readdirSync(examplesDir)
@@ -452,12 +460,12 @@ describe('public Draft 7 schema and compiled producer', () => {
   );
 
   it.each([false, true])(
-    'preserves the TypeScript extends explanation when projected to v3 (excluded=%s)',
+    'preserves the TypeScript extends explanation when projected to v5 (excluded=%s)',
     (excluded) => {
       const selector = '@scope/shared/node22.json';
       const name = excluded ? 'explain-typescript-excluded' : 'explain-typescript-used';
       const legacy = readJson(new URL('v2/' + name + '.json', examplesDir)) as object;
-      const expected: unknown = { ...legacy, schemaVersion: 3 };
+      const expected: unknown = { ...legacy, schemaVersion: 5, analysis: { mode: 'static' } };
       checkSchema(expected);
       checkSemantics(expected);
       withProject(
