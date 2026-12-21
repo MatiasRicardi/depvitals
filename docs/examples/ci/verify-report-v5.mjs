@@ -489,6 +489,72 @@ function createTypeScriptEvidenceVerifier(scope) {
   };
 }
 
+function validBowerAsset(name, file, value) {
+  if (
+    !/^gruntfile\.[cm]?js$/iu.test(file) &&
+    !/^grunt\/.*\.[cm]?js$/u.test(file) &&
+    !/\.html?$/iu.test(file)
+  )
+    return false;
+  const path = value.split(/[?#]/u, 1)[0];
+  const prefix = /^(?:\/|(?:\.\.?\/)*)bower_components\//u.exec(path);
+  if (!prefix || /[\\{}%]/u.test(path)) return false;
+  if (
+    prefix[0].includes('../') &&
+    !posix.join(posix.dirname(file), path).startsWith('bower_components/')
+  )
+    return false;
+  const asset = path.slice(prefix[0].length);
+  return (
+    asset.toLowerCase().startsWith(name + '/') &&
+    asset
+      .split('/')
+      .every((part) => part && !['.', '..', 'node_modules', 'bower_components'].includes(part))
+  );
+}
+
+function validLegacyHint(
+  { packageName: name, reason, file, value },
+  { declared, explaining, command, scope },
+) {
+  if (reason !== 'grunt-command' && !inScope(file, scope)) return false;
+  if (reason.startsWith('bower-')) {
+    if (
+      name.length > 214 ||
+      !/^(?:[a-z0-9][a-z0-9._-]*|@[a-z0-9][a-z0-9._-]*\/[a-z0-9_-][a-z0-9._-]*)$/u.test(name)
+    )
+      return false;
+    if (declared.has(name) !== (reason === 'bower-duplicate')) return false;
+    if (reason === 'bower-umd')
+      return /^(?:lib|vendor|vendors)\/.*\.js$/u.test(file) && value === name;
+    return validBowerAsset(name, file, value);
+  }
+  if (!declared.has(name)) return false;
+  switch (reason) {
+    case 'grunt-command':
+      return (
+        file === 'package.json' &&
+        value === 'grunt' &&
+        ['grunt', 'grunt-cli'].includes(name) &&
+        (explaining || (command && declared.has('grunt') && declared.has('grunt-cli')))
+      );
+    case 'grunt-jit':
+      return /^gruntfile\.[cm]?js$/iu.test(file) && value === 'jitGrunt' && name === 'jit-grunt';
+    case 'grunt-alias':
+    case 'grunt-task': {
+      if (!/^grunt\/aliases\.ya?ml$/u.test(file) || !/^[\w-]+(?::[\w.-]+)*$/u.test(value))
+        return false;
+      const owners = taskOwners(value.split(':', 1)[0]);
+      if (!owners.includes(name)) return false;
+      return reason === 'grunt-alias'
+        ? explaining || command
+        : owners.length > 1 && (explaining || owners.every((owner) => declared.has(owner)));
+    }
+    default:
+      return false;
+  }
+}
+
 function informationalStatuses(report) {
   const statuses = new Map();
   // Explanations retain only the selected package and its own hints. Cross-package
@@ -502,42 +568,20 @@ function informationalStatuses(report) {
   const declared = new Set(report.packages.filter((p) => p.declaredIn.length).map((p) => p.name));
   // A command collision alone can leave grunt-cli unused. An explanation
   // omits the project context that distinguishes that case from a review.
-  const reviewCommand = explaining
-    ? report.packages[0].underlyingFindings.length === 0
-    : command && declared.has('grunt');
-  for (const { packageName: name, reason, file, value } of report.legacyHints ?? []) {
-    const build = /^(?:gruntfile|grunt\/.+)\.[cm]?js$/iu.test(file);
-    if (reason === 'bower-duplicate' && (build || /\.html?$/iu.test(file))) {
-      const path = value
-        .split(/[?#]/u, 1)[0]
-        .replace(/^(?:\/|(?:\.\.?\/)*)bower_components\//u, '');
-      if (
-        path !== value.split(/[?#]/u, 1)[0] &&
-        path.toLowerCase().startsWith(name + '/') &&
-        path.split('/').every((part) => part && part !== '.' && part !== '..')
-      )
-        statuses.set(name, 'externally-used');
-    } else if (
+  const reviewCommand = !explaining || report.packages[0].underlyingFindings.length === 0;
+  const context = { declared, explaining, command, scope: report.scope };
+  for (const hint of report.legacyHints ?? []) {
+    // Validate even hints shadowed by direct evidence or a higher-priority status.
+    if (!validLegacyHint(hint, context)) throw new Error('Invalid legacy hint.');
+    const { packageName: name, reason } = hint;
+    if (reason === 'bower-duplicate') statuses.set(name, 'externally-used');
+    else if (
       !statuses.has(name) &&
-      ((reason === 'grunt-command' &&
-        file === 'package.json' &&
-        value === 'grunt' &&
-        name === 'grunt-cli' &&
-        reviewCommand) ||
-        (reason === 'grunt-jit' && build && value === 'jitGrunt' && name === 'jit-grunt') ||
-        (reason === 'grunt-alias' &&
-          (explaining || command) &&
-          /^grunt\/aliases\.ya?ml$/u.test(file) &&
-          /^[\w-]+(?::[\w.-]+)*$/u.test(value) &&
-          taskOwners(value.split(':')[0]).includes(name)) ||
-        (reason === 'grunt-task' &&
-          /^grunt\/aliases\.ya?ml$/u.test(file) &&
-          /^uglify(?::[\w.-]+)*$/u.test(value) &&
-          ['grunt-contrib-uglify', 'grunt-contrib-uglify-es'].includes(name) &&
-          (explaining ||
-            (declared.has('grunt-contrib-uglify') && declared.has('grunt-contrib-uglify-es')))))
-    )
+      reason.startsWith('grunt-') &&
+      (reason !== 'grunt-command' || (name === 'grunt-cli' && reviewCommand))
+    ) {
       statuses.set(name, 'needs-review');
+    }
   }
   return statuses;
 }

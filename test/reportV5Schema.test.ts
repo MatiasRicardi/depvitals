@@ -195,7 +195,9 @@ describe('standalone v5 verifier', () => {
           grunt: '1',
           'grunt-cli': '1',
           'grunt-contrib-uglify': '1',
-          ...(loader ? { 'grunt-contrib-uglify-es': '1', 'load-grunt-config': '1' } : {}),
+          ...(loader
+            ? { 'grunt-contrib-uglify-es': '1', 'load-grunt-config': '1', 'jit-grunt': '1' }
+            : {}),
         },
       }),
     );
@@ -221,9 +223,40 @@ describe('standalone v5 verifier', () => {
         }),
       ),
     ).toBe(2);
+    const hints = explanation.legacyHints ?? [];
+    for (const change of [{ file: 'unrelated.txt' }, { value: 'invalid!' }]) {
+      const extra = hints.map((h) => ({ ...h, ...change }));
+      expect(verify(JSON.stringify({ ...report, legacyHints: [...hints, ...extra] }))).toBe(2);
+    }
     // Full scans still need the supporting command or competing declarations.
     expect(verify(JSON.stringify({ ...report, mode: 'scan', query: null }))).toBe(2);
     expect(verify(JSON.stringify(createJsonReportV5({ mode: 'scan', result }, '0.9.0')))).toBe(0);
+  });
+  it('rejects ignored hints even when direct evidence already establishes usage', () => {
+    const report = JSON.parse(fixture('explain-framework')) as object;
+    const hint = {
+      packageName: 'react',
+      reason: 'grunt-alias',
+      file: 'grunt/aliases.yml',
+      value: 'uglify:prod',
+    };
+    expect(verify(JSON.stringify({ ...report, legacyHints: [hint] }))).toBe(2);
+  });
+  it('checks Bower hints independently of package status', () => {
+    const report = JSON.parse(fixture('scan-legacy')) as { legacyHints: object[] };
+    const asset = {
+      packageName: 'ui',
+      reason: 'bower-asset',
+      file: 'index.html',
+      value: 'bower_components/UI/ui.js',
+    };
+    const umd = { packageName: 'ui', reason: 'bower-umd', file: 'vendor/widget.js', value: 'ui' };
+    const check = (...extra: object[]): number | null =>
+      verify(JSON.stringify({ ...report, legacyHints: [...report.legacyHints, ...extra] }));
+    expect(check(asset, umd)).toBe(0);
+    expect(check({ ...asset, value: 'bower_components/UI/../ui.js' })).toBe(2);
+    expect(check(asset, { ...umd, file: 'src/widget.js' })).toBe(2);
+    expect(check(asset, { ...umd, value: 'other' })).toBe(2);
   });
   it('keeps an unused grunt-cli explanation when only the command collides', async () => {
     const root = join(dir, 'command-only');
