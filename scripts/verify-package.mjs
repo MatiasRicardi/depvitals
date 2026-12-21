@@ -89,8 +89,21 @@ const REPORT_EXAMPLE_FILES = [
     'explain-typescript-used',
     'explain-typescript-excluded',
   ].map((name) => `schemas/examples/v4/${name}.json`),
+  [
+    'schemas/examples/v5/explain-framework.json',
+    'schemas/examples/v5/explain-unknown.json',
+    'schemas/examples/v5/scan-clean.json',
+    'schemas/examples/v5/scan-diagnostics.json',
+    'schemas/examples/v5/scan-findings.json',
+    'schemas/examples/v5/scan-legacy.json',
+    'schemas/examples/v5/typescript-clean.json',
+    'schemas/examples/v5/typescript-findings.json',
+    'schemas/examples/v5/typescript-zero.json',
+  ],
 ];
-const REPORT_SCHEMA_FILES = [1, 2, 3, 4].map((version) => `schemas/report-v${version}.schema.json`);
+const REPORT_SCHEMA_FILES = [1, 2, 3, 4, 5].map(
+  (version) => `schemas/report-v${version}.schema.json`,
+);
 const EDITOR_SCHEMA_FILE = 'schemas/depvitals-config.schema.json';
 const SCHEMA_FILES = [
   ...REPORT_SCHEMA_FILES,
@@ -100,6 +113,7 @@ const SCHEMA_FILES = [
   'schemas/examples/v2/README.md',
   'schemas/examples/v3/README.md',
   'schemas/examples/v4/README.md',
+  'schemas/examples/v5/README.md',
   ...REPORT_EXAMPLE_FILES.flat(),
 ];
 
@@ -988,6 +1002,23 @@ async function main() {
       legacyHash.digest('hex') === LEGACY_SCHEMA_ASSETS_SHA256,
     );
     const ajv = new Ajv({ allErrors: true });
+    // Pin the v0.8.8 report schemas and JSON examples.
+    const historicalHash = createHash('sha256');
+    for (const file of [
+      ...REPORT_SCHEMA_FILES.slice(0, 4),
+      ...REPORT_EXAMPLE_FILES.slice(0, 4).flat(),
+    ].sort()) {
+      historicalHash
+        .update(file)
+        .update('\0')
+        .update(readFileSync(join(installedRoot, file)))
+        .update('\0');
+    }
+    check(
+      'installed schemas and examples match v0.8.8 bytes',
+      historicalHash.digest('hex') ===
+        '6a46b5fe9bca74ebdb031a0acf493085487014af9f3cee13f604f2d416c91b30',
+    );
     const validators = REPORT_SCHEMA_FILES.map((path, index) => {
       const version = index + 1;
       const schema = JSON.parse(readFileSync(join(installedRoot, path), 'utf8'));

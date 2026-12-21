@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 5,
+  "tool": {
+    "name": "depvitals",
+    "version": "0.9.0"
+  },
+  "mode": "explain",
+  "project": {
+    "root": "/example/project"
+  },
+  "scope": {
+    "sourceExtensions": [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx", ".vue"],
+    "excludedDirectories": [
+      ".cache",
+      ".git",
+      ".next",
+      ".nuxt",
+      ".turbo",
+      "bower_components",
+      "build",
+      "coverage",
+      "dist",
+      "node_modules",
+      "out"
+    ],
+    "ignorePaths": [],
+    "ignoreDependencies": []
+  },
+  "findings": {
+    "unusedDependencies": [],
+    "unusedDevDependencies": [],
+    "missingDependencies": []
+  },
+  "counts": {
+    "unusedDependencies": 0,
+    "unusedDevDependencies": 0,
+    "missingDependencies": 0
+  },
+  "packages": [
+    {
+      "name": "react",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "react.jsx",
+          "owner": "react",
+          "origin": {
+            "file": "src/App.tsx",
+            "position": {
+              "offset": 12,
+              "line": 1,
+              "column": 13
+            },
+            "selector": "<"
+          },
+          "provider": {
+            "file": "tsconfig.app.json",
+            "pointer": "/compilerOptions/jsx",
+            "value": "react-jsx"
+          },
+          "selector": "react/jsx-runtime"
+        }
+      ]
+    }
+  ],
+  "query": {
+    "packageName": "react",
+    "known": true
+  },
+  "analysis": {
+    "mode": "static"
+  }
+}
