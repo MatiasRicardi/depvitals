@@ -1,0 +1,219 @@
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { graphCompiler } from '../src/collector/artifact.js';
+import { analyzeProjectDetailed, projectPackageExplanation } from '../src/core/analyzeProject.js';
+import { sortedUniqueEvidence, type FrameworkEvidence } from '../src/core/evidence.js';
+import { createScanContext } from '../src/core/scanContext.js';
+import { createJsonReport, createJsonReportV5 } from '../src/reporters/jsonReporter.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'depvitals-v5-'));
+const reader = join(dir, 'verify-report-v5.mjs');
+beforeAll(() => {
+  const modules = join(dir, 'node_modules');
+  const schemas = join(modules, 'depvitals', 'schemas');
+  mkdirSync(schemas, { recursive: true });
+  symlinkSync(
+    dirname(createRequire(import.meta.url).resolve('ajv/package.json')),
+    join(modules, 'ajv'),
+    'junction',
+  );
+  copyFileSync('schemas/report-v5.schema.json', join(schemas, 'report-v5.schema.json'));
+  copyFileSync('docs/examples/ci/verify-report-v5.mjs', reader);
+});
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture(name: string, version = 5): string {
+  return readFileSync(join('schemas', 'examples', 'v' + String(version), name + '.json'), 'utf8');
+}
+function verify(stdout: string | Buffer, status = 0, stderr = ''): number | null {
+  const output = join(dir, 'output');
+  const diagnostic = join(dir, 'diagnostic');
+  const exit = join(dir, 'status');
+  writeFileSync(output, stdout);
+  writeFileSync(diagnostic, stderr);
+  writeFileSync(exit, String(status) + '\n');
+  const run = spawnSync(process.execPath, [reader, output, diagnostic, exit], { encoding: 'utf8' });
+  expect(run.error).toBeUndefined();
+  return run.status;
+}
+const react: FrameworkEvidence = {
+  kind: 'framework',
+  rule: 'react.jsx',
+  owner: 'react',
+  selector: 'react/jsx-runtime',
+  origin: { file: 'src/App.tsx', position: { offset: 12, line: 1, column: 13 }, selector: '<' },
+  provider: { file: 'tsconfig.app.json', pointer: '/compilerOptions/jsx', value: 'react-jsx' },
+};
+describe('staged v5 projection', () => {
+  it('keeps complete identities in canonical order', () => {
+    const other = {
+      ...react,
+      provider: { file: 'tsconfig.json', pointer: '/compilerOptions/jsx', value: 'react-jsx' },
+    };
+    const dev = { ...react, selector: 'react/jsx-dev-runtime' };
+    expect(sortedUniqueEvidence([other, react, dev, react])).toEqual([dev, react, other]);
+  });
+  it('credits declared hints only and projects diagnostics and local explanations', async () => {
+    const root = join(dir, 'project');
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src/App.tsx'), 'const app = <div/>;');
+    writeFileSync(join(root, 'tsconfig.app.json'), '{"compilerOptions":{"jsx":"react-jsx"}}');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { react: '1' } }));
+    const result = await analyzeProjectDetailed(await createScanContext(root), {
+      diagnostics: true,
+      frameworkEvidence: [
+        react,
+        react,
+        { ...react, owner: 'other', selector: 'other/jsx-runtime' },
+      ],
+    });
+    expect(result.packages).toMatchObject([{ name: 'react', status: 'used', evidence: [react] }]);
+    if (!result.diagnostics) throw new Error('Missing diagnostics');
+    const input = { mode: 'scan' as const, result, diagnostics: result.diagnostics };
+    expect(() => createJsonReport(input, '0.9.0')).toThrow();
+    const scan = createJsonReportV5(input, '0.9.0', [
+      { file: 'vite.config.ts', reason: 'unsupported' },
+      { file: 'angular.json', reason: 'invalid' },
+    ]);
+    expect(scan.diagnostics?.notices.slice(-2)).toMatchObject([
+      { file: 'angular.json' },
+      { file: 'vite.config.ts' },
+    ]);
+    expect(verify(JSON.stringify(scan))).toBe(0);
+    const query = createJsonReportV5(
+      { mode: 'explain', result: projectPackageExplanation(result, 'react') },
+      '0.9.0',
+    );
+    expect(verify(JSON.stringify(query))).toBe(0);
+  });
+  it('requires graph metadata even without compiler claims', async () => {
+    const root = join(dir, 'empty');
+    mkdirSync(root);
+    writeFileSync(join(root, 'package.json'), '{}');
+    const result = await analyzeProjectDetailed(await createScanContext(root));
+    const project = (artifactVersion: 1 | 2): ReturnType<typeof createJsonReportV5> =>
+      createJsonReportV5(
+        {
+          mode: 'scan',
+          result: {
+            ...result,
+            typescriptResolution: {
+              artifactVersion,
+              compiler: graphCompiler,
+              config: 'tsconfig.json',
+              inputSha256: 'a'.repeat(64),
+            },
+          },
+        },
+        '0.9.0',
+      );
+    expect(() => project(1)).toThrow(/v2/u);
+    expect(verify(JSON.stringify(project(2)))).toBe(0);
+  });
+});
+describe('standalone v5 verifier', () => {
+  it.each([
+    'scan-clean',
+    'scan-diagnostics',
+    'scan-legacy',
+    'explain-framework',
+    'typescript-clean',
+    'typescript-zero',
+    'scan-findings',
+    'typescript-findings',
+    'explain-unknown',
+  ])('checks %s', (name) => {
+    const status = name.includes('findings') || name === 'explain-unknown' ? 1 : 0;
+    expect(verify(fixture(name), status)).toBe(status);
+  });
+  it.each([
+    ['scan-clean', '"column": 13', '"column": 1'],
+    ['scan-clean', '"owner": "react"', '"owner": "preact"'],
+    ['scan-clean', '"status": "used"', '"status": "unused"'],
+    ['scan-clean', '"missingDependencies": 0', '"missingDependencies": 1'],
+    ['scan-clean', '/compilerOptions/jsx', '/compilerOptions/~2'],
+    ['scan-clean', 'src/App.tsx', 'node_modules/App.tsx'],
+    ['scan-clean', '"vue-script-src"', '"vue-script-src-invalid"'],
+    ['typescript-zero', '"artifactVersion": 2', '"artifactVersion": 1'],
+    ['typescript-zero', '"mode": "typescript"', '"mode": "static"'],
+    ['typescript-zero', '5.9.3', '5.9.4'],
+    ['explain-framework', '"known": true', '"known": false'],
+    ['scan-diagnostics', '"unsupported"', '"unexpected"'],
+  ])('rejects %s mutation of %s', (name, from, to) => {
+    const original = fixture(name);
+    const changed = original.replaceAll(from, to);
+    expect(changed).not.toBe(original);
+    expect(verify(changed)).toBe(2);
+  });
+  it('accepts dynamic pages but excludes API-only routes', () => {
+    const page = fixture('scan-clean').replace('app/page.tsx', 'pages/docs/[...slug].tsx');
+    expect(verify(page)).toBe(0);
+    expect(verify(page.replace('pages/docs/', 'pages/api/'))).toBe(2);
+  });
+  it('rejects two independently plausible runtimes for one JSX site', () => {
+    const doc = JSON.parse(fixture('scan-clean')) as {
+      packages: { name: string; evidence: FrameworkEvidence[] }[];
+    };
+    const index = doc.packages.findIndex((pkg) => pkg.name === 'react');
+    doc.packages.splice(index, 0, {
+      ...doc.packages[index],
+      name: 'preact',
+      evidence: [
+        {
+          ...react,
+          owner: 'preact',
+          selector: 'preact/jsx-runtime',
+          provider: {
+            file: 'tsconfig.app.json',
+            pointer: '/compilerOptions/jsxImportSource',
+            value: 'preact',
+          },
+        },
+      ],
+    });
+    expect(verify(JSON.stringify(doc))).toBe(2);
+  });
+  it('derives the owner independently and rejects duplicate or unordered rows', () => {
+    expect(verify(fixture('explain-framework').replaceAll('"react"', '"preact"'))).toBe(2);
+    const doc = JSON.parse(fixture('scan-clean')) as {
+      packages: { evidence: FrameworkEvidence[] }[];
+    };
+    const first = doc.packages[0]?.evidence;
+    if (!first) throw new Error('Missing proof');
+    first.push(...first);
+    expect(verify(JSON.stringify(doc))).toBe(2);
+    first.pop();
+    doc.packages.reverse();
+    expect(verify(JSON.stringify(doc))).toBe(2);
+  });
+  it('distinguishes failed analysis, fallback and broken artifacts', () => {
+    expect(verify('', 1, 'Analysis failed\n')).toBe(1);
+    expect(
+      verify(
+        fixture('scan-clean'),
+        0,
+        'Warning: TypeScript analysis unavailable. Failed. Continuing with static analysis.\n',
+      ),
+    ).toBe(0);
+    expect(verify(fixture('scan-clean'), 1)).toBe(2);
+    expect(verify(fixture('scan-findings'))).toBe(2);
+    expect(verify(Buffer.from([255]))).toBe(2);
+    for (const version of [3, 4]) expect(verify(fixture('scan-clean', version))).toBe(2);
+  });
+});

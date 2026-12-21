@@ -225,6 +225,22 @@ function quotedRules(values: readonly string[]): string {
 }
 
 function renderEvidence(evidence: Evidence): string {
+  if (evidence.kind === 'framework') {
+    const { origin, rule, selector } = evidence;
+    const location =
+      'position' in origin
+        ? ':' + String(origin.position.line) + ':' + String(origin.position.column)
+        : '#' + quoteTerminalValue(origin.pointer);
+    return (
+      '  framework ' +
+      rule +
+      ' ' +
+      quoteTerminalValue(origin.file) +
+      location +
+      ' ' +
+      quoteTerminalValue(selector)
+    );
+  }
   const file = quoteTerminalValue(evidence.file);
   switch (evidence.kind) {
     case 'source':

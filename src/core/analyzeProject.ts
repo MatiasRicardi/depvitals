@@ -82,6 +82,7 @@ import {
   FINDING_CATEGORIES,
   sortedUniqueEvidence,
   type Evidence,
+  type FrameworkEvidence,
   type FindingCategory,
   type PackageFact,
   type PackageStatus,
@@ -245,7 +246,10 @@ export async function analyzeProjectWithContext(context: ScanContext): Promise<A
 /** Detailed analysis accepts eligible typed facts only, never the legacy names-only hint seam. */
 export async function analyzeProjectDetailed(
   context: ScanContext,
-  options: { readonly diagnostics?: boolean } = {},
+  options: {
+    readonly diagnostics?: boolean;
+    readonly frameworkEvidence?: readonly FrameworkEvidence[];
+  } = {},
 ): Promise<DetailedAnalysisResult> {
   const { manifest, config, typescriptEvidence } = context;
   const ignored = new Set(config.ignoreDependencies);
@@ -255,6 +259,7 @@ export async function analyzeProjectDetailed(
     context.configEvidence,
     typescriptEvidence,
     context.typescriptAliases,
+    options.frameworkEvidence,
   );
   const artifact = typescriptEvidence?.artifact;
   const underlyingFindings = classifyFindings(
@@ -435,6 +440,7 @@ async function collectUsage(
   configFacts: ScanContext['configEvidence'] = [],
   typescriptEvidence?: ScanContext['typescriptEvidence'],
   typescriptAliases?: ScanContext['typescriptAliases'],
+  frameworkEvidence: readonly FrameworkEvidence[] = [],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -621,6 +627,10 @@ async function collectUsage(
   }
   for (const fact of scripts) {
     add(fact.packageName, fact.evidence);
+  }
+  // Framework proof only credits a declaration, never a missing dependency.
+  for (const fact of frameworkEvidence) {
+    if (manifest.declaredDependencyNames.has(fact.owner)) add(fact.owner, fact);
   }
   for (const fact of [...configFacts, ...legacy.facts]) {
     // Config facts cannot enlarge the external inventory with undeclared packages.
