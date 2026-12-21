@@ -272,8 +272,10 @@ export async function readTypeScriptInputs(
         ownedFiles,
         components,
         async (name) => {
-          const file = join(project, name);
-          return jsonInputs.has(file) && (await belongsToRoot(dirname(file)));
+          const file = jsonDiskPath(join(project, name));
+          return jsonInputs.has(file) && (await belongsToRoot(dirname(file)))
+            ? evidencePath(project, file)
+            : undefined;
         },
         (name, bytes) => {
           const path = join(project, name);

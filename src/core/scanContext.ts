@@ -119,7 +119,7 @@ export async function createScanContext(
   const primary = bound?.graph?.configs.get('tsconfig.json');
   const origin = primary?.origins.get('types');
   const typesConfig =
-    primary && origin && origin !== 'tsconfig.json'
+    primary && origin
       ? parseRootTsconfig(Buffer.from(JSON.stringify({ compilerOptions: primary.options })))
       : bound && bound.configBytes !== bound.rootBytes
         ? parseRootTsconfig(bound.configBytes)

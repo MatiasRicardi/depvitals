@@ -192,9 +192,14 @@ export async function readTypeScriptGraph(
   }
 
   async function resolveConfig(path: string, base: boolean): Promise<string> {
+    // A directory marker cannot identify a skipped config. Keep the requesting file.
+    if (path === '.') {
+      if (base) throw new InputError('invalid');
+      return resolveConfig('tsconfig.json', false);
+    }
+    if (Buffer.byteLength(path) > 1024) throw new InputError('limit');
     current = path;
     if (matchesIgnoredPath(path, ignore)) throw new InputError('unsafe');
-    if (path === '.' && !base) return resolveConfig('tsconfig.json', false);
     const names = await directory(posix.dirname(path));
     if (base && !names.has(posix.basename(path)) && !path.endsWith('.json')) path += '.json';
     if (!names.has(posix.basename(path))) throw new InputError('invalid');
@@ -202,6 +207,7 @@ export async function readTypeScriptGraph(
       if (!(await directory(path)).has('tsconfig.json')) throw new InputError('invalid');
       path = posix.join(path, 'tsconfig.json');
     }
+    if (Buffer.byteLength(path) > 1024) throw new InputError('limit');
     current = path;
     if (matchesIgnoredPath(path, ignore)) throw new InputError('unsafe');
     if (!documents.has(path)) {

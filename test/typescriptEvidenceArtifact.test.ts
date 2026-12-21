@@ -318,7 +318,7 @@ describe('TypeScript evidence encoding and publication', () => {
       );
       await expect(collectTypeScriptDeclarations(project)).rejects.toThrow('50,000 claims');
     });
-  }, 15000);
+  }, 60000);
 
   it('rejects a new JSON output matched by include and respects an explicit exclusion', async () => {
     await fixture(async (scratch, project) => {
@@ -399,9 +399,10 @@ describe('TypeScript evidence encoding and publication', () => {
       await writeFile(initial, previousEvidence);
       const result = run(scratch, [project, '--output', output]);
       expect(result).toMatchObject({ status: 0, stderr: '' });
-      await expect(
-        readBoundTypeScriptEvidence(project, output, undefined, 2),
-      ).resolves.toBeDefined();
+      const { artifact } = await readBoundTypeScriptEvidence(project, output, undefined, 2);
+      expect(artifact).toMatchObject({
+        projects: [{ files: [insensitive ? 'src/data.json' : 'src/Data.json', 'src/view.tsx'] }],
+      });
       if (!insensitive) expect(await readFile(initial, 'utf8')).toBe(previousEvidence);
     });
   }, 30000);

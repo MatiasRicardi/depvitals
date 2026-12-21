@@ -13,6 +13,16 @@ Copy the selected workflow into `.github/workflows/`. Copy its capture script an
 
 The compiler workflow requires project-local TypeScript 5.9.3. It regenerates a v2 artifact after the locked install. Run it only on trusted projects. Discard saved v1 artifacts. A direct `--typescript strict` scan can also bind compiler evidence in memory.
 
+DepVitals scans package scripts for tool usage. Commands in the copied shell scripts and workflows do not count. If you install `depvitals` solely for this check, add it to `ignoreDependencies` in `depvitals.config.json`. Include `typescript` only when the compiler workflow is its only use. For example, when both are CI-only, merge this list into your existing configuration.
+
+```json
+{
+  "ignoreDependencies": ["depvitals", "typescript"]
+}
+```
+
+Keep packages used by project scripts out of this list. For example, omit `typescript` if your build runs `tsc`. The copied verifier imports `ajv` directly.
+
 Run from the project root. The output directory must be fresh and outside the project. Omit `--diagnostics` to skip scope notices.
 
 ```sh

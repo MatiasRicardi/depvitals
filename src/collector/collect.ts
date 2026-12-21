@@ -62,20 +62,14 @@ function locateProvider(
 }
 
 function selectedDeclarations(
-  providers: ReadonlyMap<string, string>,
   symbol: Symbol | undefined,
-  usableDeclaration: (file: SourceFile) => boolean,
+  providerFor: (file: SourceFile) => ReturnType<typeof locateProvider>,
 ): { owner: string; paths: string[] } | undefined {
   let owner: string | undefined;
   const paths = new Set<string>();
   for (const node of symbol?.getDeclarations() ?? []) {
-    const file = node.getSourceFile();
-    const selected = locateProvider(providers, file.fileName);
-    if (
-      selected === undefined ||
-      (owner !== undefined && owner !== selected.owner) ||
-      !usableDeclaration(file)
-    ) {
+    const selected = providerFor(node.getSourceFile());
+    if (selected === undefined || (owner !== undefined && owner !== selected.owner)) {
       return undefined;
     }
     owner = selected.owner;
@@ -153,16 +147,20 @@ function collectClaims(
   }
 
   const claims: TypeScriptClaim[] = [];
-  const declarationSyntax = new Map<SourceFile, boolean>();
-  const usableDeclaration = (file: SourceFile): boolean => {
-    const known = declarationSyntax.get(file);
-    if (known !== undefined) return known;
-    const usable = !program
-      .getSyntacticDiagnostics(file)
-      .some((diagnostic) => diagnostic.category === api.DiagnosticCategory.Error);
-    declarationSyntax.set(file, usable);
-    return usable;
-  };
+  // Resolve each declaration once per Program, even for thousands of imports of the same module.
+  const declarationProviders = new Map<SourceFile, ReturnType<typeof locateProvider>>();
+  function providerFor(file: SourceFile): ReturnType<typeof locateProvider> {
+    if (declarationProviders.has(file)) return declarationProviders.get(file);
+    const provider = locateProvider(providers, file.fileName);
+    const invalid =
+      provider &&
+      program
+        .getSyntacticDiagnostics(file)
+        .some((diagnostic) => diagnostic.category === api.DiagnosticCategory.Error);
+    const selected = invalid ? undefined : provider;
+    declarationProviders.set(file, selected);
+    return selected;
+  }
 
   function processSymbol(node: Identifier): Symbol | undefined {
     const parent = node.parent;
@@ -237,7 +235,7 @@ function collectClaims(
       specifier: string,
       symbol = checker.getSymbolAtLocation(literal),
     ): void {
-      const declarations = selectedDeclarations(providers, symbol, usableDeclaration);
+      const declarations = selectedDeclarations(symbol, providerFor);
       if (declarations === undefined) return;
       const builtin = reference !== 'symbol' && isBuiltin(specifier);
       if (specifier.startsWith('node:') && !builtin) return;

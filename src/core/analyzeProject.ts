@@ -46,8 +46,8 @@
  * Peer/optional declarations suppress false missing results through `declaredDependencyNames`.
  */
 
-import { readFile } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { lstat, readFile } from 'node:fs/promises';
+import { dirname, extname, join } from 'node:path';
 
 import {
   loadPackageScope,
@@ -469,11 +469,27 @@ async function collectUsage(
 
   let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
   if (graph?.projects.length) {
+    // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
+    const vueOwnership = new Map([[manifest.root, true]]);
+    async function ownsComponent(directory: string): Promise<boolean> {
+      const known = vueOwnership.get(directory);
+      if (known !== undefined) return known;
+      const boundary = await lstat(join(directory, 'package.json')).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const owned = !boundary && (await ownsComponent(dirname(directory)));
+      vueOwnership.set(directory, owned);
+      return owned;
+    }
     const inventory = new Map<string, boolean>();
     for (const file of sourceFiles) {
       if (!isSupportedFile(file)) continue;
-      const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
-      inventory.set(evidencePath(manifest.root, file), !scope.nested);
+      const owned =
+        extname(file) === '.vue'
+          ? await ownsComponent(dirname(file))
+          : !(await packageScopeForDirectory(dirname(file), scopeByDirectory)).nested;
+      inventory.set(evidencePath(manifest.root, file), owned);
     }
     resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }

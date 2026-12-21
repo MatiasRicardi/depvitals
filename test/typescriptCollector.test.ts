@@ -205,6 +205,49 @@ describe('automatic TypeScript analysis', () => {
     });
   }, 60000);
 
+  it('binds root types over an inherited list in v2 and respects inherited typeRoots', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(root, 'main.ts', 'export {};');
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          extends: './base.json',
+          files: ['main.ts'],
+          compilerOptions: { types: ['node'] },
+        }),
+      );
+      await write(root, 'node_modules/@types/node/index.d.ts', 'export {};');
+      await write(
+        root,
+        'node_modules/@types/node/package.json',
+        '{"name":"@types/node","types":"index.d.ts"}',
+      );
+      const base = { module: 'NodeNext', types: ['other'] };
+      await write(root, 'base.json', JSON.stringify({ compilerOptions: base }));
+      const { text } = await collectGraphEvidence(root);
+      const context = await createScanContext(root, {
+        memory: Buffer.from(text),
+        artifactVersion: 2,
+      });
+      expect(
+        context.configEvidence.filter((row) => row.packageName === '@types/node'),
+      ).toMatchObject([
+        { evidence: { file: 'tsconfig.json', pointer: '/compilerOptions/types/0', value: 'node' } },
+      ]);
+
+      await write(
+        root,
+        'base.json',
+        JSON.stringify({ compilerOptions: { ...base, typeRoots: ['./typings'] } }),
+      );
+      await expect(collectGraphEvidence(root)).rejects.toThrow(
+        'Unsupported tsconfig.json compiler option: typeRoots',
+      );
+    });
+  }, 30000);
+
   it('tracks the effective types list and checks the bound metadata again without JSON modules', async () => {
     await project(async (root) => {
       await installCompiler(root);

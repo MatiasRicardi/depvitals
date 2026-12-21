@@ -335,12 +335,13 @@ Single-line JSDoc type expressions in `@type`, `@param`, `@return`, `@returns`,
 such as `/** @type {import('chart.js').ChartData} */` in supported sources. A malformed boundary or supported script that cannot be scanned safely
 can fail the scan with exit 1 and empty stdout.
 
-In a fresh directory, set `DEPVITALS_PACKAGE` to an absolute local tarball path to test a build
-before publication. The example defaults to v0.8.8 once published.
+In a fresh directory, set `DEPVITALS_PACKAGE` to the absolute path of a local tarball built
+from the v0.9.0 development branch. Both this walkthrough and the compiler walkthrough below
+require a CLI that produces v5 reports. The published v0.8.8 CLI produces v3 or v4 reports.
 
 ```sh
 mkdir -p tools vue-demo
-npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:-depvitals@0.8.8}"
+npm install --prefix tools --ignore-scripts --save-exact "${DEPVITALS_PACKAGE:?Set DEPVITALS_PACKAGE to the absolute path of the development tarball}"
 cat > vue-demo/package.json <<'EOF'
 {"dependencies":{"demo-vue-dep":"1.0.0"}}
 EOF
