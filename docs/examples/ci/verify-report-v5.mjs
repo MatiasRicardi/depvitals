@@ -283,7 +283,18 @@ function verifyProvenance(report) {
       const previous = positions.get(offset);
       if (previous && (previous.line !== line || previous.column !== column))
         throw new Error('Conflicting source coordinates.');
-      positions.set(offset, proof.position);
+      if (
+        previous?.selector !== undefined &&
+        proof.selector !== undefined &&
+        previous.selector !== proof.selector
+      )
+        throw new Error('Conflicting framework selectors at one source location.');
+      positions.set(offset, {
+        offset,
+        line,
+        column,
+        selector: proof.selector ?? previous?.selector,
+      });
       coordinates.set(proof.file, positions);
     } else {
       const key = JSON.stringify(proofKey(proof));
@@ -296,7 +307,7 @@ function verifyProvenance(report) {
     throw new Error('Invalid compiler config path.');
   for (const pkg of report.packages) {
     for (const e of pkg.evidence) {
-      if (e.position) checkLocation(e);
+      if (e.position) checkLocation({ file: e.file, position: e.position });
       if (
         e.kind === 'source' &&
         e.reference === 'vue-script-src' &&

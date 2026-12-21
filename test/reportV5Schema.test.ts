@@ -161,6 +161,24 @@ describe('standalone v5 verifier', () => {
     expect(changed).not.toBe(original);
     expect(verify(changed)).toBe(2);
   });
+  it('rejects conflicting Vue provider tokens at the same source location', () => {
+    const changed = fixture('scan-clean')
+      .replace('"offset": 160', '"offset": 100')
+      .replace('"column": 161', '"column": 101');
+    expect(verify(changed)).toBe(2);
+  });
+  it('allows Next and JSX to share an opening token but rejects competing origins', () => {
+    const doc = JSON.parse(fixture('scan-clean')) as {
+      packages: { name: string; evidence: FrameworkEvidence[] }[];
+    };
+    const jsx = doc.packages.find((pkg) => pkg.name === 'react')?.evidence[0];
+    const next = doc.packages.find((pkg) => pkg.name === 'react-dom')?.evidence[0];
+    if (!jsx || !next || !('position' in next.origin)) throw new Error('Missing route evidence');
+    jsx.origin = { ...next.origin, selector: '<' };
+    expect(verify(JSON.stringify(doc))).toBe(2);
+    next.origin.selector = '<';
+    expect(verify(JSON.stringify(doc))).toBe(0);
+  });
   it('accepts dynamic pages but excludes API-only routes', () => {
     const page = fixture('scan-clean').replace('app/page.tsx', 'pages/docs/[...slug].tsx');
     expect(verify(page)).toBe(0);
