@@ -1353,3 +1353,95 @@ describe('staged v2 nested project inputs', () => {
     });
   });
 });
+
+describe('staged v2 Vue source isolation', () => {
+  it('keeps import-free components separate and preserves Unicode line breaks and UTF-16 offsets', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(root, 'tsconfig.json', '{"compilerOptions":{"module":"commonjs"}}');
+      await write(
+        root,
+        'node_modules/@types/node/package.json',
+        '{"name":"@types/node","types":"index.d.ts"}',
+      );
+      await write(
+        root,
+        'node_modules/@types/node/index.d.ts',
+        'declare var process: { cwd(): string };',
+      );
+      await write(root, 'A.vue', '<script lang="ts">const process = {};</script>');
+      const source =
+        '<template>😺\u2028text\u2029</template><script lang="ts">process.cwd();</script>';
+      await write(root, 'B.vue', source);
+      const { text } = await collectGraphEvidence(root);
+      const artifact = parseGraphEvidence(Buffer.from(text));
+      expect(artifact.claims).toMatchObject([
+        {
+          file: 'B.vue',
+          owner: '@types/node',
+          reference: 'process',
+          position: {
+            offset: source.indexOf('process'),
+            line: 3,
+            column: source.indexOf('process') - source.lastIndexOf('\u2029'),
+          },
+        },
+      ]);
+      const output = join(scratch, 'claims.json');
+      await writeFile(output, text);
+      expect((await readBoundTypeScriptEvidence(root, output, undefined, 2)).artifact).toEqual(
+        artifact,
+      );
+
+      // Ordinary CommonJS scripts must still share the configured global scope.
+      await rm(join(root, 'A.vue'));
+      await rm(join(root, 'B.vue'));
+      await write(root, 'A.ts', 'const process = {};');
+      await write(root, 'B.ts', 'process.cwd();');
+      expect(
+        parseGraphEvidence(Buffer.from((await collectGraphEvidence(root)).text)).claims,
+      ).toEqual([]);
+    });
+  }, 30000);
+  it('credits imports only in verified TSX spans and keeps the legacy scanner unchanged', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"commonjs","jsx":"preserve"},"include":["src"]}',
+      );
+      await write(
+        root,
+        'vite.config.js',
+        "import jsx from '@vitejs/plugin-vue-jsx'; export default {plugins:[jsx()]};",
+      );
+      const source =
+        '<template>😺\u2028</template><script lang="tsx">import "plain"; const view: unknown = <div>import "decoy"</div>;</script>';
+      await write(root, 'src/Only.vue', source);
+      await write(root, 'outside.vue', '<script lang="tsx">import "bundled";</script>');
+      await write(root, 'src/main.ts', 'export {};');
+      const output = join(scratch, 'artifact.json');
+      expect(await runCollector([root, '--output', output], 2)).toBe(0);
+      const context = await createScanContext(root, {
+        typescriptEvidencePath: output,
+        artifactVersion: 2,
+      });
+      const analysis = await analyzeProjectDetailed(context);
+      expect(analysis.findings.unusedDependencies).not.toContain('plain');
+      expect(analysis.findings.unusedDependencies).toContain('bundled');
+      expect(analysis.findings.missingDependencies).not.toContain('decoy');
+      expect(analysis.packages.find((pkg) => pkg.name === 'plain')?.evidence).toMatchObject([
+        {
+          kind: 'source',
+          file: 'src/Only.vue',
+          position: { offset: source.indexOf('"plain"'), line: 2 },
+        },
+      ]);
+      const legacy = join(scratch, 'legacy.json');
+      expect(await runCollector([root, '--output', legacy])).toBe(0);
+      const v1 = await createScanContext(root, { typescriptEvidencePath: legacy });
+      expect((await analyzeProjectDetailed(v1)).findings.unusedDependencies).toContain('plain');
+    });
+  }, 30000);
+});

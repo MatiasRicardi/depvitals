@@ -23,7 +23,7 @@ export type GraphSnapshot = {
 
 function mask(source: string): string {
   // Deliberately replace code units, including both halves of a surrogate pair.
-  return source.replace(/[^\r\n]/g, ' ');
+  return source.replace(/[^\r\n\u2028\u2029]/g, ' ');
 }
 
 export async function graphSnapshot(

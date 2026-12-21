@@ -19,6 +19,9 @@ import {
 type Compiler = typeof TypeScript & {
   isInExpressionContext(node: TypeScript.Node): boolean;
   // This entry point is present in the exact supported compiler build.
+  getSetExternalModuleIndicator(
+    options: TypeScript.CompilerOptions,
+  ): (file: TypeScript.SourceFile) => void;
   matchFiles(
     path: string,
     extensions: readonly string[],
@@ -433,6 +436,20 @@ export async function openCompilerProgram(
     return false;
   }
 
+  if (graph?.virtual.size) {
+    // Vue scripts are modules even without imports. Override only virtual
+    // source creation so ordinary global scripts retain their configured scope.
+    const getSourceFile = host.getSourceFile.bind(host);
+    const setExternalModuleIndicator = api.getSetExternalModuleIndicator({
+      ...parsed.options,
+      moduleDetection: api.ModuleDetectionKind.Force,
+    });
+    host.getSourceFile = (name, options, onError, fresh) => {
+      if (!graph.virtual.has(inputPath(name))) return getSourceFile(name, options, onError, fresh);
+      const settings = typeof options === 'number' ? { languageVersion: options } : options;
+      return getSourceFile(name, { ...settings, setExternalModuleIndicator }, onError, fresh);
+    };
+  }
   host.getCurrentDirectory = () => project;
   host.fileExists = (name) => {
     const file = inputPath(name);

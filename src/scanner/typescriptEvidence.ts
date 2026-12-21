@@ -304,7 +304,10 @@ function bindReferences(
   tsx = false,
 ): void {
   const source = decodeText(bytes);
-  const module = file.endsWith('.mts') || (!file.endsWith('.cts') && packageType === 'module');
+  const module =
+    file.endsWith('.vue') ||
+    file.endsWith('.mts') ||
+    (!file.endsWith('.cts') && packageType === 'module');
   const references = collectTypeScriptReferences(source, tsx || file.endsWith('.tsx'), module);
   const positionAt = createSourcePositioner(source);
   for (const { reference, specifier, position } of claims) {
