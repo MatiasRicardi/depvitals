@@ -105,6 +105,25 @@ it('keeps inert Vue files behind nested boundaries without parsing their manifes
   });
 });
 
+it('normalizes relative Windows targets before checking containment and ownership', async () => {
+  await put('tsconfig.json', {
+    compilerOptions: {
+      ...bundler,
+      paths: {
+        lib: ['.\\src\\lib'],
+        'ui/*': ['.\\src\\*'],
+        escape: ['..\\lib', '.\\src\\lib'],
+        nested: ['.\\child\\lib', '.\\src\\lib'],
+      },
+    },
+  });
+  const app = (await resolver(['main.ts', 'src/lib.ts'], ['child/lib.ts']))('main.ts');
+  for (const name of ['lib', 'ui/lib'])
+    expect(app.resolve(name, 'import')).toEqual({ kind: 'local', file: 'src/lib.ts' });
+  for (const name of ['escape', 'nested'])
+    expect(app.resolve(name, 'import').kind).toBe('unresolved');
+});
+
 it('resolves absolute alias targets only within the scan root for imports', async () => {
   await put('tsconfig.json', {
     compilerOptions: {

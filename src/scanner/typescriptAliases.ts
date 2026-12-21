@@ -217,7 +217,11 @@ function findSource(
 ): Resolution | undefined {
   if (!target || /[*?#]|\p{Cc}/u.test(target)) return { kind: 'unresolved' };
   const absolute = isAbsolute(target);
-  const path = absolute ? relative(root, target).split(sep).join('/') : posix.join(base, target);
+  if (!absolute && (win32.isAbsolute(target) || target.includes(':')))
+    return { kind: 'unresolved' };
+  const path = absolute
+    ? relative(root, target).split(sep).join('/')
+    : posix.join(base, target.replaceAll('\\', '/'));
   if (isAbsolute(path) || /[\\:]/u.test(path)) return { kind: 'unresolved' };
   if (path === '..' || path.startsWith('../')) return { kind: 'unresolved' };
   const probe = (file: string): Resolution | undefined => {
