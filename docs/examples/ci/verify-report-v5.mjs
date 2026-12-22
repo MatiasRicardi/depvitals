@@ -171,7 +171,7 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
     case 'react.jsx': {
       if (
         !script ||
-        !/\.(?:jsx?|tsx)$/u.test(o.file) ||
+        !/\.(?:[cm]?js|jsx|tsx)$/u.test(o.file) ||
         o.selector !== '<' ||
         packageRoot(s) !== owner
       )
@@ -189,6 +189,8 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
       }
       if (plugin && ['@vitejs/plugin-react', '@vitejs/plugin-react-swc'].includes(p.selector))
         return owner === 'react' && runtime === '/jsx-runtime';
+      if (p.file === o.file && p.selector === 'automatic' && owner === 'react')
+        return runtime === '/jsx-runtime';
       return (plugin || p.file === o.file) && p.selector === owner;
     }
     case 'next.runtime': {

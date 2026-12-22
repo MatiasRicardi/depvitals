@@ -102,6 +102,32 @@ describe('v5 projection', () => {
     );
     expect(verify(JSON.stringify(query))).toBe(0);
   });
+  it('verifies an automatic runtime pragma overriding classic JSX in an eligible JS module', async () => {
+    const root = join(dir, 'automatic');
+    mkdirSync(root);
+    writeFileSync(join(root, 'package.json'), '{"dependencies":{"react":"1"}}');
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      '{"compilerOptions":{"jsx":"react","allowJs":true}}',
+    );
+    writeFileSync(join(root, 'view.mjs'), '/** @jsxRuntime automatic */ export default <div/>;');
+    const result = await analyzeProjectDetailed(await createScanContext(root));
+    expect(result.packages).toMatchObject([
+      {
+        name: 'react',
+        status: 'used',
+        evidence: [
+          {
+            selector: 'react/jsx-runtime',
+            provider: { selector: 'automatic', position: { offset: 16 } },
+          },
+        ],
+      },
+    ]);
+    const json = JSON.stringify(createJsonReportV5({ mode: 'scan', result }, '0.9.0'));
+    expect(verify(json)).toBe(0);
+    expect(verify(json.replace('react/jsx-runtime', 'react/jsx-dev-runtime'))).toBe(2);
+  });
   it('requires graph metadata even without compiler claims', async () => {
     const root = join(dir, 'empty');
     mkdirSync(root);

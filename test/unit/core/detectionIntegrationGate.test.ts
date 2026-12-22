@@ -508,6 +508,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
     // Step 195 adds the explicit TypeScript collector, separate from the analysis path.
     // v0.8.4 confines the compiler worker and its process launcher to collector/.
     // Step 213 adds bounded framework readers and their input rejection reasons.
+    // Step 219 attributes JSX openings to declared runtime providers without loading a compiler.
     expect(modules).toEqual([
       'cli/entry.ts',
       'cli/index.ts',
@@ -544,6 +545,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'detectors/eslintManifestConfig.ts',
       'detectors/eslintRcJsonConfig.ts',
       'detectors/jestManifestConfig.ts',
+      'detectors/jsxRuntime.ts',
       'detectors/legacyTooling.ts',
       'detectors/typescriptConfig.ts',
       'index.ts',

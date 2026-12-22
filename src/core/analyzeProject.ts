@@ -55,6 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import { jsxRuntimeEvidence } from '../detectors/jsxRuntime.js';
 import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
 import {
   discoverSourceFiles,
@@ -529,6 +530,7 @@ async function collectUsage(
           }
         : undefined;
     const styles: { language: string; pointer: string }[] = [];
+    let jsx: { source: string; offsets: readonly number[] } | undefined;
     const occurrences = await readAndExtract(
       file,
       nodeScope?.packageType,
@@ -537,6 +539,11 @@ async function collectUsage(
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
       nodeScope?.nested === false ? legacy.inspector(relativeFile) : undefined,
+      nodeScope?.nested === false && resolveSource
+        ? (source, offsets) => {
+            jsx = { source, offsets };
+          }
+        : undefined,
     );
     for (const item of occurrences ?? []) {
       const path = item.specifier.split(/[?#]/u, 1)[0] ?? '';
@@ -573,7 +580,17 @@ async function collectUsage(
     if (scope.nested) nestedPackageSourceFiles += 1;
 
     const sourceContext =
-      !scope.nested && occurrences.length ? resolveSource?.(relativeFile) : undefined;
+      !scope.nested && (occurrences.length || jsx) ? resolveSource?.(relativeFile) : undefined;
+    if (jsx && sourceContext) {
+      for (const fact of jsxRuntimeEvidence(
+        relativeFile,
+        jsx.source,
+        jsx.offsets,
+        sourceContext,
+        manifest.declaredDependencyNames,
+      ))
+        add(fact.owner, fact);
+    }
     for (const occurrence of occurrences) {
       const specifier = occurrence.specifier;
       if (isPackageSelfReference(specifier, scope.selfReference)) continue;
@@ -826,6 +843,7 @@ async function readAndExtract(
   verifySource?: (bytes: Buffer) => void,
   onStyle?: (language: string, index: number) => void,
   inspectTokens?: (tokens: readonly Token[]) => void,
+  inspectJsx?: (source: string, offsets: readonly number[]) => void,
 ): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
   const contents = await readContents(file, verifySource !== undefined);
   if (typeof contents !== 'string') verifySource?.(contents);
@@ -866,6 +884,7 @@ async function readAndExtract(
     if (isVue) return collectVueModuleSpecifiers(source, vueTsx, onStyle);
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
+      ...(inspectJsx ? { inspectJsx } : {}),
       jsx: usesJsxSyntax(file, source),
       typescript: /\.(?:[cm]?ts|tsx)$/u.test(file),
       module: sourceModuleMode(file, packageType),
