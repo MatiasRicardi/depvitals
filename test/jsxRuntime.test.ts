@@ -24,6 +24,43 @@ async function facts(): Promise<FrameworkEvidence[]> {
   const result = await analyzeProjectDetailed(await createScanContext(root));
   return result.packages.flatMap((pkg) => pkg.evidence.filter((e) => e.kind === 'framework'));
 }
+it.each([
+  ['react-jsx', 'react/jsx-runtime'],
+  ['react-jsxdev', 'react/jsx-dev-runtime'],
+] as const)(
+  'uses the %s mode as proof when an empty source overrides Preact',
+  async (jsx, selector) => {
+    await put('base.json', { compilerOptions: { jsx, jsxImportSource: 'preact' } });
+    await put('tsconfig.json', {
+      extends: './base.json',
+      compilerOptions: { jsxImportSource: '' },
+    });
+    await put('view.tsx', 'export default <X/>;');
+    expect(await facts()).toMatchObject([
+      {
+        owner: 'react',
+        selector,
+        provider: { file: 'base.json', pointer: '/compilerOptions/jsx', value: jsx },
+      },
+    ]);
+  },
+);
+it('treats empty and absent import sources as agreeing across projects', async () => {
+  await put('tsconfig.json', {
+    files: [],
+    references: [{ path: './a.json' }, { path: './b.json' }],
+  });
+  await put('a.json', { compilerOptions: { jsx: 'react-jsx', jsxImportSource: '' } });
+  await put('b.json', { compilerOptions: { jsx: 'react-jsx' } });
+  await put('view.tsx', 'export default <X/>;');
+  expect(await facts()).toMatchObject([
+    {
+      owner: 'react',
+      selector: 'react/jsx-runtime',
+      provider: { pointer: '/compilerOptions/jsx' },
+    },
+  ]);
+});
 it('keeps original opening positions, fragments and explicit source facts together', async () => {
   const code =
     "import React from 'react';\r\nconst x = '😃'; export default <><A title='<B/>'/>{ok && <C/>}</>;";

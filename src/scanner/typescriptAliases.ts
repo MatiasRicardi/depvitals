@@ -149,6 +149,8 @@ function transform(
   key: 'jsx' | 'jsxImportSource',
 ): TransformOption | undefined {
   const value = project?.options[key];
+  // TypeScript falls back to the default JSX provider for an empty import source.
+  if (key === 'jsxImportSource' && value === '') return undefined;
   const file = project?.origins.get(key);
   return file && typeof value === 'string'
     ? { file, value: key === 'jsx' ? value.toLowerCase() : value }
