@@ -60,7 +60,7 @@ const react: FrameworkEvidence = {
   origin: { file: 'src/App.tsx', position: { offset: 12, line: 1, column: 13 }, selector: '<' },
   provider: { file: 'tsconfig.app.json', pointer: '/compilerOptions/jsx', value: 'react-jsx' },
 };
-describe('staged v5 projection', () => {
+describe('v5 projection', () => {
   it('keeps complete identities in canonical order', () => {
     const other = {
       ...react,
@@ -268,10 +268,12 @@ describe('standalone v5 verifier', () => {
         devDependencies: { grunt: '1', 'grunt-cli': '1' },
       }),
     );
-    const result = projectPackageExplanation(
-      await analyzeProjectDetailed(await createScanContext(root)),
-      'grunt-cli',
-    );
+    const scan = await analyzeProjectDetailed(await createScanContext(root), { diagnostics: true });
+    if (!scan.diagnostics) throw new Error('Expected diagnostic scan');
+    const report = createJsonReportV5({ mode: 'scan', result: scan }, '0.9.0');
+    expect(verify(JSON.stringify(report), 1)).toBe(1);
+    expect(verify(JSON.stringify({ ...report, diagnostics: scan.diagnostics }), 1)).toBe(1);
+    const result = projectPackageExplanation(scan, 'grunt-cli');
     expect(result).toMatchObject({
       packages: [{ status: 'unused' }],
       legacyHints: [{ reason: 'grunt-command' }],

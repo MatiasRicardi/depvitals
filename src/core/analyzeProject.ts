@@ -46,8 +46,8 @@
  * Peer/optional declarations suppress false missing results through `declaredDependencyNames`.
  */
 
-import { readFile } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { lstat, readFile } from 'node:fs/promises';
+import { dirname, extname, join } from 'node:path';
 
 import {
   loadPackageScope,
@@ -71,7 +71,7 @@ import {
   type PositionedModuleSpecifierOccurrence,
 } from '../scanner/moduleSpecifiers.js';
 import { classifyPackageSpecifier, isPackageSelfReference } from '../scanner/packageSpecifier.js';
-import { createTypeScriptAliasCheck } from '../scanner/typescriptAliases.js';
+import { createTypeScriptSourceResolver } from '../scanner/typescriptAliases.js';
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
 import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
@@ -258,7 +258,7 @@ export async function analyzeProjectDetailed(
     config.ignorePaths,
     context.configEvidence,
     typescriptEvidence,
-    context.typescriptAliases,
+    context.typescriptGraph,
     options.frameworkEvidence,
   );
   const artifact = typescriptEvidence?.artifact;
@@ -439,7 +439,7 @@ async function collectUsage(
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
   typescriptEvidence?: ScanContext['typescriptEvidence'],
-  typescriptAliases?: ScanContext['typescriptAliases'],
+  graph?: ScanContext['typescriptGraph'],
   frameworkEvidence: readonly FrameworkEvidence[] = [],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
@@ -467,15 +467,31 @@ async function collectUsage(
     ],
   ]);
 
-  let isTypeScriptAlias: ReturnType<typeof createTypeScriptAliasCheck> | undefined;
-  if (typescriptAliases !== undefined) {
-    const aliasFiles = new Map<string, boolean>();
-    for (const file of sourceFiles) {
-      if (extname(file) === '.vue' || !isSupportedFile(file)) continue;
-      const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
-      aliasFiles.set(file, !scope.nested);
+  let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
+  if (graph?.projects.length) {
+    // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
+    const vueOwnership = new Map([[manifest.root, true]]);
+    async function ownsComponent(directory: string): Promise<boolean> {
+      const known = vueOwnership.get(directory);
+      if (known !== undefined) return known;
+      const boundary = await lstat(join(directory, 'package.json')).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const owned = !boundary && (await ownsComponent(dirname(directory)));
+      vueOwnership.set(directory, owned);
+      return owned;
     }
-    isTypeScriptAlias = createTypeScriptAliasCheck(manifest.root, aliasFiles, typescriptAliases);
+    const inventory = new Map<string, boolean>();
+    for (const file of sourceFiles) {
+      if (!isSupportedFile(file)) continue;
+      const owned =
+        extname(file) === '.vue'
+          ? await ownsComponent(dirname(file))
+          : !(await packageScopeForDirectory(dirname(file), scopeByDirectory)).nested;
+      inventory.set(evidencePath(manifest.root, file), owned);
+    }
+    resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
   const tsxComponents =
@@ -556,19 +572,15 @@ async function collectUsage(
     sourceFilesScanned += 1;
     if (scope.nested) nestedPackageSourceFiles += 1;
 
+    const sourceContext =
+      !scope.nested && occurrences.length ? resolveSource?.(relativeFile) : undefined;
     for (const occurrence of occurrences) {
       const specifier = occurrence.specifier;
       if (isPackageSelfReference(specifier, scope.selfReference)) continue;
       const classified = classifyPackageSpecifier(specifier);
 
       if (classified.kind === 'external') {
-        if (
-          !scope.nested &&
-          isTypeScriptSource(relativeFile) &&
-          occurrence.kind !== 'require' &&
-          isTypeScriptAlias?.(specifier) === true
-        )
-          continue;
+        if (sourceContext?.resolve(specifier, occurrence.kind).kind === 'local') continue;
         if (
           !scope.nested &&
           specifier === 'primevue/chart' &&

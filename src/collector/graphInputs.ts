@@ -13,6 +13,8 @@ import { decodeText, InvalidEvidenceData, type GraphProject, type GraphSpan } fr
 
 export type VirtualSource = { file: string; text: string; indices: number[] };
 export type GraphSnapshot = {
+  inputs: Awaited<ReturnType<typeof selectFrameworkInputs>>;
+  graph: Awaited<ReturnType<typeof readTypeScriptGraph>>;
   config: string;
   projects: GraphProject[];
   spans: GraphSpan[];
@@ -33,7 +35,7 @@ export async function graphSnapshot(
   rootBytes: Buffer,
   owned: Set<string>,
   components: Map<string, Buffer>,
-  isOwnedJson: (name: string) => Promise<boolean>,
+  ownedJsonPath: (name: string) => Promise<string | undefined>,
   capture: (file: string, bytes: Buffer) => void,
 ): Promise<GraphSnapshot> {
   const root = manifest.root;
@@ -71,20 +73,20 @@ export async function graphSnapshot(
   for (const project of graph.projects) {
     if (project.unresolvedBases.length)
       throw new InvalidEvidenceData('Unsupported external compiler base in ' + project.file);
-    const files: string[] = [];
+    const jsonRoots = new Set<string>();
     // Explicit JSON roots belong to the Program but never to the claim inventory.
     for (const name of new Set(project.files)) {
       if (owned.has(name)) continue;
-      if (
-        name.endsWith('.json') &&
-        project.options['resolveJsonModule'] === true &&
-        (await isOwnedJson(name))
-      ) {
-        files.push(name);
-        continue;
+      if (name.endsWith('.json') && project.options['resolveJsonModule'] === true) {
+        const path = await ownedJsonPath(name);
+        if (path !== undefined) {
+          jsonRoots.add(path);
+          continue;
+        }
       }
       throw new InvalidEvidenceData('Configured source outside the collector fingerprint: ' + name);
     }
+    const files = [...jsonRoots];
     members.set(project.file, files);
     projects.push({
       config: project.file,
@@ -132,7 +134,16 @@ export async function graphSnapshot(
   for (const files of members.values()) files.sort(compareStrings);
   if (!projects.some((row) => row.files.length))
     throw new InvalidEvidenceData('TypeScript graph selected no source files');
-  return { config: primary, projects, spans, configs: graph.configs, selected, virtual };
+  return {
+    inputs,
+    graph,
+    config: primary,
+    projects,
+    spans,
+    configs: graph.configs,
+    selected,
+    virtual,
+  };
 }
 
 // Include installed declaration and package data even for zero claims. Walk real

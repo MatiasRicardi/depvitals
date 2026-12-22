@@ -603,7 +603,7 @@ describe('reviewed target observations', () => {
   const runHistoricalProjection: Runner = (command, args, options) => {
     const result = spawnSync(command, args, options);
     if (!args.includes('--format') || result.stdout === '') return result;
-    const prefix = '{\n  "schemaVersion": 3,';
+    const prefix = '{\n  "schemaVersion": 5,';
     expect(result.stdout.startsWith(prefix)).toBe(true);
     return { ...result, stdout: '{\n  "schemaVersion": 1,' + result.stdout.slice(prefix.length) };
   };

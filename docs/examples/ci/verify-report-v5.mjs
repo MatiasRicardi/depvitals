@@ -566,9 +566,14 @@ function informationalStatuses(report) {
       pkg.evidence.some((e) => e.kind === 'script' && e.command === 'grunt'),
   );
   const declared = new Set(report.packages.filter((p) => p.declaredIn.length).map((p) => p.name));
-  // A command collision alone can leave grunt-cli unused. An explanation
-  // omits the project context that distinguishes that case from a review.
-  const reviewCommand = !explaining || report.packages[0].underlyingFindings.length === 0;
+  // A command collision alone leaves grunt-cli unused. Diagnostics identify
+  // a Grunt project. Without that context, both producer outcomes are possible.
+  const cli = report.packages.find((pkg) => pkg.name === 'grunt-cli');
+  const reviewCommand =
+    report.legacyHints?.some((hint) =>
+      ['grunt-alias', 'grunt-task', 'grunt-jit'].includes(hint.reason),
+    ) ||
+    (report.diagnostics?.notices.includes('grunt-project') ?? cli?.underlyingFindings.length === 0);
   const context = { declared, explaining, command, scope: report.scope };
   for (const hint of report.legacyHints ?? []) {
     // Validate even hints shadowed by direct evidence or a higher-priority status.

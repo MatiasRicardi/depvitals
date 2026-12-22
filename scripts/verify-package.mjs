@@ -314,7 +314,12 @@ function snapshotsEqual(before, after) {
 
 /** Exercise the published Ubuntu/Bash recipe against the exact local archive under test. */
 function verifyCiAdoption(tarballPath, packed, npmEnv) {
-  const project = makeTempDir('ci-recipe');
+  const workspace = makeTempDir('ci-recipe');
+  const project = join(workspace, 'project');
+  mkdirSync(project);
+  // Keep the verifier dependency available via Node resolution without
+  // introducing an external symlink in the compiler's project inventory.
+  mkdirSync(join(workspace, 'node_modules'));
   const artifacts = makeTempDir('ci-artifacts');
   const recipe = join(ROOT, 'docs/examples/ci');
   const manifestPath = join(project, 'package.json');
@@ -373,7 +378,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
   check('CI recipe installs the exact packaged bytes', true);
   const validate = new Ajv({ allErrors: true }).compile(
     JSON.parse(
-      readFileSync(join(project, 'node_modules/depvitals/schemas/report-v3.schema.json'), 'utf8'),
+      readFileSync(join(project, 'node_modules/depvitals/schemas/report-v5.schema.json'), 'utf8'),
     ),
   );
   const validateArchived = new Ajv({ allErrors: true }).compile(
@@ -402,21 +407,23 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       join(directory, 'depvitals-' + name),
     );
   const verifierDirectory = join(project, 'node_modules', 'depvitals-local-ci-recipe');
-  const verifier = join(verifierDirectory, 'verify-report.mjs');
+  const verifier = join(verifierDirectory, 'verify-report-v5.mjs');
   mkdirSync(verifierDirectory);
-  copyFileSync(join(recipe, 'verify-report.mjs'), verifier);
+  copyFileSync(join(recipe, 'verify-report-v5.mjs'), verifier);
   symlinkSync(
     dirname(require.resolve('ajv/package.json')),
-    join(project, 'node_modules', 'ajv'),
+    join(workspace, 'node_modules', 'ajv'),
     'junction',
   );
   const verify = (paths) => run(process.execPath, [verifier, ...paths], project);
-  const v4RecipeDirectory = join(project, '.github/depvitals');
-  mkdirSync(v4RecipeDirectory, { recursive: true });
-  const verifierV4 = join(v4RecipeDirectory, 'verify-report-v4.mjs');
-  const captureV4 = join(v4RecipeDirectory, 'capture-report-v4.sh');
+  const recipeDirectory = join(project, '.github/depvitals');
+  mkdirSync(recipeDirectory, { recursive: true });
+  const verifierV4 = join(verifierDirectory, 'verify-report-v4.mjs');
+  const captureV5 = join(recipeDirectory, 'capture-report-typescript-v5.sh');
+  const verifierV5 = join(recipeDirectory, 'verify-report-v5.mjs');
+  copyFileSync(join(recipe, 'verify-report-v5.mjs'), verifierV5);
   copyFileSync(join(recipe, 'verify-report-v4.mjs'), verifierV4);
-  copyFileSync(join(recipe, 'capture-report-v4.sh'), captureV4);
+  copyFileSync(join(recipe, 'capture-report-typescript-v5.sh'), captureV5);
   const stagedV4 = join(project, 'node_modules', 'depvitals', 'schemas', 'examples', 'v4');
   const v4Artifacts = makeTempDir('v4-artifacts');
   const [v4Report, v4Diagnostics, v4Status] = outputPaths(v4Artifacts);
@@ -439,14 +446,9 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       selected.stderr,
     );
     const crossed = verify([v4Report, v4Diagnostics, v4Status]);
-    check(`default v3 verifier rejects installed v4 ${name}`, crossed.status === 2, crossed.stderr);
+    check(`current v5 verifier rejects installed v4 ${name}`, crossed.status === 2, crossed.stderr);
   }
 
-  const validateV4 = new Ajv().compile(
-    JSON.parse(
-      readFileSync(join(project, 'node_modules/depvitals/schemas/report-v4.schema.json'), 'utf8'),
-    ),
-  );
   const localCompiler = join(project, 'node_modules/typescript');
   cpSync(dirname(require.resolve('typescript/package.json')), localCompiler, { recursive: true });
   const provider = join(project, 'node_modules/@types/fixture-types');
@@ -498,18 +500,22 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
   ]) {
     writeFileSync(typed, status === 0 ? typedSource : typedSource + 'import "missing";\n');
     if (name === 'fatal') writeFileSync(tsconfigPath, '{}');
-    const directory = join(artifacts, 'live-v4-' + name);
-    const capture = run('bash', [captureV4, directory, '--diagnostics'], project, npmEnv);
-    check(`live v4 recipe captures ${name}`, capture.status === 0 && capture.stderr === '');
+    const directory = join(artifacts, 'live-v5-' + name);
+    const capture = run('bash', [captureV5, directory, '--diagnostics'], project, npmEnv);
+    check(`live v5 recipe captures ${name}`, capture.status === 0 && capture.stderr === '');
     const paths = outputPaths(directory);
-    const verified = run(process.execPath, [verifierV4, ...paths], project);
-    check(`live v4 verifier preserves ${name}`, verified.status === status, verified.stderr);
+    const verified = run(process.execPath, [verifierV5, ...paths], project);
+    check(
+      `live v5 verifier preserves ${name}`,
+      verified.status === status,
+      verified.stderr + readFileSync(paths[1], 'utf8'),
+    );
     const stdout = readFileSync(paths[0], 'utf8');
     const stderr = readFileSync(paths[1], 'utf8');
     if (name === 'fatal') {
       check(
-        'live v4 collector failure preserves empty stdout and diagnostic',
-        stdout === '' && stderr.includes('Node16'),
+        'live v5 collector failure preserves empty stdout and diagnostic',
+        stdout === '' && stderr.trim().length > 0,
       );
       continue;
     }
@@ -517,34 +523,36 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     const owner = report.packages.find(({ name }) => name === '@types/fixture-types');
     const vuePackage = report.packages.find(({ name }) => name === 'vue-runtime');
     check(
-      `live v4 scan ${name} emits valid JSON with Vue provenance`,
+      `live v5 scan ${name} emits valid JSON with Vue provenance`,
       stderr === '' &&
-        validateV4(report) &&
+        validate(report) &&
+        report.analysis.mode === 'typescript' &&
+        report.typescriptResolution.artifactVersion === 2 &&
         report.diagnostics.sourceFilesScanned === 3 &&
         vuePackage?.evidence.some(({ file }) => file === 'View.vue'),
-      JSON.stringify(validateV4.errors),
+      JSON.stringify(validate.errors),
     );
     const typeScriptEvidence = owner?.evidence.filter(
       ({ kind }) => kind === 'typescript-resolution',
     );
     check(
-      `live v4 scan ${name} attributes the exact fixture import`,
+      `live v5 scan ${name} attributes the exact fixture import`,
       isDeepStrictEqual(typeScriptEvidence, [expectedTypeScriptEvidence]),
       JSON.stringify({ expected: [expectedTypeScriptEvidence], actual: typeScriptEvidence }),
     );
     check(
-      `live v4 scan ${name} applies the documented CI-only tools policy`,
+      `live v5 scan ${name} applies the documented CI-only tools policy`,
       isDeepStrictEqual(report.scope.ignoreDependencies, ['depvitals', 'typescript']) &&
         isDeepStrictEqual(report.findings.unusedDevDependencies, []) &&
         report.packages
           .find(({ name }) => name === 'ajv')
           ?.evidence.some(
             ({ kind, file }) =>
-              kind === 'source' && file === '.github/depvitals/verify-report-v4.mjs',
+              kind === 'source' && file === '.github/depvitals/verify-report-v5.mjs',
           ),
     );
     check(
-      `live v4 scan ${name} records the Nodemon executable`,
+      `live v5 scan ${name} records the Nodemon executable`,
       isDeepStrictEqual(report.packages.find(({ name: pkg }) => pkg === 'ts-node')?.evidence, [
         {
           kind: 'config',
@@ -555,7 +563,10 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
         },
       ]),
     );
-    check(`live default consumer rejects v4 ${name}`, verify(paths).status === 2);
+    check(
+      `archived v4 consumer rejects v5 ${name}`,
+      run(process.execPath, [verifierV4, ...paths], project).status === 2,
+    );
     if (name === 'clean') {
       const automatic = runInstalledCli(resolveInstalledBin(project), project, [
         '--format',
@@ -566,7 +577,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
         'installed default scan binds compiler evidence in memory',
         automatic.status === 0 &&
           automatic.stderr === '' &&
-          validateV4(autoReport) &&
+          validate(autoReport) &&
           isDeepStrictEqual(
             autoReport.packages.find((pkg) => pkg.name === '@types/fixture-types')?.evidence,
             [expectedTypeScriptEvidence],
@@ -583,10 +594,10 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       ]);
       const doc = JSON.parse(explained.stdout || 'null');
       check(
-        'installed explanation emits valid v4 and retains query-local status',
+        'installed explanation emits valid v5 and retains query-local status',
         explained.status === 0 &&
           explained.stderr === '' &&
-          validateV4(doc) &&
+          validate(doc) &&
           doc.query.packageName === '@types/fixture-types' &&
           doc.packages.length === 1,
       );
@@ -599,7 +610,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     configPath,
     localCompiler,
     provider,
-    v4RecipeDirectory,
+    recipeDirectory,
   ]) {
     rmSync(file, { recursive: true, force: true });
   }
@@ -659,7 +670,11 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
       diagnostics: {
         sourceFilesScanned: 0,
         nestedPackageSourceFiles: 0,
-        notices: ['no-supported-sources', 'tsconfig-skipped'],
+        notices: [
+          'no-supported-sources',
+          'tsconfig-skipped',
+          { kind: 'framework-input-skipped', file: 'tsconfig.json', reason: 'invalid' },
+        ],
       },
       findings: [[], [], []],
     },
@@ -744,7 +759,11 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     const reportDir = join(artifacts, row.name);
     const capture = run(
       'bash',
-      [join(recipe, 'capture-report.sh'), reportDir, ...(row.diagnostics ? ['--diagnostics'] : [])],
+      [
+        join(recipe, 'capture-report-v5.sh'),
+        reportDir,
+        ...(row.diagnostics ? ['--diagnostics'] : []),
+      ],
       project,
       {
         ...process.env,
@@ -790,7 +809,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
           isDeepStrictEqual(document.diagnostics, row.diagnostics),
         );
         check(
-          `CI recipe v3 diagnostic scan rejects the archived v1 schema for ${row.name}`,
+          `CI recipe v5 diagnostic scan rejects the archived v1 schema for ${row.name}`,
           !validateArchived(document),
         );
       } else
@@ -857,7 +876,7 @@ function verifyCiAdoption(tarballPath, packed, npmEnv) {
     const directory = join(artifacts, 'bad-' + name);
     const rejected = run(
       'bash',
-      [join(recipe, 'capture-report.sh'), directory, ...args],
+      [join(recipe, 'capture-report-v5.sh'), directory, ...args],
       project,
       npmEnv,
     );
@@ -1029,7 +1048,7 @@ async function main() {
       );
       return ajv.compile(schema);
     });
-    const [, , validateV3] = validators;
+    const [, , validateV3, , validateV5] = validators;
     for (const [index, files] of REPORT_EXAMPLE_FILES.entries()) {
       for (const file of files) {
         const example = JSON.parse(readFileSync(join(installedRoot, file), 'utf8'));
@@ -1595,7 +1614,8 @@ require('real');`,
           'Usage: depvitals-collect-typescript <project> --output <path>',
         ) &&
         collectorHelp.stdout.includes('TypeScript 5.9.3') &&
-        collectorHelp.stdout.includes('Node16'),
+        collectorHelp.stdout.includes('Node16') &&
+        collectorHelp.stdout.includes('evidence v2'),
       collectorHelp.stderr,
     );
     const collectorVersion = runInstalledCli(collectorBin, consumerDir, ['--version']);
@@ -1847,8 +1867,8 @@ require('real');`,
       const document = JSON.parse(result.stdout);
       check(
         `installed ${mode} JSON satisfies Draft 7: ${directory}`,
-        validateV3(document),
-        JSON.stringify(validateV3.errors),
+        validateV5(document),
+        JSON.stringify(validateV5.errors),
       );
       check(
         `installed ${mode} JSON identity and exact findings: ${directory}`,

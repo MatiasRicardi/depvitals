@@ -1,5 +1,15 @@
 # DepVitals JSON report formats
 
+## Report v5 semantic contract
+
+Every completed scan and explanation on the v0.9.0 branch uses [v5](report-v5.schema.json). See [examples](examples/v5/README.md) and the [reader migration](../docs/examples/ci/README.md). The closed `analysis` object contains `mode`. Static mode omits `typescriptResolution` and compiler claims. TypeScript mode requires the v2 artifact version, compiler identity, config and input digest even with zero claims. Regenerate v1 evidence with the matching collector.
+
+The existing findings, package status precedence and query-local exit rules continue to apply. A `vue-script-src` reference counts as direct usage. A `framework` row credits only its declared owner. It records the rule, origin, provider and selector. Locations carry either a UTF-16 position and token or an RFC 6901 pointer and decoded value. Framework rows follow existing evidence kinds and sort by rule, owner, origin location, provider location, selector and remaining proof details. Only exact tuples collapse. Invalid or conflicting proofs invalidate the report.
+
+With `--diagnostics`, ordered `framework-input-skipped` notices follow the existing strings, one per rejected optional input with its relative file and reason. They do not change exit status. For v1–v4 use the matching archived schema and reader.
+
+## Historical changes
+
 Starting in 0.8.5, reports v3 and v4 append `jsdoc-import` to the source
 reference order. The position identifies the opening quote. Config detector order
 appends `style` and `primevue` after `nodemon`. For these hints the file is the

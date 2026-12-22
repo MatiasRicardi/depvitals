@@ -2,11 +2,7 @@
 import { readdir } from 'node:fs/promises';
 import { selectFrameworkInputs, type FrameworkInputs } from '../config/frameworkInputs.js';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
-import {
-  parseRootTsconfig,
-  readRootTsconfigSnapshot,
-  type TypeScriptAliases,
-} from '../config/readRootTsconfig.js';
+import { parseRootTsconfig, readRootTsconfigSnapshot } from '../config/readRootTsconfig.js';
 import {
   collectEslintConfigUsage,
   legacyEslintPrecedenceFromEntries,
@@ -42,7 +38,6 @@ export type ScanContext = {
   readonly eslintPrecedence: LegacyEslintPrecedence;
   readonly jestConfigBarrier: boolean;
   readonly tsconfigSkipped: boolean;
-  readonly typescriptAliases?: TypeScriptAliases;
   readonly configEvidence: readonly ConfigOccurrence[];
   readonly typescriptEvidence?: BoundTypeScriptEvidence;
 };
@@ -116,11 +111,19 @@ export async function createScanContext(
       ? await readRootTsconfigSnapshot(manifest.root, rootEntries)
       : { config: parseRootTsconfig(bound.rootBytes), bytes: bound.rootBytes };
   const tsconfig = snapshot.config;
-  const frameworkInputs = await selectFrameworkInputs(manifest, config, rootEntries, snapshot);
+  const frameworkInputs =
+    bound?.graph?.inputs ?? (await selectFrameworkInputs(manifest, config, rootEntries, snapshot));
+  const typescriptGraph =
+    bound?.graph?.graph ??
+    (await readTypeScriptGraph(frameworkInputs, rootEntries, config.ignorePaths));
+  const primary = bound?.graph?.configs.get('tsconfig.json');
+  const origin = primary?.origins.get('types');
   const typesConfig =
-    bound && bound.configBytes !== bound.rootBytes
-      ? parseRootTsconfig(bound.configBytes)
-      : tsconfig;
+    primary && origin
+      ? parseRootTsconfig(Buffer.from(JSON.stringify({ compilerOptions: primary.options })))
+      : bound && bound.configBytes !== bound.rootBytes
+        ? parseRootTsconfig(bound.configBytes)
+        : tsconfig;
   const declaredNames = manifest.declaredDependencyNames;
   configEvidence.push(
     ...collectNodemonExecUsage(manifest.scripts, raw['nodemonConfig'], rootEntries, declaredNames),
@@ -131,7 +134,7 @@ export async function createScanContext(
   for (const occurrence of collectTypescriptTypeUsage(
     typesConfig,
     declaredNames,
-    bound?.typesFile,
+    origin ?? bound?.typesFile,
   )) {
     configEvidence.push(occurrence);
   }
@@ -145,14 +148,11 @@ export async function createScanContext(
     config,
     rootEntries,
     frameworkInputs,
-    typescriptGraph: await readTypeScriptGraph(frameworkInputs, rootEntries, config.ignorePaths),
+    typescriptGraph,
     eslintPrecedence,
     jestConfigBarrier,
     tsconfigSkipped: tsconfig.kind === 'skipped',
     configEvidence,
-    ...(tsconfig.kind === 'usable' && tsconfig.aliases !== undefined
-      ? { typescriptAliases: tsconfig.aliases }
-      : {}),
     ...(typescriptEvidence === undefined ? {} : { typescriptEvidence }),
   };
 }

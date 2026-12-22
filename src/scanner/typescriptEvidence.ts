@@ -36,6 +36,7 @@ export type BoundTypeScriptEvidence = {
   readonly artifact: TypeScriptEvidence | GraphEvidence;
   readonly projectInputs: Pick<
     TypeScriptInputs,
+    | 'graph'
     | 'manifest'
     | 'rawManifest'
     | 'policy'
@@ -207,6 +208,7 @@ export async function readBoundTypeScriptEvidence(
     return {
       artifact,
       projectInputs: {
+        ...(inputs.graph ? { graph: inputs.graph } : {}),
         manifest: inputs.manifest,
         rawManifest: inputs.rawManifest,
         policy: inputs.policy,

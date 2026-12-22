@@ -175,7 +175,8 @@ describe('compiled scan and explanation compatibility', () => {
 
     const report = json(repeat(['why', '--format', 'json'], scratch), 1);
     expect(report).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 5,
+      analysis: { mode: 'static' },
       tool: { name: 'depvitals', version },
       project: { root },
       mode: 'scan',

@@ -36,6 +36,14 @@ function refs(...files: string[]): { path: string }[] {
   return files.map((path) => ({ path }));
 }
 
+it('reports the owning config for an extends path normalizing to the root', async () => {
+  await put('tsconfig.json', { extends: '.' });
+  expect((await graph()).skipped).toEqual([{ file: 'tsconfig.json', reason: 'invalid' }]);
+  await put('tsconfig.json', { extends: './configs/base.json' });
+  await put('configs/base.json', { extends: '..' });
+  expect((await graph()).skipped).toEqual([{ file: 'configs/base.json', reason: 'invalid' }]);
+});
+
 it('separates Vite app, tools and empty solution membership and coalesces directory references', async () => {
   await put('tsconfig.json', {
     files: [],

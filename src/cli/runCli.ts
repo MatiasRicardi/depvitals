@@ -37,7 +37,7 @@ import { ProjectManifestError } from '../scanner/projectManifest.js';
 import { SourceFilesError } from '../scanner/sourceFiles.js';
 import { TypeScriptEvidenceError } from '../scanner/typescriptEvidenceError.js';
 
-import { formatJsonReport } from '../reporters/jsonReporter.js';
+import { formatJsonReportV5, orderedSkippedInputs } from '../reporters/jsonReporter.js';
 import { parseCliArgs, type ParsedCommand } from './parseCliArgs.js';
 
 /**
@@ -58,8 +58,6 @@ export type CliResult = {
 export type CliOptions = {
   version: string;
   cwd: string;
-  /** Internal staging only. The process adapter retains the published version. */
-  artifactVersion?: 1 | 2;
 };
 
 const HELP_MESSAGE = [
@@ -101,7 +99,7 @@ export async function runCli(args: readonly string[], options: CliOptions): Prom
     case 'error':
       return { exitCode: 1, stdout: '', stderr: `${command.message}\n` };
     case 'scan':
-      return await runScan(command, options.version, options.artifactVersion);
+      return await runScan(command, options.version);
   }
 }
 
@@ -115,8 +113,8 @@ export async function runCli(args: readonly string[], options: CliOptions): Prom
 async function runScan(
   command: Extract<ParsedCommand, { kind: 'scan' }>,
   version: string,
-  artifactVersion: 1 | 2 = 1,
 ): Promise<CliResult> {
+  const artifactVersion = 2;
   const projectPath = command.projectPath;
   try {
     let context = await createScanContext(
@@ -157,13 +155,16 @@ async function runScan(
     const detailed = await analyzeProjectDetailed(context, {
       diagnostics: command.diagnostics === true,
     });
+    const skipped = command.diagnostics
+      ? [...context.frameworkInputs.skipped, ...context.typescriptGraph.skipped]
+      : [];
     if (command.explain !== undefined) {
       const result = projectPackageExplanation(detailed, command.explain);
       return {
         exitCode: result.exitCode,
         stdout:
           command.format === 'json'
-            ? formatJsonReport({ mode: 'explain', result }, version)
+            ? formatJsonReportV5({ mode: 'explain', result }, version)
             : summary + formatTerminalExplanation(result),
         stderr: warning,
       };
@@ -173,7 +174,7 @@ async function runScan(
       exitCode: hasDependencyIssues(result) ? 1 : 0,
       stdout:
         command.format === 'json'
-          ? formatJsonReport(
+          ? formatJsonReportV5(
               {
                 mode: 'scan',
                 result: detailed,
@@ -182,6 +183,7 @@ async function runScan(
                   : { diagnostics: detailed.diagnostics }),
               },
               version,
+              skipped,
             )
           : summary +
             formatTerminalReport(
@@ -189,6 +191,7 @@ async function runScan(
               detailed.diagnostics,
               detailed.typescriptResolution !== undefined,
               detailed.packages,
+              orderedSkippedInputs(skipped),
             ),
       stderr: warning,
     };

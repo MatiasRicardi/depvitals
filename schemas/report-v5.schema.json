@@ -391,7 +391,7 @@
                           {
                             "properties": {
                               "file": {
-                                "pattern": "^[A-Za-z0-9_.-]+\\.json(?![\\s\\S])"
+                                "$ref": "#/definitions/typescriptEvidencePath"
                               },
                               "pointer": {
                                 "pattern": "^/compilerOptions/types/(?:0|[1-9][0-9]*)(?![\\s\\S])"

@@ -131,7 +131,8 @@ describe('root TypeScript extends usage', () => {
       expect(cli.stderr).toBe('');
       const v3Report = JSON.parse(cli.stdout) as JsonReport;
       expect(v3Report).toMatchObject({
-        schemaVersion: 3,
+        schemaVersion: 5,
+        analysis: { mode: 'static' },
         findings: {
           unusedDependencies: ['nested', 'secondary'],
           unusedDevDependencies: [],
@@ -289,7 +290,8 @@ describe('root TypeScript types usage', () => {
       expect(cli.exitCode).toBe(0);
       expect(cli.stderr).toBe('');
       expect(JSON.parse(cli.stdout) as JsonReport).toMatchObject({
-        schemaVersion: 3,
+        schemaVersion: 5,
+        analysis: { mode: 'static' },
         findings: { unusedDependencies: [], unusedDevDependencies: [], missingDependencies: [] },
         packages: [
           {

@@ -87,6 +87,62 @@ async function resolver(
   return createTypeScriptSourceResolver(typescriptGraph, manifest, sources);
 }
 
+it('keeps inert Vue files behind nested boundaries without parsing their manifest', async () => {
+  await put('tsconfig.json', {
+    compilerOptions: {
+      module: 'commonjs',
+      paths: { child: ['./child/views/App.vue'], local: ['./App.vue'] },
+    },
+  });
+  await put('child/package.json', null);
+  await mkdir(resolve(directory, 'child/views'));
+  for (const name of ['child/views/App.vue', 'App.vue']) {
+    await writeFile(resolve(directory, name), '<template><div /></template>');
+  }
+  await writeFile(resolve(directory, 'main.ts'), "import 'child'; import 'local';");
+  expect(await analyzeProjectWithContext(await createScanContext(directory))).toMatchObject({
+    missingDependencies: ['child'],
+  });
+});
+
+it('normalizes relative Windows targets before checking containment and ownership', async () => {
+  await put('tsconfig.json', {
+    compilerOptions: {
+      ...bundler,
+      paths: {
+        lib: ['.\\src\\lib'],
+        'ui/*': ['.\\src\\*'],
+        escape: ['..\\lib', '.\\src\\lib'],
+        nested: ['.\\child\\lib', '.\\src\\lib'],
+      },
+    },
+  });
+  const app = (await resolver(['main.ts', 'src/lib.ts'], ['child/lib.ts']))('main.ts');
+  for (const name of ['lib', 'ui/lib'])
+    expect(app.resolve(name, 'import')).toEqual({ kind: 'local', file: 'src/lib.ts' });
+  for (const name of ['escape', 'nested'])
+    expect(app.resolve(name, 'import').kind).toBe('unresolved');
+});
+
+it('resolves absolute alias targets only within the scan root for imports', async () => {
+  await put('tsconfig.json', {
+    compilerOptions: {
+      ...bundler,
+      baseUrl: './other',
+      paths: {
+        lib: [resolve(directory, 'src/lib')],
+        outside: [resolve(directory, '../lib'), '../src/lib'],
+        nested: [resolve(directory, 'child/lib')],
+      },
+    },
+  });
+  const app = (await resolver(['main.ts', 'src/lib.ts'], ['child/lib.ts']))('main.ts');
+  expect(app.resolve('lib', 'import')).toEqual({ kind: 'local', file: 'src/lib.ts' });
+  expect(app.resolve('lib', 'require').kind).not.toBe('local');
+  for (const name of ['outside', 'nested'])
+    expect(app.resolve(name, 'import').kind).toBe('unresolved');
+});
+
 it('uses the app config, per-option origins and declared names from the graph control', async () => {
   await put('tsconfig.json', {
     files: [],

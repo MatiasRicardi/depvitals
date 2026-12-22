@@ -1,6 +1,6 @@
-# Staged report v5 fixtures
+# Report v5 fixtures
 
-These examples exercise the standalone verify-report-v5.mjs consumer with the installed v5 schema and Ajv. The public CLI and capture workflow still use their existing readers.
+These examples exercise the standalone verify-report-v5.mjs consumer with the installed v5 schema and Ajv. Both the static and compiler workflows use this reader.
 
 Pass the report, an empty diagnostics file and the status file as positional arguments. Write 1 followed by LF for the two findings examples and explain-unknown, or 0 followed by LF for the rest. A matching reader returns that status. An operational failure has empty stdout, a diagnostic and status 1.
 
