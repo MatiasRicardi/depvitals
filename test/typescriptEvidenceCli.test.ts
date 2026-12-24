@@ -1,20 +1,20 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import Ajv from 'ajv';
 import { describe, expect, it, vi } from 'vitest';
 
 import { runCliEntry } from '../src/cli/entry.js';
-import { encodeTypeScriptEvidence } from '../src/collector/artifact.js';
+import { graphCompiler as compiler } from '../src/collector/artifact.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
-import type { JsonReportV4 } from '../src/reporters/jsonReporter.js';
+import type { JsonReportV5 } from '../src/reporters/jsonReporter.js';
 
 const cli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
-const schemaUrl = new URL('../schemas/report-v4.schema.json', import.meta.url);
-const compiler = { name: 'typescript', version: '5.9.3', entrySha256: 'a'.repeat(64) } as const;
+const schemaUrl = new URL('../schemas/report-v5.schema.json', import.meta.url);
 
 function run(
   cwd: string,
@@ -52,29 +52,49 @@ async function fixture(
     await writeFile(join(root, 'main.ts'), text);
     await writeFile(join(root, 'App.vue'), '<script>import "vue-runtime";</script>');
     const artifactFile = join(scratch, 'evidence file.json');
-    const { inputSha256 } = await readTypeScriptInputs(root);
+    const install = join(root, 'node_modules');
+    await cp(
+      dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+      join(install, 'typescript'),
+      { recursive: true },
+    );
+    const provider = join(install, '@types/plain');
+    await mkdir(provider, { recursive: true });
+    await writeFile(join(provider, 'package.json'), '{"name":"@types/plain","types":"index.d.ts"}');
+    await writeFile(join(provider, 'index.d.ts'), 'export interface Shape {}');
+    const { inputSha256, graph } = await readTypeScriptInputs(
+      root,
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    if (!graph) throw new Error('Expected project graph');
     const offset = text.indexOf('"plain"');
     await writeFile(
       artifactFile,
-      encodeTypeScriptEvidence(
-        {
-          compiler,
-          config: 'tsconfig.json',
-          claims: empty
-            ? []
-            : [
-                {
-                  file: 'main.ts',
-                  reference: 'import',
-                  specifier: 'plain',
-                  position: { offset, line: 1, column: offset + 1 },
-                  owner: '@types/plain',
-                  declaration: 'index.d.ts',
-                },
-              ],
-        },
+      JSON.stringify({
+        artifactVersion: 2,
+        projects: graph.projects,
+        spans: graph.spans,
         inputSha256,
-      ),
+        compiler,
+        config: 'tsconfig.json',
+        claims: empty
+          ? []
+          : [
+              {
+                file: 'main.ts',
+                project: 'tsconfig.json',
+                spanIndex: null,
+                reference: 'import',
+                specifier: 'plain',
+                position: { offset, line: 1, column: offset + 1 },
+                owner: '@types/plain',
+                declaration: 'index.d.ts',
+              },
+            ],
+      }),
     );
     await check(scratch, root, artifactFile);
   } finally {
@@ -83,13 +103,16 @@ async function fixture(
 }
 
 describe('public TypeScript evidence CLI', () => {
-  it('selects v4 for an explicit relative artifact, including scan diagnostics and explain', async () => {
+  it('selects v5 for an explicit relative artifact, including scan diagnostics and explain', async () => {
     const schema = JSON.parse(await readFile(schemaUrl, 'utf8')) as object;
     const validate = new Ajv().compile(schema);
     await fixture((scratch) => {
-      const defaultResult = run(scratch, ['project', '--format', 'json']);
+      const defaultResult = run(scratch, ['project', '--typescript', 'off', '--format', 'json']);
       expect(defaultResult).toMatchObject({ status: 1, stderr: '' });
-      expect(JSON.parse(defaultResult.stdout) as unknown).toMatchObject({ schemaVersion: 3 });
+      expect(JSON.parse(defaultResult.stdout) as unknown).toMatchObject({
+        schemaVersion: 5,
+        analysis: { mode: 'static' },
+      });
 
       const result = run(scratch, [
         '--typescript-evidence',
@@ -100,10 +123,11 @@ describe('public TypeScript evidence CLI', () => {
         '--diagnostics',
       ]);
       expect(result).toMatchObject({ status: 0, stderr: '' });
-      const scan = JSON.parse(result.stdout) as JsonReportV4;
+      const scan = JSON.parse(result.stdout) as JsonReportV5;
       expect(validate(scan), JSON.stringify(validate.errors)).toBe(true);
       expect(scan).toMatchObject({
-        schemaVersion: 4,
+        schemaVersion: 5,
+        analysis: { mode: 'typescript' },
         typescriptResolution: { compiler },
         diagnostics: { sourceFilesScanned: 2 },
       });
@@ -121,10 +145,11 @@ describe('public TypeScript evidence CLI', () => {
         'json',
       ]);
       expect(explain).toMatchObject({ status: 0, stderr: '' });
-      const report = JSON.parse(explain.stdout) as JsonReportV4;
+      const report = JSON.parse(explain.stdout) as JsonReportV5;
       expect(validate(report), JSON.stringify(validate.errors)).toBe(true);
       expect(report).toMatchObject({
-        schemaVersion: 4,
+        schemaVersion: 5,
+        analysis: { mode: 'typescript' },
         typescriptResolution: scan.typescriptResolution,
         query: { packageName: '@types/plain', known: true },
         packages: [{ evidence: [{ kind: 'typescript-resolution', owner: '@types/plain' }] }],
@@ -142,12 +167,13 @@ describe('public TypeScript evidence CLI', () => {
     });
   });
 
-  it('selects v4 even when the validated artifact has no claims', async () => {
+  it('selects v5 even when the validated artifact has no claims', async () => {
     await fixture((scratch, root, path) => {
       const result = run(scratch, [root, '--typescript-evidence', path, '--format', 'json']);
       expect(result).toMatchObject({ status: 1, stderr: '' });
       expect(JSON.parse(result.stdout) as unknown).toMatchObject({
-        schemaVersion: 4,
+        schemaVersion: 5,
+        analysis: { mode: 'typescript' },
         findings: { unusedDevDependencies: ['@types/plain'] },
       });
     }, true);
@@ -232,7 +258,7 @@ describe('public TypeScript evidence CLI', () => {
   it.each([
     ['EPIPE', 0],
     ['ENOTCONN', 1],
-  ] as const)('retains the v4 scan status after output disconnects (%s)', async (code, status) => {
+  ] as const)('retains the v5 scan status after output disconnects (%s)', async (code, status) => {
     await fixture(async (scratch, root, path) => {
       const preload = join(scratch, 'disconnect.mjs');
       await writeFile(

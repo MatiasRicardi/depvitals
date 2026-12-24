@@ -149,6 +149,8 @@ function transform(
   key: 'jsx' | 'jsxImportSource',
 ): TransformOption | undefined {
   const value = project?.options[key];
+  // TypeScript falls back to the default JSX provider for an empty import source.
+  if (key === 'jsxImportSource' && value === '') return undefined;
   const file = project?.origins.get(key);
   return file && typeof value === 'string'
     ? { file, value: key === 'jsx' ? value.toLowerCase() : value }
@@ -207,6 +209,7 @@ const combinedPass = ['all'] as const;
 // Undefined means a miss. A blocked candidate stops fallback, including across
 // configured targets. Never stat a path or follow a link to establish locality.
 function findSource(
+  root: string,
   files: ReadonlyMap<string, boolean>,
   base: string,
   target: string,
@@ -214,9 +217,14 @@ function findSource(
   explicit: boolean,
   pass: 'typescript' | 'javascript' | 'all',
 ): Resolution | undefined {
-  if (!target || target.startsWith('/') || /[\\:*?#]|\p{Cc}/u.test(target))
+  if (!target || /[*?#]|\p{Cc}/u.test(target)) return { kind: 'unresolved' };
+  const absolute = isAbsolute(target);
+  if (!absolute && (win32.isAbsolute(target) || target.includes(':')))
     return { kind: 'unresolved' };
-  const path = posix.join(base, target);
+  const path = absolute
+    ? relative(root, target).split(sep).join('/')
+    : posix.join(base, target.replaceAll('\\', '/'));
+  if (isAbsolute(path) || /[\\:]/u.test(path)) return { kind: 'unresolved' };
   if (path === '..' || path.startsWith('../')) return { kind: 'unresolved' };
   const probe = (file: string): Resolution | undefined => {
     const owned = files.get(file);
@@ -257,7 +265,7 @@ function findSource(
  * nested package boundaries. Excluded and generated files must be absent. */
 export function createTypeScriptSourceResolver(
   graph: TypeScriptGraph,
-  manifest: Pick<ProjectManifest, 'declaredDependencyNames' | 'packageType'>,
+  manifest: Pick<ProjectManifest, 'root' | 'declaredDependencyNames' | 'packageType'>,
   files: ReadonlyMap<string, boolean>,
 ): (file: string) => TypeScriptSourceContext {
   const owned = new Set<string>();
@@ -295,6 +303,7 @@ export function createTypeScriptSourceResolver(
         for (const pass of config.mode === 'node10' ? node10Passes : combinedPass) {
           for (const target of targets) {
             const result = findSource(
+              manifest.root,
               files,
               config.base,
               target,

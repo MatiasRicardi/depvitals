@@ -1,0 +1,298 @@
+{
+  "schemaVersion": 5,
+  "tool": {
+    "name": "depvitals",
+    "version": "0.9.0"
+  },
+  "mode": "scan",
+  "project": {
+    "root": "/example/project"
+  },
+  "scope": {
+    "sourceExtensions": [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx", ".vue"],
+    "excludedDirectories": [
+      ".cache",
+      ".git",
+      ".next",
+      ".nuxt",
+      ".turbo",
+      "bower_components",
+      "build",
+      "coverage",
+      "dist",
+      "node_modules",
+      "out"
+    ],
+    "ignorePaths": [],
+    "ignoreDependencies": []
+  },
+  "findings": {
+    "unusedDependencies": [],
+    "unusedDevDependencies": [],
+    "missingDependencies": []
+  },
+  "counts": {
+    "unusedDependencies": 0,
+    "unusedDevDependencies": 0,
+    "missingDependencies": 0
+  },
+  "packages": [
+    {
+      "name": "@angular/build",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "angular.builder",
+          "owner": "@angular/build",
+          "origin": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/builder",
+            "value": "@angular/build:application"
+          },
+          "provider": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/builder",
+            "value": "@angular/build:application"
+          },
+          "selector": "@angular/build:application"
+        }
+      ]
+    },
+    {
+      "name": "@angular/compiler-cli",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "angular.aot",
+          "owner": "@angular/compiler-cli",
+          "origin": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/options/tsConfig",
+            "value": "tsconfig.app.json"
+          },
+          "provider": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/builder",
+            "value": "@angular/build:application"
+          },
+          "selector": "@angular/compiler-cli"
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "angular.asset",
+          "owner": "bootstrap",
+          "origin": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/options/styles/0/input",
+            "value": "node_modules/bootstrap/dist/css/bootstrap.min.css"
+          },
+          "provider": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/options/styles/0/input",
+            "value": "node_modules/bootstrap/dist/css/bootstrap.min.css"
+          },
+          "selector": "bootstrap/dist/css/bootstrap.min.css"
+        }
+      ]
+    },
+    {
+      "name": "element-plus",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "vue.component",
+          "owner": "element-plus",
+          "origin": {
+            "file": "src/Card.vue",
+            "position": {
+              "offset": 11,
+              "line": 1,
+              "column": 12
+            },
+            "selector": "ElButton"
+          },
+          "provider": {
+            "file": "vite.config.ts",
+            "position": {
+              "offset": 100,
+              "line": 1,
+              "column": 101
+            },
+            "selector": "ElementPlusResolver"
+          },
+          "selector": "element-plus/es"
+        }
+      ]
+    },
+    {
+      "name": "react",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "react.jsx",
+          "owner": "react",
+          "origin": {
+            "file": "src/App.tsx",
+            "position": {
+              "offset": 12,
+              "line": 1,
+              "column": 13
+            },
+            "selector": "<"
+          },
+          "provider": {
+            "file": "tsconfig.app.json",
+            "pointer": "/compilerOptions/jsx",
+            "value": "react-jsx"
+          },
+          "selector": "react/jsx-runtime"
+        }
+      ]
+    },
+    {
+      "name": "react-dom",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "next.runtime",
+          "owner": "react-dom",
+          "origin": {
+            "file": "app/page.tsx",
+            "position": {
+              "offset": 7,
+              "line": 1,
+              "column": 8
+            },
+            "selector": "default"
+          },
+          "provider": {
+            "file": "package.json",
+            "pointer": "/scripts/build",
+            "value": "next build"
+          },
+          "selector": "next build"
+        }
+      ]
+    },
+    {
+      "name": "vue",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "vue.api",
+          "owner": "vue",
+          "origin": {
+            "file": "src/Card.vue",
+            "position": {
+              "offset": 90,
+              "line": 1,
+              "column": 91
+            },
+            "selector": "ref"
+          },
+          "provider": {
+            "file": "vite.config.ts",
+            "position": {
+              "offset": 160,
+              "line": 1,
+              "column": 161
+            },
+            "selector": "vue"
+          },
+          "selector": "ref"
+        }
+      ]
+    },
+    {
+      "name": "widget",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "source",
+          "file": "src/Widget.vue",
+          "reference": "vue-script-src",
+          "specifier": "widget",
+          "position": {
+            "offset": 12,
+            "line": 1,
+            "column": 13
+          }
+        }
+      ]
+    },
+    {
+      "name": "zone.js",
+      "status": "used",
+      "declaredIn": ["dependencies"],
+      "excluded": false,
+      "underlyingFindings": [],
+      "findings": [],
+      "evidence": [
+        {
+          "kind": "framework",
+          "rule": "angular.polyfill",
+          "owner": "zone.js",
+          "origin": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/options/polyfills/0",
+            "value": "zone.js"
+          },
+          "provider": {
+            "file": "angular.json",
+            "pointer": "/projects/app/architect/build/options/polyfills/0",
+            "value": "zone.js"
+          },
+          "selector": "zone.js"
+        }
+      ]
+    }
+  ],
+  "query": null,
+  "analysis": {
+    "mode": "static"
+  }
+}

@@ -1,4 +1,5 @@
 /** Pure versioned JSON projection; internal scan objects never cross the document boundary. */
+import type { InputError } from '../config/inputError.js';
 import type {
   AnalysisFindings,
   DetailedAnalysisResult,
@@ -11,6 +12,7 @@ import {
   FINDING_CATEGORIES,
   sortedUniqueEvidence,
   type Evidence,
+  type FrameworkProof,
   type FindingCategory,
   type PackageFact,
 } from '../core/evidence.js';
@@ -24,7 +26,8 @@ export type JsonReportInput =
     }
   | { readonly mode: 'explain'; readonly result: PackageExplanation; readonly diagnostics?: never };
 
-type ReportEvidence = Exclude<Evidence, { kind: 'typescript-resolution' }>;
+type PublishedEvidence = Exclude<Evidence, { kind: 'framework' }>;
+type ReportEvidence = Exclude<PublishedEvidence, { kind: 'typescript-resolution' }>;
 type ReportPackage<Fact extends Evidence> = Omit<PackageFact, 'evidence'> & {
   readonly evidence: readonly Fact[];
 };
@@ -49,11 +52,11 @@ type ReportBody<Fact extends Evidence> = {
 
 export type JsonReport = { readonly schemaVersion: 3 } & ReportBody<ReportEvidence>;
 
-export type JsonReportV4 = { readonly schemaVersion: 4 } & ReportBody<Evidence> & {
+export type JsonReportV4 = { readonly schemaVersion: 4 } & ReportBody<PublishedEvidence> & {
     readonly typescriptResolution: NonNullable<DetailedAnalysisResult['typescriptResolution']>;
   };
 
-/** Retain the v3 projection for ordinary commands. */
+/** Retain the v3 projection for historical contract tests. */
 export function createJsonReport(input: JsonReportInput, version: string): JsonReport {
   if (input.result.typescriptResolution !== undefined) {
     throw new Error('Selected TypeScript evidence requires JSON report v4');
@@ -67,7 +70,7 @@ export function createJsonReportV4(input: JsonReportInput, version: string): Jso
   const { artifactVersion, compiler, config, inputSha256 } = provenance;
   return {
     schemaVersion: 4,
-    ...projectReport(input, version, evidenceRecord),
+    ...projectReport(input, version, publishedEvidence),
     typescriptResolution: {
       artifactVersion,
       compiler: {
@@ -131,7 +134,7 @@ function projectReport<Fact extends Evidence>(
   };
 }
 
-/** Exactly one pretty-printed document and one LF; no process I/O, error envelope or banner. */
+/** Historical v3/v4 formatter used by compatibility tests. */
 export function formatJsonReport(input: JsonReportInput, version: string): string {
   const report =
     input.result.typescriptResolution === undefined
@@ -164,13 +167,35 @@ function legacyEvidenceRecord(fact: Evidence): ReportEvidence {
   if (fact.kind === 'typescript-resolution') {
     throw new Error('TypeScript resolution facts require JSON report v4');
   }
+  if (fact.kind === 'framework' || (fact.kind === 'source' && fact.reference === 'vue-script-src'))
+    throw new Error('Framework facts require report v5');
   return evidenceRecord(fact);
 }
 
+function publishedEvidence(fact: Evidence): PublishedEvidence {
+  if (fact.kind === 'framework' || (fact.kind === 'source' && fact.reference === 'vue-script-src'))
+    throw new Error('Framework facts require report v5');
+  return evidenceRecord(fact);
+}
+function proofRecord(proof: FrameworkProof): FrameworkProof {
+  if ('pointer' in proof) return { file: proof.file, pointer: proof.pointer, value: proof.value };
+  const { offset, line, column } = proof.position;
+  return { file: proof.file, position: { offset, line, column }, selector: proof.selector };
+}
 function evidenceRecord(fact: ReportEvidence): ReportEvidence;
+function evidenceRecord(fact: PublishedEvidence): PublishedEvidence;
 function evidenceRecord(fact: Evidence): Evidence;
 function evidenceRecord(fact: Evidence): Evidence {
   switch (fact.kind) {
+    case 'framework':
+      return {
+        kind: fact.kind,
+        rule: fact.rule,
+        owner: fact.owner,
+        origin: proofRecord(fact.origin),
+        provider: proofRecord(fact.provider),
+        selector: fact.selector,
+      };
     case 'typescript-resolution':
       return {
         kind: 'typescript-resolution',
@@ -215,4 +240,87 @@ function evidenceRecord(fact: Evidence): Evidence {
         detector: fact.detector,
       };
   }
+}
+
+type SkippedInput = {
+  file: string;
+  reason: InputError['reason'];
+};
+type V5Diagnostics = Omit<ScanDiagnostics, 'notices'> & {
+  readonly notices: readonly (
+    ScanDiagnostics['notices'][number] | (SkippedInput & { kind: 'framework-input-skipped' })
+  )[];
+};
+type V5Body = Omit<ReportBody<Evidence>, 'diagnostics'> & {
+  schemaVersion: 5;
+  diagnostics?: V5Diagnostics;
+};
+export type JsonReportV5 = V5Body &
+  (
+    | { analysis: { mode: 'static' }; typescriptResolution?: never }
+    | {
+        analysis: { mode: 'typescript' };
+        typescriptResolution: NonNullable<DetailedAnalysisResult['typescriptResolution']>;
+      }
+  );
+
+export function orderedSkippedInputs(skipped: readonly SkippedInput[]): SkippedInput[] {
+  return [...skipped]
+    .sort((a, b) => compareStrings(a.file, b.file) || compareStrings(a.reason, b.reason))
+    .filter((item, index, all) => all[index - 1]?.file !== item.file);
+}
+
+/** The CLI uses one wire version for static and compiler-backed results. */
+export function createJsonReportV5(
+  input: JsonReportInput,
+  version: string,
+  skipped: readonly SkippedInput[] = [],
+): JsonReportV5 {
+  const provenance = input.result.typescriptResolution;
+  const { diagnostics, ...body } = projectReport(input, version, evidenceRecord);
+  const report: V5Body = { schemaVersion: 5, ...body };
+  if (diagnostics) {
+    const notices: V5Diagnostics['notices'][number][] = [...diagnostics.notices];
+    for (const { file, reason } of orderedSkippedInputs(skipped)) {
+      notices.push({ kind: 'framework-input-skipped', file, reason });
+    }
+    report.diagnostics = { ...diagnostics, notices };
+  }
+  for (const pkg of body.packages) {
+    for (const fact of pkg.evidence) {
+      if (fact.kind === 'typescript-resolution' && !provenance)
+        throw new Error('Static report cannot contain compiler claims');
+      if (
+        (fact.kind === 'framework' || fact.kind === 'typescript-resolution') &&
+        (!pkg.declaredIn.length || pkg.name !== fact.owner)
+      )
+        throw new Error('Evidence requires its declared owner');
+    }
+  }
+  if (!provenance) return { ...report, analysis: { mode: 'static' } };
+  const { artifactVersion, compiler, config, inputSha256 } = provenance;
+  if (artifactVersion !== 2)
+    throw new Error('Regenerate TypeScript evidence with the v2 collector');
+  return {
+    ...report,
+    analysis: { mode: 'typescript' },
+    typescriptResolution: {
+      artifactVersion,
+      compiler: {
+        name: compiler.name,
+        version: compiler.version,
+        entrySha256: compiler.entrySha256,
+      },
+      config,
+      inputSha256,
+    },
+  };
+}
+
+export function formatJsonReportV5(
+  input: JsonReportInput,
+  version: string,
+  skipped: readonly SkippedInput[] = [],
+): string {
+  return JSON.stringify(createJsonReportV5(input, version, skipped), null, 2) + '\n';
 }

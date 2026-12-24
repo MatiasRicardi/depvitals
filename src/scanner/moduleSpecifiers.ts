@@ -77,6 +77,8 @@ export type ExtractModuleSpecifiersOptions = {
   // inside `{...}` expression containers is still lexed, so real specifiers are found and JSX can
   // not be mistaken for regex/division. Only meaningful for `.jsx`/`.tsx` source.
   jsx?: boolean;
+  /** Opening angles from the definitive JSX pass, in source order. */
+  inspectJsx?: (source: string, offsets: readonly number[]) => void;
   inspectTokens?: (tokens: readonly Token[]) => void;
   /** Enable statement boundaries that are only valid in TypeScript source. */
   typescript?: boolean;
@@ -86,7 +88,7 @@ export type ExtractModuleSpecifiersOptions = {
 
 /** A lexical hint for JS files that may contain JSX. The tokenizer still decides where tags start. */
 export function hasJsxTagHint(source: string): boolean {
-  return JSX_TAG_HINT.test(source);
+  return source.includes('</>') || JSX_TAG_HINT.test(source);
 }
 
 /**
@@ -124,7 +126,9 @@ export function collectModuleSpecifiers(
       ? tokenize(source, jsx, typescript, false, true).some((token) => token.moduleSignal === true)
       : (options.module ?? false);
   const docs: OffsetModuleSpecifierOccurrence[] = [];
-  const tokens = tokenize(source, jsx, typescript, module, false, false, docs);
+  const openings: number[] | undefined = jsx && options.inspectJsx ? [] : undefined;
+  const tokens = tokenize(source, jsx, typescript, module, false, false, docs, openings);
+  if (openings?.length) options.inspectJsx?.(source, openings);
   options.inspectTokens?.(tokens);
   const occurrences = [...interpret(tokens), ...docs].sort((a, b) => a.offset - b.offset);
   const positionAt = createSourcePositioner(source);
@@ -509,6 +513,7 @@ function tokenize(
   detectModule = false,
   collectEvidenceReferences = false,
   docs?: OffsetModuleSpecifierOccurrence[],
+  openings?: number[],
 ): readonly Token[] {
   const tokens: Token[] = [];
   const typeArgumentBounds = new Map<number, number | null>();
@@ -848,6 +853,7 @@ function tokenize(
 
         // Nested fragment `<>`.
         if (after === '>') {
+          openings?.push(i);
           frames.push({ kind: 'jsx-text', name: null, offset: i });
           i += 2;
           continue;
@@ -856,6 +862,7 @@ function tokenize(
         // Nested element `<name ...`.
         if (isIdentifierStartAt(source, i + 1)) {
           const tag = readJsxTagName(source, i + 1, n);
+          openings?.push(i);
           frames.push({ kind: 'jsx-tag', name: tag.name, offset: i, nameEnd: tag.end });
           i = tag.end;
           continue;
@@ -1340,6 +1347,7 @@ function tokenize(
       const after = source[i + 1];
 
       if (after === '>') {
+        openings?.push(i);
         frames.push({ kind: 'jsx-text', name: null, offset: i });
         pushBoundary(i);
         i += 2;
@@ -1348,6 +1356,7 @@ function tokenize(
 
       if (isIdentifierStartAt(source, i + 1) && !jsxTagIsGeneric(source, i + 1, n)) {
         const tag = readJsxTagName(source, i + 1, n);
+        openings?.push(i);
         frames.push({ kind: 'jsx-tag', name: tag.name, offset: i, nameEnd: tag.end });
         pushBoundary(i);
         i = tag.end;
@@ -3420,6 +3429,7 @@ export function readTrivia(
   start: number,
   n: number,
   docs?: OffsetModuleSpecifierOccurrence[],
+  onBlockComment?: (start: number, end: number) => void,
 ): { end: number; lineBreak: boolean } {
   let i = start;
   let lineBreak = false;
@@ -3442,6 +3452,7 @@ export function readTrivia(
     if (source[i] === '/' && source[i + 1] === '*') {
       const start = i;
       i = skipBlockComment(source, i);
+      onBlockComment?.(start, i);
       if (docs && source[start + 2] === '*') {
         const body = source.slice(start + 3, i - 2);
         const annotations =

@@ -46,8 +46,8 @@
  * Peer/optional declarations suppress false missing results through `declaredDependencyNames`.
  */
 
-import { readFile } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { lstat, readFile } from 'node:fs/promises';
+import { dirname, extname, join } from 'node:path';
 
 import {
   loadPackageScope,
@@ -55,6 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import { jsxRuntimeEvidence } from '../detectors/jsxRuntime.js';
 import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
 import {
   discoverSourceFiles,
@@ -71,7 +72,7 @@ import {
   type PositionedModuleSpecifierOccurrence,
 } from '../scanner/moduleSpecifiers.js';
 import { classifyPackageSpecifier, isPackageSelfReference } from '../scanner/packageSpecifier.js';
-import { createTypeScriptAliasCheck } from '../scanner/typescriptAliases.js';
+import { createTypeScriptSourceResolver } from '../scanner/typescriptAliases.js';
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
 import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
@@ -82,6 +83,7 @@ import {
   FINDING_CATEGORIES,
   sortedUniqueEvidence,
   type Evidence,
+  type FrameworkEvidence,
   type FindingCategory,
   type PackageFact,
   type PackageStatus,
@@ -245,7 +247,10 @@ export async function analyzeProjectWithContext(context: ScanContext): Promise<A
 /** Detailed analysis accepts eligible typed facts only, never the legacy names-only hint seam. */
 export async function analyzeProjectDetailed(
   context: ScanContext,
-  options: { readonly diagnostics?: boolean } = {},
+  options: {
+    readonly diagnostics?: boolean;
+    readonly frameworkEvidence?: readonly FrameworkEvidence[];
+  } = {},
 ): Promise<DetailedAnalysisResult> {
   const { manifest, config, typescriptEvidence } = context;
   const ignored = new Set(config.ignoreDependencies);
@@ -254,7 +259,8 @@ export async function analyzeProjectDetailed(
     config.ignorePaths,
     context.configEvidence,
     typescriptEvidence,
-    context.typescriptAliases,
+    context.typescriptGraph,
+    options.frameworkEvidence,
   );
   const artifact = typescriptEvidence?.artifact;
   const underlyingFindings = classifyFindings(
@@ -434,7 +440,8 @@ async function collectUsage(
   ignorePaths: AnalysisOptions['ignorePaths'],
   configFacts: ScanContext['configEvidence'] = [],
   typescriptEvidence?: ScanContext['typescriptEvidence'],
-  typescriptAliases?: ScanContext['typescriptAliases'],
+  graph?: ScanContext['typescriptGraph'],
+  frameworkEvidence: readonly FrameworkEvidence[] = [],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -461,15 +468,31 @@ async function collectUsage(
     ],
   ]);
 
-  let isTypeScriptAlias: ReturnType<typeof createTypeScriptAliasCheck> | undefined;
-  if (typescriptAliases !== undefined) {
-    const aliasFiles = new Map<string, boolean>();
-    for (const file of sourceFiles) {
-      if (extname(file) === '.vue' || !isSupportedFile(file)) continue;
-      const scope = await packageScopeForDirectory(dirname(file), scopeByDirectory);
-      aliasFiles.set(file, !scope.nested);
+  let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
+  if (graph?.projects.length) {
+    // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
+    const vueOwnership = new Map([[manifest.root, true]]);
+    async function ownsComponent(directory: string): Promise<boolean> {
+      const known = vueOwnership.get(directory);
+      if (known !== undefined) return known;
+      const boundary = await lstat(join(directory, 'package.json')).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const owned = !boundary && (await ownsComponent(dirname(directory)));
+      vueOwnership.set(directory, owned);
+      return owned;
     }
-    isTypeScriptAlias = createTypeScriptAliasCheck(manifest.root, aliasFiles, typescriptAliases);
+    const inventory = new Map<string, boolean>();
+    for (const file of sourceFiles) {
+      if (!isSupportedFile(file)) continue;
+      const owned =
+        extname(file) === '.vue'
+          ? await ownsComponent(dirname(file))
+          : !(await packageScopeForDirectory(dirname(file), scopeByDirectory)).nested;
+      inventory.set(evidencePath(manifest.root, file), owned);
+    }
+    resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
   const tsxComponents =
@@ -507,6 +530,7 @@ async function collectUsage(
           }
         : undefined;
     const styles: { language: string; pointer: string }[] = [];
+    let jsx: { source: string; offsets: readonly number[] } | undefined;
     const occurrences = await readAndExtract(
       file,
       nodeScope?.packageType,
@@ -515,6 +539,11 @@ async function collectUsage(
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
       nodeScope?.nested === false ? legacy.inspector(relativeFile) : undefined,
+      nodeScope?.nested === false && resolveSource
+        ? (source, offsets) => {
+            jsx = { source, offsets };
+          }
+        : undefined,
     );
     for (const item of occurrences ?? []) {
       const path = item.specifier.split(/[?#]/u, 1)[0] ?? '';
@@ -550,19 +579,25 @@ async function collectUsage(
     sourceFilesScanned += 1;
     if (scope.nested) nestedPackageSourceFiles += 1;
 
+    const sourceContext =
+      !scope.nested && (occurrences.length || jsx) ? resolveSource?.(relativeFile) : undefined;
+    if (jsx && sourceContext) {
+      for (const fact of jsxRuntimeEvidence(
+        relativeFile,
+        jsx.source,
+        jsx.offsets,
+        sourceContext,
+        manifest.declaredDependencyNames,
+      ))
+        add(fact.owner, fact);
+    }
     for (const occurrence of occurrences) {
       const specifier = occurrence.specifier;
       if (isPackageSelfReference(specifier, scope.selfReference)) continue;
       const classified = classifyPackageSpecifier(specifier);
 
       if (classified.kind === 'external') {
-        if (
-          !scope.nested &&
-          isTypeScriptSource(relativeFile) &&
-          occurrence.kind !== 'require' &&
-          isTypeScriptAlias?.(specifier) === true
-        )
-          continue;
+        if (sourceContext?.resolve(specifier, occurrence.kind).kind === 'local') continue;
         if (
           !scope.nested &&
           specifier === 'primevue/chart' &&
@@ -621,6 +656,10 @@ async function collectUsage(
   }
   for (const fact of scripts) {
     add(fact.packageName, fact.evidence);
+  }
+  // Framework proof only credits a declaration, never a missing dependency.
+  for (const fact of frameworkEvidence) {
+    if (manifest.declaredDependencyNames.has(fact.owner)) add(fact.owner, fact);
   }
   for (const fact of [...configFacts, ...legacy.facts]) {
     // Config facts cannot enlarge the external inventory with undeclared packages.
@@ -804,6 +843,7 @@ async function readAndExtract(
   verifySource?: (bytes: Buffer) => void,
   onStyle?: (language: string, index: number) => void,
   inspectTokens?: (tokens: readonly Token[]) => void,
+  inspectJsx?: (source: string, offsets: readonly number[]) => void,
 ): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
   const contents = await readContents(file, verifySource !== undefined);
   if (typeof contents !== 'string') verifySource?.(contents);
@@ -844,6 +884,7 @@ async function readAndExtract(
     if (isVue) return collectVueModuleSpecifiers(source, vueTsx, onStyle);
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
+      ...(inspectJsx ? { inspectJsx } : {}),
       jsx: usesJsxSyntax(file, source),
       typescript: /\.(?:[cm]?ts|tsx)$/u.test(file),
       module: sourceModuleMode(file, packageType),

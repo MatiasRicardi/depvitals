@@ -22,7 +22,7 @@ import Ajv from 'ajv';
 import { format } from 'prettier';
 import { describe, expect, it } from 'vitest';
 
-import type { JsonReport } from '../src/reporters/jsonReporter.js';
+import type { JsonReportV5 } from '../src/reporters/jsonReporter.js';
 
 const recipe = new URL('../docs/examples/ci/', import.meta.url);
 const adapter = fileURLToPath(new URL('verify-report.mjs', recipe));
@@ -36,7 +36,7 @@ const require = createRequire(import.meta.url);
 const reportSchema = new URL('../schemas/report-v3.schema.json', import.meta.url);
 const v2Schema = new URL('../schemas/report-v2.schema.json', import.meta.url);
 
-function prepareAdapter(root: string, version: 2 | 3 = 3): string {
+function prepareAdapter(root: string, version: 2 | 3 | 5 = 3): string {
   const modules = join(root, 'node_modules');
   const schemas = join(modules, 'depvitals', 'schemas');
   const recipeDirectory = join(modules, 'depvitals-local-ci-recipe');
@@ -44,11 +44,14 @@ function prepareAdapter(root: string, version: 2 | 3 = 3): string {
   mkdirSync(recipeDirectory, { recursive: true });
   symlinkSync(dirname(require.resolve('ajv/package.json')), join(modules, 'ajv'), 'junction');
   copyFileSync(
-    version === 2 ? v2Schema : reportSchema,
+    version === 2 ? v2Schema : version === 5 ? liveSchema : reportSchema,
     join(schemas, `report-v${String(version)}.schema.json`),
   );
   const verifier = join(recipeDirectory, 'verify-report.mjs');
-  copyFileSync(version === 2 ? v2Adapter : adapter, verifier);
+  copyFileSync(
+    version === 2 ? v2Adapter : version === 5 ? new URL('verify-report-v5.mjs', recipe) : adapter,
+    verifier,
+  );
   return verifier;
 }
 
@@ -115,7 +118,7 @@ function verify(
   report: string | Buffer | undefined,
   diagnostics: string | Buffer,
   status: string | Buffer,
-  version: 1 | 2 | 3 = 3,
+  version: 1 | 2 | 3 | 5 = 3,
 ): {
   status: number | null;
   stdout: string;
@@ -695,23 +698,25 @@ describe('canonical v3 artifact sequences', () => {
   });
 });
 
+const liveSchema = new URL('../schemas/report-v5.schema.json', import.meta.url);
+const validateLive = new Ajv().compile(JSON.parse(readFileSync(liveSchema, 'utf8')) as object);
 it('keeps the example workflow parseable, pinned and enforcing outcomes after upload', async () => {
-  const workflow = readFileSync(new URL('check-dependencies.yml', recipe), 'utf8');
+  const workflow = readFileSync(new URL('check-dependencies-v5.yml', recipe), 'utf8');
   await expect(format(workflow, { parser: 'yaml' })).resolves.toContain('name: Check dependencies');
   const actions = [...workflow.matchAll(/^\s*uses:\s*(\S+)/gm)].map((match) => match[1]);
   expect(actions).toHaveLength(3);
   for (const action of actions) expect(action).toMatch(/^actions\/[\w-]+@[a-f0-9]{40}$/);
   expect(workflow).toContain('contents: read');
   expect(workflow).toContain('run: npm ci --ignore-scripts --include=dev');
-  expect(workflow).toContain('run: bash .github/depvitals/capture-report.sh "$REPORT_DIR"');
+  expect(workflow).toContain('run: bash .github/depvitals/capture-report-v5.sh "$REPORT_DIR"');
   expect(workflow).toMatch(
     /name: Upload DepVitals result\n\s+if: always\(\)[\s\S]*name: Verify report and enforce scan outcome\n\s+if: always\(\)/,
   );
-  expect(workflow).toContain('node .github/depvitals/verify-report.mjs');
+  expect(workflow).toContain('node .github/depvitals/verify-report-v5.mjs');
   expect(workflow).not.toContain('continue-on-error:');
 });
 
-const captureScript = fileURLToPath(new URL('capture-report.sh', recipe));
+const captureScript = fileURLToPath(new URL('capture-report-v5.sh', recipe));
 const compiledCli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
 const actualVersion = (
   JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
@@ -776,7 +781,7 @@ it('preserves ownership facts from a real scan across declaration groups and exc
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
     expect(result.stderr).toBe('');
-    const report = JSON.parse(result.stdout) as JsonReport;
+    const report = JSON.parse(result.stdout) as JsonReportV5;
     expect(report.packages).toMatchObject([
       {
         name: '@Scope/_Peer',
@@ -841,7 +846,7 @@ it('preserves ownership facts from a real scan across declaration groups and exc
         ],
       },
     ]);
-    expect(verify(result.stdout, result.stderr, '1\n')).toEqual({
+    expect(verify(result.stdout, result.stderr, '1\n', 5)).toEqual({
       status: 1,
       stdout: '',
       stderr: 'DepVitals findings: 0 unused, 0 unused dev, 1 missing.\n',
@@ -929,7 +934,7 @@ describe.skipIf(process.platform === 'win32')('real CLI capture recipe', () => {
       delete env['NODE_OPTIONS'];
       delete env['NODE_PATH'];
       delete env['NODE_V8_COVERAGE'];
-      const verifier = prepareAdapter(project);
+      const verifier = prepareAdapter(project, 5);
       const before = snapshotProject(project);
       const result = spawnSync('bash', [captureScript, output, ...row.args], {
         cwd: project,
@@ -971,8 +976,8 @@ describe.skipIf(process.platform === 'win32')('real CLI capture recipe', () => {
         expect(stderr).toContain('index.cjs');
       } else {
         expect(stderr).toBe('');
-        const document = JSON.parse(report ?? '') as JsonReport;
-        expect(validateReport(document), JSON.stringify(validateReport.errors)).toBe(true);
+        const document = JSON.parse(report ?? '') as JsonReportV5;
+        expect(validateLive(document), JSON.stringify(validateLive.errors)).toBe(true);
         expect(document.tool.version).toBe(actualVersion);
         expect(document.findings).toEqual({
           unusedDependencies: [],

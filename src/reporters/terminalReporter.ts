@@ -85,6 +85,7 @@ export function formatTerminalReport(
   diagnostics?: ScanDiagnostics,
   hasCompilerEvidence = false,
   packages: readonly PackageFact[] = [],
+  skipped: readonly { file: string; reason: string }[] = [],
 ): string {
   const sections = findingsSections(result).filter((section) => section.names.length > 0);
   let report = hasDependencyIssues(result)
@@ -116,6 +117,10 @@ export function formatTerminalReport(
       `  Source files scanned: ${String(diagnostics.sourceFilesScanned)}`,
       `  Nested-package source files: ${String(diagnostics.nestedPackageSourceFiles)}`,
       ...diagnostics.notices.map((code) => `  ${SCOPE_NOTICE_TEXT[code]}`),
+      ...skipped.map(
+        ({ file, reason }) =>
+          '  Framework input skipped: ' + quoteTerminalValue(file) + ' (' + reason + ').',
+      ),
       '',
     ].join('\n')
   );
@@ -225,6 +230,22 @@ function quotedRules(values: readonly string[]): string {
 }
 
 function renderEvidence(evidence: Evidence): string {
+  if (evidence.kind === 'framework') {
+    const { origin, rule, selector } = evidence;
+    const location =
+      'position' in origin
+        ? ':' + String(origin.position.line) + ':' + String(origin.position.column)
+        : '#' + quoteTerminalValue(origin.pointer);
+    return (
+      '  framework ' +
+      rule +
+      ' ' +
+      quoteTerminalValue(origin.file) +
+      location +
+      ' ' +
+      quoteTerminalValue(selector)
+    );
+  }
   const file = quoteTerminalValue(evidence.file);
   switch (evidence.kind) {
     case 'source':

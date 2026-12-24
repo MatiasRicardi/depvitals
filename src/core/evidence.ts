@@ -37,8 +37,9 @@ export const SOURCE_REFERENCES = [
   'dynamic-import',
   'require',
   'jsdoc-import',
+  'vue-script-src',
 ] as const;
-export type SourceReference = ModuleSpecifierKind;
+export type SourceReference = ModuleSpecifierKind | 'vue-script-src';
 export type SourceEvidence = {
   kind: 'source';
   file: string;
@@ -88,8 +89,54 @@ export type TypeScriptResolutionEvidence = {
   readonly declaration: string;
 };
 export type TypeScriptClaim = Omit<TypeScriptResolutionEvidence, 'kind'>;
+export type FrameworkProof =
+  | { file: string; position: SourceEvidence['position']; selector: string }
+  | { file: string; pointer: string; value: string };
+export type FrameworkEvidence = {
+  kind: 'framework';
+  rule:
+    | 'react.jsx'
+    | 'next.runtime'
+    | 'angular.builder'
+    | 'angular.aot'
+    | 'angular.polyfill'
+    | 'angular.asset'
+    | 'vue.component'
+    | 'vue.api';
+  owner: string;
+  origin: FrameworkProof;
+  provider: FrameworkProof;
+  selector: string;
+};
+
+function proofLocation(proof: FrameworkProof): (string | number)[] {
+  return 'position' in proof
+    ? [proof.file, 0, proof.position.offset]
+    : [proof.file, 1, proof.pointer];
+}
+function proofDetails(proof: FrameworkProof): (string | number)[] {
+  return 'position' in proof
+    ? [proof.selector, proof.position.line, proof.position.column]
+    : [proof.value];
+}
+function frameworkKey(fact: FrameworkEvidence): (string | number)[] {
+  return [
+    fact.kind,
+    fact.rule,
+    fact.owner,
+    ...proofLocation(fact.origin),
+    ...proofLocation(fact.provider),
+    fact.selector,
+    ...proofDetails(fact.origin),
+    ...proofDetails(fact.provider),
+  ];
+}
 export type Evidence =
-  SourceEvidence | ScriptEvidence | ConfigEvidence | TypeScriptResolutionEvidence;
+  | SourceEvidence
+  | ScriptEvidence
+  | ConfigEvidence
+  | TypeScriptResolutionEvidence
+  | FrameworkEvidence;
 export type PackageFact = {
   name: string;
   status: PackageStatus;
@@ -138,7 +185,13 @@ export function jsonPointer(...tokens: readonly string[]): string {
   return tokens.map((token) => '/' + token.replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 }
 
-const EVIDENCE_KINDS = ['source', 'script', 'config', 'typescript-resolution'] as const;
+const EVIDENCE_KINDS = [
+  'source',
+  'script',
+  'config',
+  'typescript-resolution',
+  'framework',
+] as const;
 
 export function compareTypeScriptClaims(left: TypeScriptClaim, right: TypeScriptClaim): number {
   return (
@@ -152,6 +205,16 @@ export function compareTypeScriptClaims(left: TypeScriptClaim, right: TypeScript
 }
 
 export function compareEvidence(a: Evidence, b: Evidence): number {
+  if (a.kind === 'framework' || b.kind === 'framework') {
+    if (a.kind !== 'framework' || b.kind !== 'framework')
+      return EVIDENCE_KINDS.indexOf(a.kind) - EVIDENCE_KINDS.indexOf(b.kind);
+    const right = frameworkKey(b);
+    for (const [i, value] of frameworkKey(a).entries()) {
+      const other = right[i];
+      if (other !== undefined && value !== other) return value < other ? -1 : 1;
+    }
+    return 0;
+  }
   const common =
     EVIDENCE_KINDS.indexOf(a.kind) - EVIDENCE_KINDS.indexOf(b.kind) ||
     compareStrings(a.file, b.file);
@@ -193,6 +256,8 @@ export function compareEvidence(a: Evidence, b: Evidence): number {
 /** Explicit tuples make exact identity independent of object property insertion order. */
 export function evidenceIdentity(evidence: Evidence): string {
   switch (evidence.kind) {
+    case 'framework':
+      return JSON.stringify(frameworkKey(evidence));
     case 'source':
       return JSON.stringify([
         evidence.kind,
