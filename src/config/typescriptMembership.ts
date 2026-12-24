@@ -127,7 +127,7 @@ function signature(project: TypeScriptProject): string {
     base,
     paths,
     lower('jsx'),
-    options['jsxImportSource'],
+    options['jsxImportSource'] === '' ? undefined : options['jsxImportSource'],
     options['resolveJsonModule'] ?? false,
     options['customConditions'],
     options['moduleSuffixes'],

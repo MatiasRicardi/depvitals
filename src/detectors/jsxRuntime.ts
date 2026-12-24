@@ -1,0 +1,89 @@
+import { isExactPackageRoot } from '../config/ignoreDependencies.js';
+import type { FrameworkEvidence, FrameworkProof } from '../core/evidence.js';
+import { createSourcePositioner, readTrivia } from '../scanner/moduleSpecifiers.js';
+import type { TypeScriptSourceContext } from '../scanner/typescriptAliases.js';
+
+type Directive = { value: string; offset: number };
+
+// TypeScript reads JSX pragmas from leading block comments only. Reject conflicting or
+// unsupported forms instead of silently falling back to React.
+function directives(source: string): { runtime?: Directive; importSource?: Directive } | undefined {
+  const result: { runtime?: Directive; importSource?: Directive; invalid: boolean } = {
+    invalid: false,
+  };
+  const start = source.startsWith('#!')
+    ? (/^[^\r\n\u2028\u2029]*/u.exec(source)?.[0].length ?? 0)
+    : 0;
+  readTrivia(source, start, source.length, undefined, (from, to) => {
+    // Keep the terminator in the token stream. Without a separating space, the
+    // compiler includes it in the argument. Multiple pragmas per line are ambiguous.
+    const body = source.slice(from, to);
+    for (const line of body.matchAll(/[^\r\n\u2028\u2029]+/gu)) {
+      if (!/@jsx/iu.test(line[0])) continue;
+      const match = /^[^@]*@jsx(Runtime|ImportSource)[ \t]+(\S+)[ \t]*(?:\*\/)?$/iu.exec(line[0]);
+      const value = match?.[2];
+      if (!match || !value) {
+        result.invalid = true;
+        continue;
+      }
+      const option = match[1]?.toLowerCase() === 'runtime' ? 'runtime' : 'importSource';
+      if (result[option] && result[option].value !== value) result.invalid = true;
+      result[option] = { value, offset: from + line.index + line[0].lastIndexOf(value) };
+    }
+  });
+  return result.invalid ? undefined : result;
+}
+
+export function jsxRuntimeEvidence(
+  file: string,
+  source: string,
+  offsets: readonly number[],
+  context: TypeScriptSourceContext,
+  declared: ReadonlySet<string>,
+): FrameworkEvidence[] {
+  const { selected, jsx, jsxImportSource } = context;
+  if (
+    !selected ||
+    selected.unresolvedBases.length ||
+    !jsx ||
+    !['react', 'react-jsx', 'react-jsxdev'].includes(jsx.value)
+  )
+    return [];
+  const overrides = directives(source);
+  if (!overrides || (overrides.runtime && overrides.runtime.value !== 'automatic')) return [];
+  const { runtime, importSource } = overrides;
+  if (jsx.value === 'react' && !runtime && !importSource) return [];
+  const owner = importSource?.value ?? jsxImportSource?.value ?? 'react';
+  if (
+    !declared.has(owner) ||
+    !isExactPackageRoot(owner) ||
+    owner.split('/').includes('node_modules')
+  )
+    return [];
+  const positionAt = createSourcePositioner(source);
+  let provider: FrameworkProof;
+  if (importSource) provider = { file, position: positionAt(importSource.offset), selector: owner };
+  else if (jsxImportSource)
+    provider = {
+      file: jsxImportSource.file,
+      pointer: '/compilerOptions/jsxImportSource',
+      value: owner,
+    };
+  else if (runtime && jsx.value === 'react')
+    provider = { file, position: positionAt(runtime.offset), selector: runtime.value };
+  else {
+    const value = selected.options['jsx'];
+    if (typeof value !== 'string') return [];
+    provider = { file: jsx.file, pointer: '/compilerOptions/jsx', value };
+  }
+  if ('pointer' in provider && !provider.file.endsWith('.json')) return [];
+  const selector = owner + (jsx.value === 'react-jsxdev' ? '/jsx-dev-runtime' : '/jsx-runtime');
+  return offsets.map((offset) => ({
+    kind: 'framework',
+    rule: 'react.jsx',
+    origin: { file, position: positionAt(offset), selector: '<' },
+    provider,
+    owner,
+    selector,
+  }));
+}
