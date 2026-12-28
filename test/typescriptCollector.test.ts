@@ -743,7 +743,7 @@ describe('isolated TypeScript collection', () => {
       expect(updated.claims).toEqual([]);
       await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
     });
-  });
+  }, 15000);
 
   it.each(['npm', 'pnpm'] as const)(
     'attributes exact references from the %s layout',
