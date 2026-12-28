@@ -1,0 +1,220 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { runCli } from '../src/cli/runCli.js';
+import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
+import { createScanContext } from '../src/core/scanContext.js';
+import { NextRoutes } from '../src/detectors/nextRuntime.js';
+import { collectModuleSpecifiers } from '../src/scanner/moduleSpecifiers.js';
+
+let root: string;
+const dependencies = { next: '15.3.2', react: '19.1.0', 'react-dom': '19.1.0' };
+const page = 'export default function Home() { return <main/>; }';
+async function put(file: string, data: unknown): Promise<void> {
+  const path = join(root, file);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, typeof data === 'string' ? data : JSON.stringify(data));
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'depvitals-next-'));
+  await put('package.json', { dependencies, scripts: { dev: 'next dev', build: 'next build' } });
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+async function scan(): ReturnType<typeof analyzeProjectDetailed> {
+  return analyzeProjectDetailed(await createScanContext(root));
+}
+async function origins(): Promise<string[]> {
+  const result = await scan();
+  return result.packages.flatMap((pkg) =>
+    pkg.evidence.flatMap((e) =>
+      e.kind === 'framework' && e.rule === 'next.runtime' ? [e.origin.file] : [],
+    ),
+  );
+}
+it.each([
+  'app/page.js',
+  'src/app/(group)/[slug]/page.tsx',
+  'pages/index.jsx',
+  'src/pages/docs/[...slug].tsx',
+])('credits both declared runtimes from the first real JSX opening in %s', async (file) => {
+  const source = "'use client';\r\n/* 😃 <X/> */ export default () => <><A/></>;";
+  await put(file, source);
+  const result = await scan();
+  expect(result.findings).toEqual({
+    missingDependencies: [],
+    unusedDependencies: [],
+    unusedDevDependencies: [],
+  });
+  for (const owner of ['react', 'react-dom']) {
+    const offset = source.indexOf('<>');
+    expect(result.packages.find((p) => p.name === owner)?.evidence).toEqual([
+      {
+        kind: 'framework',
+        owner,
+        rule: 'next.runtime',
+        selector: 'next build',
+        origin: {
+          file,
+          selector: '<',
+          position: { offset, line: 2, column: offset - source.indexOf('\n') },
+        },
+        provider: { file: 'package.json', pointer: '/scripts/build', value: 'next build' },
+      },
+    ]);
+  }
+});
+it('selects router directories separately, even with an empty root directory', async () => {
+  await mkdir(join(root, 'app'));
+  await put('src/app/page.jsx', page);
+  await put('src/pages/index.js', page);
+  expect(await origins()).toEqual(['src/pages/index.js', 'src/pages/index.js']);
+  await put('app/blog/[id]/page.tsx', page);
+  await put('pages/contact.ts', 'export default function Contact(){return null;}');
+  expect(await origins()).toEqual([
+    'app/blog/[id]/page.tsx',
+    'pages/contact.ts',
+    'app/blog/[id]/page.tsx',
+    'pages/contact.ts',
+  ]);
+});
+it('preserves explicit imports, TypeScript aliases, JSX and unused and missing controls', async () => {
+  await put('package.json', {
+    scripts: { 'dev/web~': 'next dev --turbopack' },
+    dependencies: { ...dependencies, unused: '1', ui: '1' },
+  });
+  await put('tsconfig.json', {
+    compilerOptions: {
+      jsx: 'react-jsx',
+      module: 'esnext',
+      moduleResolution: 'bundler',
+      paths: { '@/*': ['src/*'] },
+    },
+  });
+  await put('src/card.ts', 'export const card=1;');
+  await put(
+    'src/app/page.tsx',
+    "import 'react-dom/client';import 'ui/main.css';import '@/card';import 'missing';" + page,
+  );
+  const result = await scan();
+  expect(result.findings).toEqual({
+    missingDependencies: ['missing'],
+    unusedDependencies: ['unused'],
+    unusedDevDependencies: [],
+  });
+  expect(result.packages.find((p) => p.name === 'react-dom')?.evidence).toMatchObject([
+    { kind: 'source', specifier: 'react-dom/client' },
+    {
+      rule: 'next.runtime',
+      selector: 'next dev',
+      provider: { pointer: '/scripts/dev~1web~0', value: 'next dev --turbopack' },
+    },
+  ]);
+  expect(result.packages.find((p) => p.name === 'react')?.evidence).toMatchObject([
+    { rule: 'next.runtime' },
+    { rule: 'react.jsx' },
+  ]);
+  const query = await runCli(
+    ['--typescript', 'off', '--format', 'json', '--explain', 'react-dom'],
+    { cwd: root, version: '0.9.0' },
+  );
+  expect(query.exitCode).toBe(0);
+  expect(JSON.parse(query.stdout)).toMatchObject({
+    packages: result.packages.filter((p) => p.name === 'react-dom'),
+  });
+});
+it.each([
+  'export default Home;',
+  "export { Home as default } from './home';",
+  "export { default } from './home';",
+])('uses the actual default token for %s', async (source) => {
+  await put('pages/index.ts', source);
+  const row = (await scan()).packages.find((pkg) => pkg.name === 'react');
+  expect(row?.evidence).toMatchObject([
+    { origin: { selector: 'default', position: { offset: source.indexOf('default') } } },
+  ]);
+});
+it.each([
+  '',
+  'next lint',
+  'next devtools',
+  'next build other',
+  'next start --help',
+  'echo next build',
+  'npx next build',
+  'wrapper next dev',
+  'next build $(pwd)',
+])('requires an eligible root command instead of %s', async (command) => {
+  await put('package.json', { dependencies, scripts: { test: command } });
+  await put('app/page.js', page);
+  expect(await origins()).toEqual([]);
+});
+it('cannot infer missing declarations from a Next route', async () => {
+  await put('package.json', {
+    dependencies: { next: '15.3.2' },
+    scripts: { start: 'next start -p 4000' },
+  });
+  await put('app/page.tsx', page);
+  expect((await scan()).findings.missingDependencies).toEqual([]);
+  expect(await origins()).toEqual([]);
+});
+it('ignores layouts, reserved pages, API files, declarations, nested ownership and lookalikes', async () => {
+  await put('depvitals.config.json', { ignorePaths: ['app/ignored'] });
+  for (const file of [
+    'app/layout.js',
+    'application/page.js',
+    'app/ignored/page.js',
+    'app/_private/page.js',
+    'app/child/page.js',
+    'pages/api/demo.ts',
+    'pages/_error.jsx',
+    'pages/_app.js',
+    'pages/_document.js',
+    'pages/index.d.ts',
+    '.next/app/page.js',
+  ])
+    await put(file, file.endsWith('.ts') ? 'export default handler;' : page);
+  await put('app/child/package.json', {});
+  await put('app/route.js', 'export async function GET(){return null;}');
+  await put('app/no-default/page.tsx', 'export const View=()=> <X/>;');
+  await put(
+    'pages/decoy.js',
+    "const text='export default Foo'; /* export default */ const x=<div>export default</div>;",
+  );
+  await put('pages/types.ts', "export type { Foo as default } from './foo';");
+  await put('pages/more.ts', "export { type Foo as default } from './foo';");
+  await put('pages/shape.ts', 'export default interface Shape {}');
+  expect(await origins()).toEqual([]);
+  expect((await scan()).findings.unusedDependencies).toEqual(['react', 'react-dom']);
+});
+it('does not infer a UI runtime for a conflicting page and handler', async () => {
+  await put('app/page.tsx', page);
+  await put('app/route.ts', 'export const GET = () => null;');
+  expect(await origins()).toEqual([]);
+});
+it('withholds ambiguous routes and unsupported configuration wrappers', async () => {
+  await put('app/page.js', page);
+  await put('app/page.tsx', page);
+  expect(await origins()).toEqual([]);
+  await put('pages/about.jsx', page);
+  await put('next.config.js', 'module.exports = withPlugins({});');
+  expect(await origins()).toEqual([]);
+});
+it.each([
+  ['export async function GET(){}', true],
+  ['export const POST=()=>null;', true],
+  ['export {read as GET};', true],
+  ['export default function GET(){}', false],
+  ['export function get(){}', false],
+  ['const GET=()=>null;', false],
+] as const)('tracks handler-only Next identity for %s', (source, expected) => {
+  const routes = new NextRoutes({ start: 'next start' });
+  routes.rootDirectory('app');
+  const inspectTokens = routes.inspector('app/api/[id]/route.ts');
+  if (!inspectTokens) throw new Error('Missing route inspector');
+  collectModuleSpecifiers(source, { typescript: true, inspectTokens });
+  expect(routes.identified).toBe(expected);
+  expect(routes.evidence(new Set(['react', 'react-dom']))).toEqual([]);
+});

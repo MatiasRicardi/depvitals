@@ -79,7 +79,7 @@ export type ExtractModuleSpecifiersOptions = {
   jsx?: boolean;
   /** Opening angles from the definitive JSX pass, in source order. */
   inspectJsx?: (source: string, offsets: readonly number[]) => void;
-  inspectTokens?: (tokens: readonly Token[]) => void;
+  inspectTokens?: (tokens: readonly Token[], source: string, openings: readonly number[]) => void;
   /** Enable statement boundaries that are only valid in TypeScript source. */
   typescript?: boolean;
   /** Explicit module/script grammar, or bounded syntax detection for ambiguous `.js` input. */
@@ -126,10 +126,11 @@ export function collectModuleSpecifiers(
       ? tokenize(source, jsx, typescript, false, true).some((token) => token.moduleSignal === true)
       : (options.module ?? false);
   const docs: OffsetModuleSpecifierOccurrence[] = [];
-  const openings: number[] | undefined = jsx && options.inspectJsx ? [] : undefined;
+  const openings: number[] | undefined =
+    jsx && (options.inspectJsx || options.inspectTokens) ? [] : undefined;
   const tokens = tokenize(source, jsx, typescript, module, false, false, docs, openings);
   if (openings?.length) options.inspectJsx?.(source, openings);
-  options.inspectTokens?.(tokens);
+  options.inspectTokens?.(tokens, source, openings ?? []);
   const occurrences = [...interpret(tokens), ...docs].sort((a, b) => a.offset - b.offset);
   const positionAt = createSourcePositioner(source);
   return occurrences.map(({ specifier, kind, offset }) => ({
@@ -316,6 +317,7 @@ export type Token = {
       readonly kind: 'identifier';
       readonly value: string;
       readonly propertyName?: boolean;
+      readonly topLevelExport?: boolean;
       readonly evidenceReference?: 'import' | 'export' | 'process';
       readonly restrictedStatement?: 'jump' | 'debugger';
       readonly offset: number;
@@ -2007,6 +2009,7 @@ function tokenize(
           ? { requireScope: requireScopes[requireScopes.length - 1] }
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
+        ...(atRoot && !isMemberName && value === 'export' ? { topLevelExport: true } : {}),
         ...(evidenceReference === undefined ? {} : { evidenceReference }),
         ...(restrictedStatement === undefined ? {} : { restrictedStatement }),
         ...(moduleSignal ? { moduleSignal: true } : {}),

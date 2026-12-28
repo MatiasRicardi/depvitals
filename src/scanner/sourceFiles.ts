@@ -82,6 +82,7 @@ export type DiscoveredSourceFile = string;
 export type SourceDiscoveryOptions = {
   readonly includeJsonInputs?: boolean;
   readonly includeToolInputs?: boolean;
+  readonly onRootDirectory?: (name: string) => void;
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
@@ -211,6 +212,8 @@ async function walk(
     if (entry.isSymbolicLink()) {
       continue;
     }
+
+    if (!relativeDirectory && entry.isDirectory()) options.onRootDirectory?.(entry.name);
 
     // Build the portable matching path from directory entries, preserving literal backslashes on
     // POSIX. Only traversal separators become '/', independently of the host's native separator.

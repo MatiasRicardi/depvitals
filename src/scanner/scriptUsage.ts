@@ -1185,3 +1185,28 @@ function isRegionWordBoundary(ch: string | undefined): boolean {
 function isWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v';
 }
+
+/** A direct Next command for this root. A positional project argument, wrapper
+ * or dynamic segment cannot establish which project the command runs. */
+export function nextRootCommand(script: string): string | undefined {
+  const selector = /^next (?:build|dev|start)(?= |$)/u.exec(script)?.[0];
+  if (!selector) return undefined;
+  const segment = splitSegments(script)[0];
+  if (!segment || segment.unsupported) return undefined;
+  const args = segment.tokens.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg || arg.hasParameterExpansion) return undefined;
+    if (['-p', '--port', '-H', '--hostname', '--keepAliveTimeout'].includes(arg.value)) {
+      const value = args[++i];
+      if (!value || value.hasParameterExpansion || !/^[\w.:-]+$/u.test(value.value))
+        return undefined;
+    } else if (
+      !/^--(?:turbo|turbopack|webpack|no-lint|debug|profile|experimental-https|(?:port|hostname|keepAliveTimeout)=[\w.:-]+)$/u.test(
+        arg.value,
+      )
+    )
+      return undefined;
+  }
+  return selector;
+}

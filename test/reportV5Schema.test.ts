@@ -312,6 +312,7 @@ describe('standalone v5 verifier', () => {
     const page = fixture('scan-clean').replace('app/page.tsx', 'pages/docs/[...slug].tsx');
     expect(verify(page)).toBe(0);
     expect(verify(page.replace('pages/docs/', 'pages/api/'))).toBe(2);
+    expect(verify(fixture('scan-clean').replace('app/page.tsx', 'app/_draft/page.tsx'))).toBe(2);
   });
   it('rejects two independently plausible runtimes for one JSX site', () => {
     const doc = JSON.parse(fixture('scan-clean')) as {
