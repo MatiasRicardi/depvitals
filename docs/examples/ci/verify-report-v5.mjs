@@ -169,15 +169,32 @@ function nextCommandMatches(value, selector) {
     words.push(word);
   }
   if (words.slice(0, 2).join(' ') !== selector || words.length < 2) return false;
+  const action = words[1];
+  const flags =
+    action === 'build'
+      ? ['--turbo', '--turbopack', '--no-lint', '--debug', '--profile']
+      : action === 'dev'
+        ? ['--turbo', '--turbopack', '--experimental-https']
+        : ['--turbo', '--turbopack'];
   for (let i = 2; i < words.length; i++) {
-    if (['-p', '--port', '-H', '--hostname', '--keepAliveTimeout'].includes(words[i])) {
-      if (!/^[\w.:-]+$/u.test(words[++i] ?? '')) return false;
+    const arg = words[i];
+    if (!arg) return false;
+    if (flags.includes(arg)) continue;
+    if (action === 'build') return false;
+    const equal = arg.indexOf('=');
+    if (equal >= 0 && !arg.startsWith('--')) return false;
+    const option = equal < 0 ? arg : arg.slice(0, equal);
+    const operand = equal < 0 ? words[++i] : arg.slice(equal + 1);
+    if (!operand) return false;
+    if (option === '-H' || option === '--hostname') {
+      if (!/^[\w.:][\w.:-]*$/u.test(operand)) return false;
     } else if (
-      !/^--(?:turbo|turbopack|webpack|no-lint|debug|profile|experimental-https|(?:port|hostname|keepAliveTimeout)=[\w.:-]+)$/u.test(
-        words[i],
-      )
-    )
-      return false;
+      option === '-p' ||
+      option === '--port' ||
+      (action === 'start' && option === '--keepAliveTimeout')
+    ) {
+      if (!/^\d+$/u.test(operand)) return false;
+    } else return false;
   }
   return true;
 }

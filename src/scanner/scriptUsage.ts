@@ -1194,21 +1194,42 @@ export function nextRootCommand(script: string): string | undefined {
   const [binary, action] = segment.tokens;
   if (binary?.value !== 'next' || !action || !['build', 'dev', 'start'].includes(action.value))
     return undefined;
-  const selector = 'next ' + action.value;
-  const args = segment.tokens.slice(2);
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (!arg || arg.hasParameterExpansion) return undefined;
-    if (['-p', '--port', '-H', '--hostname', '--keepAliveTimeout'].includes(arg.value)) {
-      const value = args[++i];
-      if (!value || value.hasParameterExpansion || !/^[\w.:-]+$/u.test(value.value))
-        return undefined;
+  if (segment.tokens.some((token) => token.hasParameterExpansion)) return undefined;
+  return validNextOptions(
+    action.value,
+    segment.tokens.map((token) => token.value),
+  )
+    ? 'next ' + action.value
+    : undefined;
+}
+
+// Keep the standalone v5 reader in sync with the supported Next 15.3.2 options.
+function validNextOptions(action: string, words: readonly string[]): boolean {
+  const flags =
+    action === 'build'
+      ? ['--turbo', '--turbopack', '--no-lint', '--debug', '--profile']
+      : action === 'dev'
+        ? ['--turbo', '--turbopack', '--experimental-https']
+        : ['--turbo', '--turbopack'];
+  for (let i = 2; i < words.length; i++) {
+    const arg = words[i];
+    if (!arg) return false;
+    if (flags.includes(arg)) continue;
+    if (action === 'build') return false;
+    const equal = arg.indexOf('=');
+    if (equal >= 0 && !arg.startsWith('--')) return false;
+    const option = equal < 0 ? arg : arg.slice(0, equal);
+    const operand = equal < 0 ? words[++i] : arg.slice(equal + 1);
+    if (!operand) return false;
+    if (option === '-H' || option === '--hostname') {
+      if (!/^[\w.:][\w.:-]*$/u.test(operand)) return false;
     } else if (
-      !/^--(?:turbo|turbopack|webpack|no-lint|debug|profile|experimental-https|(?:port|hostname|keepAliveTimeout)=[\w.:-]+)$/u.test(
-        arg.value,
-      )
-    )
-      return undefined;
+      option === '-p' ||
+      option === '--port' ||
+      (action === 'start' && option === '--keepAliveTimeout')
+    ) {
+      if (!/^\d+$/u.test(operand)) return false;
+    } else return false;
   }
-  return selector;
+  return true;
 }

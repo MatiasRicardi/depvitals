@@ -210,6 +210,29 @@ describe('standalone v5 verifier', () => {
     );
     expect(verify(doc)).toBe(status);
   });
+  it.each([
+    ['next build --port 3000', 2],
+    ['next build --hostname=localhost', 2],
+    ['next build --profile --no-lint', 0],
+    ['next dev --port abc', 2],
+    ['next dev --port=abc', 2],
+    ['next dev -p 8080 --hostname=localhost', 0],
+    ['next dev --keepAliveTimeout 200', 2],
+    ['next dev --profile', 2],
+    ['next dev --experimental-https', 0],
+    ['next start --keepAliveTimeout abc', 2],
+    ['next start --keepAliveTimeout=abc', 2],
+    ['next start --port=3000 --keepAliveTimeout 1500', 0],
+    ['next start --experimental-https', 2],
+    ['next start -H ::1', 0],
+    ['next dev --webpack', 2],
+  ] as const)('validates Next options for %s', (command, status) => {
+    const selector = command.split(' ').slice(0, 2).join(' ');
+    const doc = fixture('scan-clean')
+      .replace('"value": "next build"', '"value": ' + JSON.stringify(command))
+      .replace('"selector": "next build"', '"selector": ' + JSON.stringify(selector));
+    expect(verify(doc)).toBe(status);
+  });
   it('allows Next and JSX to share an opening token but rejects competing origins', () => {
     const doc = JSON.parse(fixture('scan-clean')) as {
       packages: { name: string; evidence: FrameworkEvidence[] }[];

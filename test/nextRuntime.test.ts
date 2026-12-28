@@ -291,3 +291,58 @@ it('disables implicit usage when pageExtensions changes while preserving imports
   await put('next.config.js', 'module.exports={reactStrictMode:true};');
   expect(await origins()).toHaveLength(2);
 });
+
+it.each([
+  ['next build --port 3000', 2],
+  ['next build --hostname=localhost', 2],
+  ['next build --profile --no-lint', 0],
+  ['next dev --port abc', 2],
+  ['next dev --port=abc', 2],
+  ['next dev -p 8080 --hostname=localhost', 0],
+  ['next dev --keepAliveTimeout 200', 2],
+  ['next dev --profile', 2],
+  ['next dev --experimental-https', 0],
+  ['next start --keepAliveTimeout abc', 2],
+  ['next start --keepAliveTimeout=abc', 2],
+  ['next start --port=3000 --keepAliveTimeout 1500', 0],
+  ['next start --experimental-https', 2],
+  ['next start -H ::1', 0],
+  ['next dev --webpack', 2],
+] as const)('checks action-specific options for %s', async (command, status) => {
+  await put('package.json', { dependencies, scripts: { run: command } });
+  await put('pages/home.tsx', page);
+  expect(await origins()).toHaveLength(status === 0 ? 2 : 0);
+});
+it.each(['next.config.js', 'next.config.mjs', 'next.config.ts'])(
+  'withholds runtime for excluded %s',
+  async (file) => {
+    await put('depvitals.config.json', { ignorePaths: [file] });
+    await put(file, "export default {pageExtensions:['page.tsx','page.ts']};");
+    await put('pages/index.js', page);
+    expect(await origins()).toEqual([]);
+  },
+);
+it.each([
+  'interface Home {} const other = 0, Home = () => null; export default Home;',
+  'type Home = {}; const other = fn(1,2), Home = () => null; export { Home as default };',
+  'interface Home {} const other=\n fn(1,2), Home=()=>null; export default Home;',
+  'interface Home {} const {Home}=views; export default Home;',
+  'interface Home {} const other=0, {view: [Home]}=views; export default Home;',
+  'interface Home {} const [other,Home]=views; export default Home;',
+  "import {type as Home} from './home'; export default Home;",
+])('finds runtime declarations in %s', async (source) => {
+  await put('pages/index.ts', source);
+  expect(await origins()).toHaveLength(2);
+});
+it.each([
+  "import { type as as Home } from './home'; export default Home;",
+  "export { type as as default } from './home';",
+  'interface Home {} const {Home: Other}=views; export default Home;',
+  'interface Home {} const other = fn<X, Home, Y>(); export default Home;',
+  'interface Home {} const other = fn<X, Home>(); export default Home;',
+  'interface Home {} const other = fn(0, Home); export default Home;',
+  'interface Home {} const other = () => {const Home = 1;}; export default Home;',
+])('keeps type-only bindings erased in %s', async (source) => {
+  await put('pages/index.ts', source);
+  expect(await origins()).toEqual([]);
+});

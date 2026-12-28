@@ -4,7 +4,11 @@ import {
   type FrameworkEvidence,
   type FrameworkProof,
 } from '../core/evidence.js';
-import { createSourcePositioner, type Token } from '../scanner/moduleSpecifiers.js';
+import {
+  createSourcePositioner,
+  hasModuleVariable,
+  type Token,
+} from '../scanner/moduleSpecifiers.js';
 import { nextRootCommand } from '../scanner/scriptUsage.js';
 
 type Command = { selector: string; provider: FrameworkProof };
@@ -50,9 +54,20 @@ function exportName(token: Token | undefined): string | undefined {
   return token?.kind === 'string' ? token.value : identifier(token);
 }
 
+// In "type as Home", type is a value name. In "type as as Home",
+// the first as is the imported type name and the second introduces its alias.
+function inlineType(tokens: readonly Token[], i: number): boolean {
+  return (
+    identifier(tokens[i]) === 'type' &&
+    exportName(tokens[i + 1]) !== undefined &&
+    (identifier(tokens[i + 1]) !== 'as' ||
+      (identifier(tokens[i + 2]) === 'as' && exportName(tokens[i + 3]) !== undefined))
+  );
+}
+
 // Only withhold a local export when its binding is known to be type-only.
 // TypeScript permits a type and a runtime value to share a name.
-function erasedBinding(tokens: readonly Token[], name: string): boolean {
+function erasedBinding(tokens: readonly Token[], name: string, source: string): boolean {
   let typeOnly = false;
   for (const [i, token] of tokens.entries()) {
     if (token.kind !== 'identifier' || !token.topLevel) continue;
@@ -85,10 +100,7 @@ function erasedBinding(tokens: readonly Token[], name: string): boolean {
     if (!punct(tokens[j], '{')) continue;
     j++;
     while (exportName(tokens[j]) !== undefined) {
-      const inline =
-        identifier(tokens[j]) === 'type' &&
-        exportName(tokens[j + 1]) !== undefined &&
-        identifier(tokens[j + 1]) !== 'as';
+      const inline = inlineType(tokens, j);
       if (inline) j++;
       if (identifier(tokens[j + 1]) === 'as') j += 2;
       if (identifier(tokens[j]) === name) {
@@ -100,7 +112,7 @@ function erasedBinding(tokens: readonly Token[], name: string): boolean {
       j++;
     }
   }
-  return typeOnly;
+  return typeOnly && !hasModuleVariable(tokens, name, source);
 }
 
 // Only module-level value exports qualify. Keep offsets in the original file,
@@ -109,6 +121,7 @@ function routeExport(
   tokens: readonly Token[],
   handler: boolean,
   typescript: boolean,
+  source: string,
 ): number | undefined {
   const wanted = (word: string | undefined): boolean =>
     word !== undefined && (handler ? methods.has(word) : word === 'default');
@@ -119,7 +132,7 @@ function routeExport(
     if (!handler && first === 'default') {
       const next = tokens[i + 1];
       const name = identifier(next);
-      if (typescript && name && erasedBinding(tokens, name)) continue;
+      if (typescript && name && erasedBinding(tokens, name, source)) continue;
       if (next && !punct(next, ';') && name !== 'interface') return tokens[i]?.offset;
     }
     if (handler) {
@@ -133,7 +146,7 @@ function routeExport(
     if (!punct(tokens[i], '{')) continue;
     i++;
     while (exportName(tokens[i]) !== undefined) {
-      if (identifier(tokens[i]) === 'type' && identifier(tokens[i + 1]) !== 'as') {
+      if (inlineType(tokens, i)) {
         while (tokens[i] && !punct(tokens[i], ',') && !punct(tokens[i], '}')) i++;
       } else {
         const local = identifier(tokens[i]);
@@ -142,7 +155,7 @@ function routeExport(
           if (typescript && local) {
             let end = i + 1;
             while (tokens[end] && !punct(tokens[end], '}')) end++;
-            if (identifier(tokens[end + 1]) !== 'from' && erasedBinding(tokens, local))
+            if (identifier(tokens[end + 1]) !== 'from' && erasedBinding(tokens, local, source))
               return undefined;
           }
           return tokens[i]?.offset;
@@ -199,7 +212,12 @@ export class NextRoutes {
     }
     this.routes.set(key, undefined);
     return (tokens, source, openings) => {
-      const offset = routeExport(tokens, handler, extension === 'ts' || extension === 'tsx');
+      const offset = routeExport(
+        tokens,
+        handler,
+        extension === 'ts' || extension === 'tsx',
+        source,
+      );
       if (offset === undefined) return;
       if (handler) {
         this.routes.set(key, { kind: 'handler' });

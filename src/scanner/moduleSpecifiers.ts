@@ -5160,6 +5160,54 @@ function handleRequire(
   return i + 1;
 }
 
+// Follow module-level declarators across commas, skipping calls, nested
+// initializers and type members. Reuse the binding walker for patterns.
+export function hasModuleVariable(tokens: readonly Token[], name: string, source: string): boolean {
+  const bounds = new Map<number, number | null>();
+  const delimiters = indexClosingDelimiters(tokens);
+  const close = (index: number): number | undefined => delimiters.get(index);
+  let declaration = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    // Commas in generic calls and type annotations are not declarator separators.
+    if (
+      declaration &&
+      token?.kind === 'punct' &&
+      token.value === '<' &&
+      tokens[i - 1]?.kind === 'identifier'
+    ) {
+      const end = expressionTypeArgumentEnd(source, token.offset, source.length, bounds, true);
+      if (end !== undefined) {
+        while ((tokens[i + 1]?.offset ?? source.length) < end) i++;
+        continue;
+      }
+    }
+    if (
+      token?.kind === 'identifier' &&
+      token.topLevel &&
+      ['const', 'let', 'var'].includes(token.value)
+    ) {
+      declaration = true;
+    } else if (!declaration || !isPunct(token, ',')) {
+      if (
+        isPunct(token, ';') ||
+        (token?.kind === 'identifier' &&
+          token.topLevel &&
+          ['export', 'import', 'interface', 'type'].includes(token.value) &&
+          token.lineBreakBefore)
+      )
+        declaration = false;
+      i = close(i) ?? i;
+      continue;
+    }
+    const start = i + 1;
+    const end = close(start) ?? start;
+    if (bindingMatches(tokens, start, end + 1, close, (t) => t.value === name)) return true;
+    i = end;
+  }
+  return false;
+}
+
 /** Inspect binding targets only, skipping property keys, types and initializer expressions. */
 function bindingMatches(
   tokens: readonly Token[],
