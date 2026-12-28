@@ -50,16 +50,12 @@ export function jsxRuntimeEvidence(
   if (!overrides || (overrides.runtime && overrides.runtime.value !== 'automatic')) return [];
   const { runtime, importSource } = overrides;
   if ((jsx?.value === 'react' || plugin?.classic) && !runtime && !importSource) return [];
-  // A file directive can settle conflicting explicit settings. A plugin default
-  // alone must never displace a project-selected provider.
-  if (
-    !importSource &&
-    jsxImportSource &&
-    plugin?.importSource &&
-    plugin.importSource !== jsxImportSource.value
-  )
+  // SWC passes React explicitly when its option is omitted. The React plugin
+  // leaves it to esbuild, which can use the project's import source instead.
+  const pluginSource = plugin?.importSource ?? (plugin?.swc ? 'react' : undefined);
+  if (!importSource && jsxImportSource && pluginSource && pluginSource !== jsxImportSource.value)
     return [];
-  const owner = importSource?.value ?? jsxImportSource?.value ?? plugin?.importSource ?? 'react';
+  const owner = importSource?.value ?? jsxImportSource?.value ?? pluginSource ?? 'react';
   if (
     !declared.has(owner) ||
     !isExactPackageRoot(owner) ||

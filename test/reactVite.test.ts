@@ -191,14 +191,31 @@ it.each([
     },
   ]);
 });
-it('rejects competing React and Vue JSX transforms with one diagnostic', async () => {
+it('distinguishes default SWC and React plugin providers and honors file overrides', async () => {
+  await put('view.tsx', 'export default <X/>;');
+  await put('tsconfig.json', { compilerOptions: { jsxImportSource: 'preact' } });
+  await put('vite.config.ts', config(react));
+  expect(await facts()).toMatchObject([{ owner: 'preact', selector: 'preact/jsx-runtime' }]);
+  await put('vite.config.ts', config(swc));
+  expect(await facts()).toEqual([]);
+  await put('view.tsx', '/** @jsxImportSource preact */ export default <X/>;');
+  expect(await facts()).toMatchObject([{ owner: 'preact', provider: { file: 'view.tsx' } }]);
+  await put('view.tsx', 'export default <X/>;');
+  await put('tsconfig.json', { compilerOptions: { jsxImportSource: 'react' } });
+  expect(await facts()).toMatchObject([{ owner: 'react', selector: 'react/jsx-runtime' }]);
+});
+it('keeps Vue JSX selected without inferring React from competing transforms', async () => {
   await put(
     'vite.config.ts',
     "import vue from '@vitejs/plugin-vue-jsx';" + config().replace('view()', 'view(),vue()'),
   );
   await put('app.jsx', 'export default <X/>;');
-  expect((await createScanContext(root)).frameworkInputs.skipped).toEqual([
-    { file: 'vite.config.ts', reason: 'ambiguous' },
+  const { frameworkInputs } = await createScanContext(root);
+  expect(frameworkInputs.skipped).toEqual([]);
+  expect(frameworkInputs.selected[0]?.calls.map((call) => call.specifier)).toEqual([
+    react,
+    '@vitejs/plugin-vue-jsx',
   ]);
+  expect(frameworkInputs.selected[0]?.reactPlugin).toBeUndefined();
   expect(await facts()).toEqual([]);
 });

@@ -14,6 +14,7 @@ const limit = 1024 * 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 type Family = 'vite' | 'next' | 'angular' | 'typescript';
 export type ViteReactPlugin = {
+  swc: boolean;
   classic: boolean;
   importSource: string | undefined;
   proof: FrameworkProof;
@@ -123,8 +124,9 @@ function reactPlugin(
       call.specifier === '@vitejs/plugin-react' || call.specifier === '@vitejs/plugin-react-swc',
   );
   if (!plugin) return undefined;
-  if (active.some((call) => call.specifier === '@vitejs/plugin-vue-jsx'))
-    throw new InputError('ambiguous');
+  // Competing transforms disable React attribution only. The collector still
+  // needs the selected Vue JSX call to bind TSX spans in single-file components.
+  if (active.some((call) => call.specifier === '@vitejs/plugin-vue-jsx')) return undefined;
   // Only infer the default transform for the known application root and option set.
   if (
     'esbuild' in parsed.document ||
@@ -136,8 +138,8 @@ function reactPlugin(
   const importSource = plugin.options['jsxImportSource'];
   if (runtime !== undefined && runtime !== 'classic' && runtime !== 'automatic')
     throw new InputError('invalid');
-  if (runtime !== undefined && plugin.specifier === '@vitejs/plugin-react-swc')
-    throw new InputError('unsupported');
+  const swc = plugin.specifier === '@vitejs/plugin-react-swc';
+  if (runtime !== undefined && swc) throw new InputError('unsupported');
   if (
     importSource !== undefined &&
     (typeof importSource !== 'string' || !isExactPackageRoot(importSource))
@@ -149,6 +151,7 @@ function reactPlugin(
       : parsed.offsets.get(plugin.pointer + '/jsxImportSource');
   if (offset === undefined) throw new InputError('invalid');
   return {
+    swc,
     classic: runtime === 'classic',
     importSource,
     proof: {
