@@ -317,7 +317,7 @@ export type Token = {
       readonly kind: 'identifier';
       readonly value: string;
       readonly propertyName?: boolean;
-      readonly topLevelExport?: boolean;
+      readonly topLevel?: boolean;
       readonly evidenceReference?: 'import' | 'export' | 'process';
       readonly restrictedStatement?: 'jump' | 'debugger';
       readonly offset: number;
@@ -2009,7 +2009,7 @@ function tokenize(
           ? { requireScope: requireScopes[requireScopes.length - 1] }
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
-        ...(atRoot && !isMemberName && value === 'export' ? { topLevelExport: true } : {}),
+        ...(atRoot && !isMemberName ? { topLevel: true } : {}),
         ...(evidenceReference === undefined ? {} : { evidenceReference }),
         ...(restrictedStatement === undefined ? {} : { restrictedStatement }),
         ...(moduleSignal ? { moduleSignal: true } : {}),

@@ -193,6 +193,23 @@ describe('standalone v5 verifier', () => {
       .replace('"column": 161', '"column": 101');
     expect(verify(changed)).toBe(2);
   });
+  it.each([
+    ['next  build', 0],
+    [' next\tbuild', 0],
+    ['next build&& echo done', 0],
+    ['"next" build', 0],
+    ['next build;echo done', 0],
+    ['next build other', 2],
+    ['next dev', 2],
+    ['wrapper next build', 2],
+    ['next buildtools', 2],
+  ] as const)('validates Next script %s against its selector', (command, status) => {
+    const doc = fixture('scan-clean').replace(
+      '"value": "next build"',
+      '"value": ' + JSON.stringify(command),
+    );
+    expect(verify(doc)).toBe(status);
+  });
   it('allows Next and JSX to share an opening token but rejects competing origins', () => {
     const doc = JSON.parse(fixture('scan-clean')) as {
       packages: { name: string; evidence: FrameworkEvidence[] }[];

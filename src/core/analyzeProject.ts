@@ -456,7 +456,11 @@ async function collectUsage(
   const legacy = new LegacyTooling(manifest.declaredDependencyNames);
   const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
   const next =
-    inputs && !inputs.skipped.some((input) => input.file.startsWith('next.config.'))
+    inputs &&
+    !inputs.skipped.some((input) => input.file.startsWith('next.config.')) &&
+    !inputs.selected.some(
+      (input) => input.family === 'next' && Object.hasOwn(input.document, 'pageExtensions'),
+    )
       ? new NextRoutes(manifest.scripts)
       : undefined;
   const sourceFiles = await discoverSourceFiles(manifest.root, {

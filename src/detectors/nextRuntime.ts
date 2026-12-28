@@ -32,18 +32,95 @@ function punct(token: Token | undefined, value: string): boolean {
   return token?.kind === 'punct' && token.value === value;
 }
 
+function routeKey(router: string, path: string): string {
+  const parts = path.split('/');
+  if (router === 'app' || parts.at(-1) === 'index') parts.pop();
+  return parts
+    .filter((part) => router !== 'app' || !/^\(.+\)$/u.test(part))
+    .map((part) => {
+      if (/^\[\[\.\.\.[^\]]+\]\]$/u.test(part)) return '[[...]]';
+      if (/^\[\.\.\.[^\]]+\]$/u.test(part)) return '[...]';
+      if (/^\[[^\]]+\]$/u.test(part)) return '[]';
+      return part;
+    })
+    .join('/');
+}
+
+function exportName(token: Token | undefined): string | undefined {
+  return token?.kind === 'string' ? token.value : identifier(token);
+}
+
+// Only withhold a local export when its binding is known to be type-only.
+// TypeScript permits a type and a runtime value to share a name.
+function erasedBinding(tokens: readonly Token[], name: string): boolean {
+  let typeOnly = false;
+  for (const [i, token] of tokens.entries()) {
+    if (token.kind !== 'identifier' || !token.topLevel) continue;
+    const next = identifier(tokens[i + 1]);
+    if (next === name) {
+      if (token.value === 'interface' || token.value === 'type') typeOnly = true;
+      if (['class', 'function', 'const', 'let', 'var', 'enum', 'namespace'].includes(token.value))
+        return false;
+    }
+    if (token.value !== 'import') continue;
+    let j = i + 1;
+    const allTypes =
+      next === 'type' && identifier(tokens[j + 1]) !== 'from' && !punct(tokens[j + 1], ',');
+    if (allTypes) j++;
+    if (identifier(tokens[j])) {
+      if (identifier(tokens[j]) === name) {
+        if (!allTypes) return false;
+        typeOnly = true;
+      }
+      j++;
+      if (!punct(tokens[j], ',')) continue;
+      j++;
+    }
+    if (
+      punct(tokens[j], '*') &&
+      identifier(tokens[j + 1]) === 'as' &&
+      identifier(tokens[j + 2]) === name
+    )
+      return allTypes;
+    if (!punct(tokens[j], '{')) continue;
+    j++;
+    while (exportName(tokens[j]) !== undefined) {
+      const inline =
+        identifier(tokens[j]) === 'type' &&
+        exportName(tokens[j + 1]) !== undefined &&
+        identifier(tokens[j + 1]) !== 'as';
+      if (inline) j++;
+      if (identifier(tokens[j + 1]) === 'as') j += 2;
+      if (identifier(tokens[j]) === name) {
+        if (!allTypes && !inline) return false;
+        typeOnly = true;
+      }
+      j++;
+      if (!punct(tokens[j], ',')) break;
+      j++;
+    }
+  }
+  return typeOnly;
+}
+
 // Only module-level value exports qualify. Keep offsets in the original file,
 // including named re-exports such as export { Home as default }.
-function routeExport(tokens: readonly Token[], handler: boolean): number | undefined {
+function routeExport(
+  tokens: readonly Token[],
+  handler: boolean,
+  typescript: boolean,
+): number | undefined {
   const wanted = (word: string | undefined): boolean =>
     word !== undefined && (handler ? methods.has(word) : word === 'default');
   for (const [index, token] of tokens.entries()) {
-    if (token.kind !== 'identifier' || !token.topLevelExport) continue;
+    if (token.kind !== 'identifier' || !token.topLevel || token.value !== 'export') continue;
     let i = index + 1;
     const first = identifier(tokens[i]);
     if (!handler && first === 'default') {
       const next = tokens[i + 1];
-      if (next && !punct(next, ';') && identifier(next) !== 'interface') return tokens[i]?.offset;
+      const name = identifier(next);
+      if (typescript && name && erasedBinding(tokens, name)) continue;
+      if (next && !punct(next, ';') && name !== 'interface') return tokens[i]?.offset;
     }
     if (handler) {
       if (first === 'async') i++;
@@ -55,12 +132,21 @@ function routeExport(tokens: readonly Token[], handler: boolean): number | undef
     }
     if (!punct(tokens[i], '{')) continue;
     i++;
-    while (tokens[i]?.kind === 'identifier') {
+    while (exportName(tokens[i]) !== undefined) {
       if (identifier(tokens[i]) === 'type' && identifier(tokens[i + 1]) !== 'as') {
         while (tokens[i] && !punct(tokens[i], ',') && !punct(tokens[i], '}')) i++;
       } else {
+        const local = identifier(tokens[i]);
         if (identifier(tokens[i + 1]) === 'as') i += 2;
-        if (wanted(identifier(tokens[i]))) return tokens[i]?.offset;
+        if (wanted(exportName(tokens[i]))) {
+          if (typescript && local) {
+            let end = i + 1;
+            while (tokens[end] && !punct(tokens[end], '}')) end++;
+            if (identifier(tokens[end + 1]) !== 'from' && erasedBinding(tokens, local))
+              return undefined;
+          }
+          return tokens[i]?.offset;
+        }
         i++;
       }
       if (!punct(tokens[i], ',')) break;
@@ -106,14 +192,14 @@ export class NextRoutes {
 
     // Two extensions for one route, or a page and a request handler at the
     // same App Router segment, cannot establish an unambiguous entry point.
-    const key = router + '/' + (handler ? path.replace(/route$/u, 'page') : path);
+    const key = routeKey(router, path);
     if (this.routes.has(key)) {
       this.routes.set(key, undefined);
       return undefined;
     }
     this.routes.set(key, undefined);
     return (tokens, source, openings) => {
-      const offset = routeExport(tokens, handler);
+      const offset = routeExport(tokens, handler, extension === 'ts' || extension === 'tsx');
       if (offset === undefined) return;
       if (handler) {
         this.routes.set(key, { kind: 'handler' });

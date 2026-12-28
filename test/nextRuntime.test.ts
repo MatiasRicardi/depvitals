@@ -218,3 +218,76 @@ it.each([
   expect(routes.identified).toBe(expected);
   expect(routes.evidence(new Set(['react', 'react-dom']))).toEqual([]);
 });
+
+it.each([
+  'next  build',
+  ' next\tbuild',
+  'next build&& echo done',
+  'next build;echo done',
+  '"next" build',
+  'next build||echo failed',
+])('accepts the direct command %s', async (command) => {
+  await put('package.json', { dependencies, scripts: { build: command } });
+  await put('pages/index.tsx', page);
+  const result = await scan();
+  expect(result.packages.find((p) => p.name === 'react')?.evidence).toMatchObject([
+    { selector: 'next build', provider: { value: command } },
+  ]);
+});
+it.each([
+  ['app/(a)/about/page.tsx', 'app/(b)/about/page.tsx'],
+  ['app/[id]/page.tsx', 'app/[slug]/page.tsx'],
+  ['pages/about.tsx', 'app/about/page.tsx'],
+  ['pages/index.tsx', 'app/page.tsx'],
+  ['pages/posts/[...id]/index.tsx', 'app/(x)/posts/[...rest]/page.tsx'],
+  ['pages/blog/[[...a]].tsx', 'app/blog/[[...b]]/route.ts'],
+])('withholds conflicting URLs %s and %s without losing other pages', async (a, b) => {
+  await put(a, page);
+  await put(b, b.endsWith('route.ts') ? 'export function GET(){}' : page);
+  expect(await origins()).toEqual([]);
+  await put('pages/unique.tsx', page);
+  expect(await origins()).toEqual(['pages/unique.tsx', 'pages/unique.tsx']);
+});
+it('keeps Pages parentheses and different dynamic patterns distinct', async () => {
+  const files = [
+    'app/(web)/about/page.tsx',
+    'pages/(web)/about.tsx',
+    'pages/[id].tsx',
+    'pages/[...id].tsx',
+    'pages/[[...id]].tsx',
+  ];
+  for (const file of files) await put(file, page);
+  expect((await origins()).sort()).toEqual([...files, ...files].sort());
+});
+it.each([
+  'interface Home {} export default Home;',
+  'interface Home {} export { Home as default };',
+  "export {Home as 'default'}; type Home=string;",
+  "import type Home from './home';export default Home;",
+  "import type { X as Home } from './home';export default Home;",
+  "import {type X as Home} from './home';export {Home as default};",
+  "export {type Home as 'default'} from './home';",
+])('ignores erased bindings in %s', async (source) => {
+  await put('pages/index.ts', source);
+  expect(await origins()).toEqual([]);
+});
+it.each([
+  "export {Home as 'default'} from '../home';",
+  'const Home=()=>null; export { Home as "default" };',
+  "interface Home {} export {Home as 'default'} from '../home';",
+  'interface Home {} function Home(){} export default Home;',
+  'type Home=string; const Home=()=>null;export {Home as default};',
+  'function inner(){interface Home {}} export default Home;',
+  "import {type X, Home} from './home';export default Home;",
+])('preserves value exports in %s', async (source) => {
+  await put('pages/index.ts', source);
+  expect(await origins()).toEqual(['pages/index.ts', 'pages/index.ts']);
+});
+it('disables implicit usage when pageExtensions changes while preserving imports', async () => {
+  await put('next.config.js', "module.exports={pageExtensions:['page.tsx','page.ts']};");
+  await put('pages/helper.ts', "import 'react-dom/client';export default function helper(){}");
+  expect(await origins()).toEqual([]);
+  expect((await scan()).findings.unusedDependencies).toEqual(['react']);
+  await put('next.config.js', 'module.exports={reactStrictMode:true};');
+  expect(await origins()).toHaveLength(2);
+});

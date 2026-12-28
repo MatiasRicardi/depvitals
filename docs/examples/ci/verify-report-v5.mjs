@@ -156,6 +156,32 @@ function angularBuilder(proof) {
   return undefined;
 }
 
+// Validate the first direct command independently of the scanner. Supported
+// words contain no literal quotes, whitespace or shell separators.
+function nextCommandMatches(value, selector) {
+  const first = value.split(/&&|[;|\n]/u, 1)[0];
+  const words = [];
+  for (const raw of first.split(/[ \t\r\f\v]+/u)) {
+    if (!raw) continue;
+    if (raw.startsWith('#')) break;
+    const word = raw.replace(/'([^']*)'|"([^"]*)"/gu, '$1$2');
+    if (/['"&]/u.test(word)) return false;
+    words.push(word);
+  }
+  if (words.slice(0, 2).join(' ') !== selector || words.length < 2) return false;
+  for (let i = 2; i < words.length; i++) {
+    if (['-p', '--port', '-H', '--hostname', '--keepAliveTimeout'].includes(words[i])) {
+      if (!/^[\w.:-]+$/u.test(words[++i] ?? '')) return false;
+    } else if (
+      !/^--(?:turbo|turbopack|webpack|no-lint|debug|profile|experimental-https|(?:port|hostname|keepAliveTimeout)=[\w.:-]+)$/u.test(
+        words[i],
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
 // Derive candidate owners from the proof fields, independently of the package row.
 function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
   const same = () =>
@@ -204,7 +230,7 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
         p.file === 'package.json' &&
         /^\/scripts\/[^/]+$/u.test(p.pointer) &&
         /^next (?:dev|build|start)$/u.test(s) &&
-        (p.value === s || p.value.startsWith(s + ' '))
+        nextCommandMatches(p.value, s)
       );
     }
     case 'angular.builder':

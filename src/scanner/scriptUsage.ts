@@ -1189,10 +1189,12 @@ function isWhitespace(ch: string): boolean {
 /** A direct Next command for this root. A positional project argument, wrapper
  * or dynamic segment cannot establish which project the command runs. */
 export function nextRootCommand(script: string): string | undefined {
-  const selector = /^next (?:build|dev|start)(?= |$)/u.exec(script)?.[0];
-  if (!selector) return undefined;
   const segment = splitSegments(script)[0];
   if (!segment || segment.unsupported) return undefined;
+  const [binary, action] = segment.tokens;
+  if (binary?.value !== 'next' || !action || !['build', 'dev', 'start'].includes(action.value))
+    return undefined;
+  const selector = 'next ' + action.value;
   const args = segment.tokens.slice(2);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
