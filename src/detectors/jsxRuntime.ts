@@ -1,3 +1,4 @@
+import type { ViteReactPlugin } from '../config/frameworkInputs.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import type { FrameworkEvidence, FrameworkProof } from '../core/evidence.js';
 import { createSourcePositioner, readTrivia } from '../scanner/moduleSpecifiers.js';
@@ -38,22 +39,23 @@ export function jsxRuntimeEvidence(
   file: string,
   source: string,
   offsets: readonly number[],
-  context: TypeScriptSourceContext,
+  context: TypeScriptSourceContext | undefined,
   declared: ReadonlySet<string>,
+  plugin?: ViteReactPlugin,
 ): FrameworkEvidence[] {
-  const { selected, jsx, jsxImportSource } = context;
-  if (
-    !selected ||
-    selected.unresolvedBases.length ||
-    !jsx ||
-    !['react', 'react-jsx', 'react-jsxdev'].includes(jsx.value)
-  )
-    return [];
+  const { selected, jsx, jsxImportSource } = context ?? {};
+  if (context?.ambiguous || selected?.unresolvedBases.length || (!jsx && !plugin)) return [];
+  if (jsx && !['react', 'react-jsx', 'react-jsxdev'].includes(jsx.value)) return [];
   const overrides = directives(source);
   if (!overrides || (overrides.runtime && overrides.runtime.value !== 'automatic')) return [];
   const { runtime, importSource } = overrides;
-  if (jsx.value === 'react' && !runtime && !importSource) return [];
-  const owner = importSource?.value ?? jsxImportSource?.value ?? 'react';
+  if ((jsx?.value === 'react' || plugin?.classic) && !runtime && !importSource) return [];
+  // SWC passes React explicitly when its option is omitted. The React plugin
+  // leaves it to esbuild, which can use the project's import source instead.
+  const pluginSource = plugin?.importSource ?? (plugin?.swc ? 'react' : undefined);
+  if (!importSource && jsxImportSource && pluginSource && pluginSource !== jsxImportSource.value)
+    return [];
+  const owner = importSource?.value ?? jsxImportSource?.value ?? pluginSource ?? 'react';
   if (
     !declared.has(owner) ||
     !isExactPackageRoot(owner) ||
@@ -69,15 +71,20 @@ export function jsxRuntimeEvidence(
       pointer: '/compilerOptions/jsxImportSource',
       value: owner,
     };
-  else if (runtime && jsx.value === 'react')
+  else if (plugin?.importSource) provider = plugin.proof;
+  else if (runtime && (jsx?.value === 'react' || (plugin?.classic && !jsx)))
     provider = { file, position: positionAt(runtime.offset), selector: runtime.value };
+  // An agreeing production transform can cite the active plugin call.
+  // Only the compiler mode proves a development runtime.
+  else if (plugin && !plugin.classic && jsx?.value !== 'react-jsxdev') provider = plugin.proof;
   else {
+    if (!selected || !jsx) return [];
     const value = selected.options['jsx'];
     if (typeof value !== 'string') return [];
     provider = { file: jsx.file, pointer: '/compilerOptions/jsx', value };
   }
   if ('pointer' in provider && !provider.file.endsWith('.json')) return [];
-  const selector = owner + (jsx.value === 'react-jsxdev' ? '/jsx-dev-runtime' : '/jsx-runtime');
+  const selector = owner + (jsx?.value === 'react-jsxdev' ? '/jsx-dev-runtime' : '/jsx-runtime');
   return offsets.map((offset) => ({
     kind: 'framework',
     rule: 'react.jsx',

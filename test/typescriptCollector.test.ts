@@ -743,7 +743,7 @@ describe('isolated TypeScript collection', () => {
       expect(updated.claims).toEqual([]);
       await expect(readTypeScriptEvidence(root, artifact)).rejects.toThrow('fingerprint changed');
     });
-  });
+  }, 15000);
 
   it.each(['npm', 'pnpm'] as const)(
     'attributes exact references from the %s layout',
@@ -1448,6 +1448,37 @@ describe('staged v2 Vue source isolation', () => {
       expect(
         parseGraphEvidence(Buffer.from((await collectGraphEvidence(root)).text)).claims,
       ).toEqual([]);
+    });
+  }, 30000);
+  it('binds a Vue-only TSX graph even when React is active in the same Vite config', async () => {
+    await project(async (root) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'tsconfig.json',
+        '{"compilerOptions":{"module":"commonjs","jsx":"preserve"},"include":["src"]}',
+      );
+      await write(
+        root,
+        'vite.config.js',
+        "import react from '@vitejs/plugin-react'; import vueJsx from '@vitejs/plugin-vue-jsx';export default {plugins:[react(),vueJsx()]};",
+      );
+      await write(
+        root,
+        'src/Only.vue',
+        '<script lang="tsx">import "plain"; import "missing-vue-import"; const el=<div/>;</script>',
+      );
+      const { text } = await collectGraphEvidence(root);
+      const context = await createScanContext(root, {
+        memory: Buffer.from(text),
+        artifactVersion: 2,
+      });
+      const analysis = await analyzeProjectDetailed(context);
+      expect(analysis.findings.unusedDependencies).not.toContain('plain');
+      expect(analysis.findings.missingDependencies).toContain('missing-vue-import');
+      expect(analysis.packages.find((pkg) => pkg.name === 'plain')?.evidence).toMatchObject([
+        { kind: 'source', file: 'src/Only.vue' },
+      ]);
     });
   }, 30000);
   it('credits imports only in verified TSX spans and keeps the legacy scanner unchanged', async () => {

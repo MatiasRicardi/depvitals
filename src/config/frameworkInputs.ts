@@ -1,5 +1,7 @@
 import { join } from 'node:path';
-import { compareStrings, jsonPointer } from '../core/evidence.js';
+import { createSourcePositioner } from '../scanner/moduleSpecifiers.js';
+import { isExactPackageRoot } from './ignoreDependencies.js';
+import { compareStrings, jsonPointer, type FrameworkProof } from '../core/evidence.js';
 import type { ProjectManifest } from '../scanner/projectManifest.js';
 import { matchesIgnoredPath } from './ignorePaths.js';
 import { InputError } from './inputError.js';
@@ -11,7 +13,14 @@ import { readFrameworkJson, ROOT_TSCONFIG_FILENAME } from './readRootTsconfig.js
 const limit = 1024 * 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 type Family = 'vite' | 'next' | 'angular' | 'typescript';
+export type ViteReactPlugin = {
+  swc: boolean;
+  classic: boolean;
+  importSource: string | undefined;
+  proof: FrameworkProof;
+};
 type Selected = {
+  reactPlugin?: ViteReactPlugin;
   family: Family;
   file: string;
   document: Readonly<Record<string, unknown>>;
@@ -104,6 +113,55 @@ export function validateCompilerOptions(doc: Record<string, unknown>): void {
   }
 }
 
+function reactPlugin(
+  file: string,
+  source: string,
+  parsed: ReturnType<typeof readLiteralConfig>,
+  active: readonly PluginCall[],
+): ViteReactPlugin | undefined {
+  const plugin = active.find(
+    (call) =>
+      call.specifier === '@vitejs/plugin-react' || call.specifier === '@vitejs/plugin-react-swc',
+  );
+  if (!plugin) return undefined;
+  // Competing transforms disable React attribution only. The collector still
+  // needs the selected Vue JSX call to bind TSX spans in single-file components.
+  if (active.some((call) => call.specifier === '@vitejs/plugin-vue-jsx')) return undefined;
+  // Only infer the default transform for the known application root and option set.
+  if (
+    'esbuild' in parsed.document ||
+    'root' in parsed.document ||
+    Object.keys(plugin.options).some((key) => key !== 'jsxRuntime' && key !== 'jsxImportSource')
+  )
+    throw new InputError('unsupported');
+  const runtime = plugin.options['jsxRuntime'];
+  const importSource = plugin.options['jsxImportSource'];
+  if (runtime !== undefined && runtime !== 'classic' && runtime !== 'automatic')
+    throw new InputError('invalid');
+  const swc = plugin.specifier === '@vitejs/plugin-react-swc';
+  if (runtime !== undefined && swc) throw new InputError('unsupported');
+  if (
+    importSource !== undefined &&
+    (typeof importSource !== 'string' || !isExactPackageRoot(importSource))
+  )
+    throw new InputError('invalid');
+  const offset =
+    importSource === undefined
+      ? plugin.offset
+      : parsed.offsets.get(plugin.pointer + '/jsxImportSource');
+  if (offset === undefined) throw new InputError('invalid');
+  return {
+    swc,
+    classic: runtime === 'classic',
+    importSource,
+    proof: {
+      file,
+      position: createSourcePositioner(source)(offset),
+      selector: importSource ?? plugin.specifier,
+    },
+  };
+}
+
 function parse(family: Family, file: string, bytes: Buffer): Selected {
   if (bytes.length > limit) throw new InputError('limit');
   const source = decoder.decode(bytes);
@@ -124,6 +182,8 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
         if (selectors.has(key)) throw new InputError('ambiguous');
         selectors.add(key);
       }
+      const plugin = reactPlugin(file, source, parsed, active);
+      if (plugin) return { family, file, ...parsed, reactPlugin: plugin, targets: new Map() };
     }
     return { family, file, ...parsed, targets: new Map() };
   }

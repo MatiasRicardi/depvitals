@@ -261,6 +261,7 @@ export async function analyzeProjectDetailed(
     typescriptEvidence,
     context.typescriptGraph,
     options.frameworkEvidence,
+    context.frameworkInputs,
   );
   const artifact = typescriptEvidence?.artifact;
   const underlyingFindings = classifyFindings(
@@ -442,6 +443,7 @@ async function collectUsage(
   typescriptEvidence?: ScanContext['typescriptEvidence'],
   graph?: ScanContext['typescriptGraph'],
   frameworkEvidence: readonly FrameworkEvidence[] = [],
+  inputs?: ScanContext['frameworkInputs'],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -468,6 +470,7 @@ async function collectUsage(
     ],
   ]);
 
+  const plugin = inputs?.selected.find((input) => input.family === 'vite')?.reactPlugin;
   let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
   if (graph?.projects.length) {
     // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
@@ -530,6 +533,7 @@ async function collectUsage(
           }
         : undefined;
     const styles: { language: string; pointer: string }[] = [];
+    const vitePlugin = /\.[jt]sx$/u.test(relativeFile) ? plugin : undefined;
     let jsx: { source: string; offsets: readonly number[] } | undefined;
     const occurrences = await readAndExtract(
       file,
@@ -539,7 +543,7 @@ async function collectUsage(
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
       nodeScope?.nested === false ? legacy.inspector(relativeFile) : undefined,
-      nodeScope?.nested === false && resolveSource
+      nodeScope?.nested === false && (resolveSource || vitePlugin)
         ? (source, offsets) => {
             jsx = { source, offsets };
           }
@@ -581,13 +585,14 @@ async function collectUsage(
 
     const sourceContext =
       !scope.nested && (occurrences.length || jsx) ? resolveSource?.(relativeFile) : undefined;
-    if (jsx && sourceContext) {
+    if (jsx) {
       for (const fact of jsxRuntimeEvidence(
         relativeFile,
         jsx.source,
         jsx.offsets,
         sourceContext,
         manifest.declaredDependencyNames,
+        vitePlugin,
       ))
         add(fact.owner, fact);
     }
