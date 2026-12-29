@@ -156,6 +156,49 @@ function angularBuilder(proof) {
   return undefined;
 }
 
+// Validate the first direct command independently of the scanner. Supported
+// words contain no literal quotes, whitespace or shell separators.
+function nextCommandMatches(value, selector) {
+  const first = value.split(/&&|[;|\n]/u, 1)[0];
+  const words = [];
+  for (const raw of first.split(/[ \t\r\f\v]+/u)) {
+    if (!raw) continue;
+    if (raw.startsWith('#')) break;
+    const word = raw.replace(/'([^']*)'|"([^"]*)"/gu, '$1$2');
+    if (/['"&]/u.test(word)) return false;
+    words.push(word);
+  }
+  if (words.slice(0, 2).join(' ') !== selector || words.length < 2) return false;
+  const action = words[1];
+  const flags =
+    action === 'build'
+      ? ['--turbo', '--turbopack', '--no-lint', '--debug', '--profile']
+      : action === 'dev'
+        ? ['--turbo', '--turbopack', '--experimental-https']
+        : ['--turbo', '--turbopack'];
+  for (let i = 2; i < words.length; i++) {
+    const arg = words[i];
+    if (!arg) return false;
+    if (flags.includes(arg)) continue;
+    if (action === 'build') return false;
+    const equal = arg.indexOf('=');
+    if (equal >= 0 && !arg.startsWith('--')) return false;
+    const option = equal < 0 ? arg : arg.slice(0, equal);
+    const operand = equal < 0 ? words[++i] : arg.slice(equal + 1);
+    if (!operand) return false;
+    if (option === '-H' || option === '--hostname') {
+      if (!/^[\w.:][\w.:-]*$/u.test(operand)) return false;
+    } else if (
+      option === '-p' ||
+      option === '--port' ||
+      (action === 'start' && option === '--keepAliveTimeout')
+    ) {
+      if (!/^\d+$/u.test(operand)) return false;
+    } else return false;
+  }
+  return true;
+}
+
 // Derive candidate owners from the proof fields, independently of the package row.
 function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
   const same = () =>
@@ -195,7 +238,7 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
     }
     case 'next.runtime': {
       const page =
-        /^(?:src\/)?(?:app\/(?:[^/]+\/)*page|pages\/(?!api\/|_(?:app|document|error)\.).+)\.[jt]sx?$/u;
+        /^(?:src\/)?(?:app\/(?:(?!_)[^/]+\/)*page|pages\/(?!api\/|_(?:app|document|error)\.).+)\.[jt]sx?$/u;
       return (
         script &&
         page.test(o.file) &&
@@ -204,7 +247,7 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
         p.file === 'package.json' &&
         /^\/scripts\/[^/]+$/u.test(p.pointer) &&
         /^next (?:dev|build|start)$/u.test(s) &&
-        (p.value === s || p.value.startsWith(s + ' '))
+        nextCommandMatches(p.value, s)
       );
     }
     case 'angular.builder':

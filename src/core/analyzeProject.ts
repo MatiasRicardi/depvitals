@@ -55,6 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import { NextRoutes } from '../detectors/nextRuntime.js';
 import { jsxRuntimeEvidence } from '../detectors/jsxRuntime.js';
 import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
 import {
@@ -454,8 +455,18 @@ async function collectUsage(
   const pendingUmd: { file: string; occurrence: PositionedModuleSpecifierOccurrence }[] = [];
   const legacy = new LegacyTooling(manifest.declaredDependencyNames);
   const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
+  const next =
+    inputs &&
+    !inputs.excludedNextConfig &&
+    !inputs.skipped.some((input) => input.file.startsWith('next.config.')) &&
+    !inputs.selected.some(
+      (input) => input.family === 'next' && Object.hasOwn(input.document, 'pageExtensions'),
+    )
+      ? new NextRoutes(manifest.scripts)
+      : undefined;
   const sourceFiles = await discoverSourceFiles(manifest.root, {
     includeToolInputs: true,
+    onRootDirectory: (name) => next?.rootDirectory(name),
     ignorePaths,
   });
 
@@ -542,7 +553,9 @@ async function collectUsage(
       tsxComponents?.has(relativeFile) ?? false,
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
-      nodeScope?.nested === false ? legacy.inspector(relativeFile) : undefined,
+      nodeScope?.nested === false
+        ? (next?.inspector(relativeFile) ?? legacy.inspector(relativeFile))
+        : undefined,
       nodeScope?.nested === false && (resolveSource || vitePlugin)
         ? (source, offsets) => {
             jsx = { source, offsets };
@@ -663,7 +676,10 @@ async function collectUsage(
     add(fact.packageName, fact.evidence);
   }
   // Framework proof only credits a declaration, never a missing dependency.
-  for (const fact of frameworkEvidence) {
+  for (const fact of [
+    ...frameworkEvidence,
+    ...(next?.evidence(manifest.declaredDependencyNames) ?? []),
+  ]) {
     if (manifest.declaredDependencyNames.has(fact.owner)) add(fact.owner, fact);
   }
   for (const fact of [...configFacts, ...legacy.facts]) {
@@ -847,7 +863,7 @@ async function readAndExtract(
   vueTsx: boolean,
   verifySource?: (bytes: Buffer) => void,
   onStyle?: (language: string, index: number) => void,
-  inspectTokens?: (tokens: readonly Token[]) => void,
+  inspectTokens?: (tokens: readonly Token[], source: string, openings: readonly number[]) => void,
   inspectJsx?: (source: string, offsets: readonly number[]) => void,
 ): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
   const contents = await readContents(file, verifySource !== undefined);

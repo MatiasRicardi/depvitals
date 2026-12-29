@@ -32,6 +32,7 @@ type Selected = {
 type Skipped = { file: string; reason: InputError['reason'] };
 
 export type FrameworkInputs = {
+  readonly excludedNextConfig?: boolean;
   readonly root: string;
   readonly selected: readonly Selected[];
   readonly skipped: readonly Skipped[];
@@ -235,5 +236,13 @@ export async function selectFrameworkInputs(
     }
   }
   skipped.sort((a, b) => compareStrings(a.file, b.file));
-  return { root: manifest.root, selected, skipped };
+  const excludedNextConfig = candidates.next.some(
+    (file) => entries.includes(file) && matchesIgnoredPath(file, policy.ignorePaths),
+  );
+  return {
+    root: manifest.root,
+    selected,
+    skipped,
+    ...(excludedNextConfig ? { excludedNextConfig: true } : {}),
+  };
 }
