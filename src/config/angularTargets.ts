@@ -1,5 +1,4 @@
 import { posix } from 'node:path';
-import type { FrameworkInputs } from './frameworkInputs.js';
 import type { TypeScriptGraph } from './typescriptGraph.js';
 import { jsonPointer, type FrameworkEvidence } from '../core/evidence.js';
 
@@ -17,7 +16,7 @@ const builders = new Map([
 ]);
 
 /** The graph and the evidence producer must agree on the builder's slot. */
-export function supportedBuilder(pointer: string, selector: unknown): selector is string {
+function supportedBuilder(pointer: string, selector: unknown): selector is string {
   if (typeof selector !== 'string') return false;
   const slot = builders.get(selector);
   return slot !== undefined && pointer.endsWith('/' + slot);
@@ -124,7 +123,11 @@ function validName(value: string): boolean {
   return value.length > 0 && !/[:,\s]|\p{Cc}/u.test(value);
 }
 
-export function angularVariants(pointer: string, target: Options): Variant[] {
+export function angularVariants(
+  pointer: string,
+  target: Options,
+  requested: Iterable<string> = [],
+): Variant[] {
   const selector = target['builder'];
   if (!supportedBuilder(pointer, selector)) return [];
   const schema = schemas.get(selector);
@@ -134,32 +137,76 @@ export function angularVariants(pointer: string, target: Options): Variant[] {
   // Unknown base keys survive every override. Reject them before copying the base.
   if (Object.keys(base).some((key) => !schema.has(key))) return [];
   const fallback = target['defaultConfiguration'];
-  if (
-    fallback !== undefined &&
-    (typeof fallback !== 'string' || !validName(fallback) || !Object.hasOwn(configs, fallback))
-  )
-    return [];
+  const names = new Set(Object.keys(configs).filter(validName));
+  if (fallback === undefined) names.add('');
+  else if (typeof fallback === 'string' && fallback) names.add(fallback);
+  for (const name of requested) if (name) names.add(name);
   const result: Variant[] = [];
-  const add = (name: string, overrides: Options): void => {
-    const options = { ...base, ...overrides };
-    if (!validOptions(schema, options)) return;
+  for (const name of names) {
+    const options: Record<string, unknown> = { ...base };
+    const origins = new Map<string, string>();
+    // Architect applies whole-key overrides left to right. Validate only
+    // after the final override and keep the last writer for each pointer.
+    const complete =
+      !name ||
+      name.split(',').every((part) => {
+        const key = part.trim();
+        const override = configs[key];
+        if (!validName(key) || !Object.hasOwn(configs, key) || !record(override)) return false;
+        for (const [field, value] of Object.entries(override)) {
+          if (!schema.has(field)) return false;
+          options[field] = value;
+          origins.set(field, key);
+        }
+        return true;
+      });
+    if (!complete || !validOptions(schema, options)) continue;
     result.push({
       pointer,
       selector,
       name,
       options,
-      optionPointer: (key) =>
-        pointer +
-        (Object.hasOwn(overrides, key)
-          ? jsonPointer('configurations', name, key)
-          : jsonPointer('options', key)),
+      optionPointer: (key) => {
+        const source = origins.get(key);
+        return (
+          pointer +
+          (source === undefined
+            ? jsonPointer('options', key)
+            : jsonPointer('configurations', source, key))
+        );
+      },
     });
-  };
-  if (fallback === undefined) add('', {});
-  for (const [name, overrides] of Object.entries(configs)) {
-    if (validName(name) && record(overrides)) add(name, overrides);
   }
   return result;
+}
+
+export type AngularSelection = { compiler: Variant; server?: Variant };
+
+export function angularSelections(
+  targets: ReadonlyMap<string, Options>,
+  pointer: string,
+  target: Options,
+  id: string,
+): AngularSelection[] {
+  const servers = new Map<string, Variant>();
+  if (pointer.endsWith('/build')) {
+    const path = pointer.replace(/[/]build$/u, '/serve');
+    const serveTarget = targets.get(path);
+    if (serveTarget) {
+      for (const variant of angularVariants(path, serveTarget)) {
+        const ref = variant.options['buildTarget'];
+        if (typeof ref !== 'string') continue;
+        const [project, slot, configuration, ...rest] = ref.split(':');
+        if (project !== id || slot !== 'build' || rest.length || configuration === '') continue;
+        const name = configuration ?? target['defaultConfiguration'] ?? '';
+        if (typeof name === 'string') servers.set(name, variant);
+      }
+    }
+  }
+  return angularVariants(pointer, target, servers.keys()).map((compiler) => {
+    const server = servers.get(compiler.name);
+    return server ? { compiler, server } : { compiler };
+  });
 }
 
 function compilerTarget(
@@ -172,7 +219,7 @@ function compilerTarget(
   if (typeof ts !== 'string' || !configs.has(posix.normalize(ts))) return false;
   if (
     selector === devkit + ':browser' &&
-    (!options['outputPath'] || !options['main'] || !options['index'])
+    (!options['outputPath'] || !options['main'] || !Object.hasOwn(options, 'index'))
   )
     return false;
   for (const key of ['browser', 'main']) {
@@ -183,22 +230,18 @@ function compilerTarget(
 }
 
 export function angularBuilderEvidence(
-  inputs: FrameworkInputs,
   graph: TypeScriptGraph,
   inventory: ReadonlyMap<string, boolean>,
   declared: ReadonlySet<string>,
 ): FrameworkEvidence[] {
-  const workspace = inputs.selected.find((input) => input.family === 'angular');
-  if (!workspace || graph.skipped.length) return [];
-  // readTypeScriptGraph has checked the project root, sourceRoot, package
-  // boundaries and compiler files for supported build and test targets.
   const configs = new Set(graph.projects.map((project) => project.file));
   const facts: FrameworkEvidence[] = [];
-  const builds = new Map<string, Set<string>>();
+  const credited = new Set<string>();
   function credit(variant: Variant): void {
     const { selector, pointer } = variant;
     const owner = selector.slice(0, selector.indexOf(':'));
-    if (!declared.has(owner)) return;
+    if (!declared.has(owner) || credited.has(pointer)) return;
+    credited.add(pointer);
     const proof = { file: 'angular.json', pointer: pointer + '/builder', value: selector };
     facts.push({
       kind: 'framework',
@@ -209,39 +252,10 @@ export function angularBuilderEvidence(
       selector,
     });
   }
-  for (const [pointer, target] of workspace.targets) {
-    if (pointer.endsWith('/serve')) continue;
-    const eligible = angularVariants(pointer, target).filter((variant) =>
-      compilerTarget(variant, configs, inventory),
-    );
-    const first = eligible[0];
-    if (!first) continue;
-    credit(first);
-    if (pointer.endsWith('/build')) {
-      const names = new Set(eligible.map((variant) => variant.name));
-      const fallback = target['defaultConfiguration'];
-      if (typeof fallback === 'string' && names.has(fallback)) names.add('');
-      builds.set(pointer, names);
-    }
-  }
-  for (const [pointer, target] of workspace.targets) {
-    if (!pointer.endsWith('/serve')) continue;
-    const names = builds.get(pointer.replace(/[/]serve$/u, '/build'));
-    if (!names) continue;
-    const id = pointer.split('/')[2]?.replaceAll('~1', '/').replaceAll('~0', '~');
-    const selected = angularVariants(pointer, target).find(({ options }) => {
-      const ref = options['buildTarget'];
-      if (typeof ref !== 'string') return false;
-      const [project, slot, configuration, ...rest] = ref.split(':');
-      return (
-        project === id &&
-        slot === 'build' &&
-        !rest.length &&
-        configuration !== '' &&
-        names.has(configuration ?? '')
-      );
-    });
-    if (selected) credit(selected);
+  for (const { compiler, server } of graph.angular ?? []) {
+    if (!compilerTarget(compiler, configs, inventory)) continue;
+    credit(compiler);
+    if (server) credit(server);
   }
   return facts;
 }

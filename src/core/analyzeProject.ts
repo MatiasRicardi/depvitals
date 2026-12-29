@@ -500,8 +500,7 @@ async function collectUsage(
           : !(await packageScopeForDirectory(dirname(file), scopeByDirectory)).nested;
       inventory.set(evidencePath(manifest.root, file), owned);
     }
-    if (inputs)
-      angular = angularBuilderEvidence(inputs, graph, inventory, manifest.declaredDependencyNames);
+    angular = angularBuilderEvidence(graph, inventory, manifest.declaredDependencyNames);
     resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 

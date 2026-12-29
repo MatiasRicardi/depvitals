@@ -259,3 +259,74 @@ it.each(['ignored', 'child', 'linked', 'outside', 'entry', 'ignored-config'])(
     expect(await selectors()).toEqual([]);
   },
 );
+
+it('uses the selected compiler path instead of a shadowed missing base', async () => {
+  await workspace({
+    build: {
+      ...build,
+      options: { tsConfig: 'old.json' },
+      defaultConfiguration: 'production',
+      configurations: { production: build.options },
+    },
+    serve,
+    test,
+  });
+  expect(await selectors()).toEqual([serve.builder, build.builder, test.builder]);
+  expect((await createScanContext(root)).typescriptGraph.skipped).toEqual([]);
+});
+it('isolates a broken variant and rolls back its partial project references', async () => {
+  await put('broken.json', { references: [{ path: 'child.json' }, { path: 'cycle.json' }] });
+  await put('child.json', {});
+  await put('cycle.json', { extends: './cycle.json' });
+  await workspace({
+    build: {
+      ...build,
+      options: { tsConfig: 'broken.json' },
+      configurations: { dev: build.options },
+    },
+    serve,
+    test,
+  });
+  expect(await selectors()).toEqual([build.builder, test.builder]);
+  const graph = (await createScanContext(root)).typescriptGraph;
+  expect(graph.projects.map((project) => project.file)).toEqual(['app.json', 'spec.json']);
+  expect([...graph.configs.keys()].sort()).toEqual(['app.json', 'spec.json']);
+});
+it('accepts an empty browser index but requires the key', async () => {
+  const options = { tsConfig: 'app.json', main: 'src/main.ts', outputPath: 'dist' };
+  const builder = legacy + ':browser';
+  await workspace({ build: { builder, options: { ...options, index: '' } } });
+  expect(await selectors()).toEqual([builder]);
+  await workspace({ build: { builder, options } });
+  expect(await selectors()).toEqual([]);
+});
+it.each(['default', 'serve'])(
+  'merges %s configuration lists in order before checking required keys',
+  async (mode) => {
+    const builder = legacy + ':browser';
+    const target = {
+      builder,
+      options: { tsConfig: 'app.json', main: 'src/main.ts' },
+      configurations: { dev: { index: '', aot: 'bad' }, extra: { outputPath: 'dist', aot: true } },
+    };
+    async function select(list: string): Promise<string[]> {
+      await workspace(
+        mode === 'default'
+          ? { build: { ...target, defaultConfiguration: list }, serve }
+          : { build: target, serve: { ...serve, options: { buildTarget: 'shop:build:' + list } } },
+      );
+      return selectors();
+    }
+    expect(await select('dev,extra')).toEqual([builder, serve.builder]);
+    expect(await select('extra,dev')).toEqual([]);
+    expect(await select('dev,,extra')).toEqual([]);
+    expect(await select('dev,missing,extra')).toEqual([]);
+  },
+);
+it('keeps explicit named builds available when a list default cannot resolve', async () => {
+  await workspace({
+    build: { ...build, defaultConfiguration: 'dev,missing', configurations: { dev: {} } },
+    serve: { ...serve, options: { buildTarget: 'shop:build:dev' } },
+  });
+  expect(await selectors()).toEqual([serve.builder, build.builder]);
+});
