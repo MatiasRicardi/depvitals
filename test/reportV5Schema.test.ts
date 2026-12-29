@@ -429,7 +429,10 @@ it('checks Angular stylesheet owners and their source-relative links independent
           root: '',
           projectType: 'application',
           architect: {
-            build: { builder: '@angular/build:application', options: { tsConfig: 'app.json' } },
+            build: {
+              builder: '@angular/build:application',
+              options: { tsConfig: 'app.json', styles: ['src/view.css'] },
+            },
           },
         },
       },
@@ -450,6 +453,8 @@ it('checks Angular stylesheet owners and their source-relative links independent
   );
   expect(doc).toContain('angular.asset');
   expect(verify(doc)).toBe(0);
+  expect(verify(doc.replace('./view.css', './view.css/.'))).toBe(2);
+  expect(verify(doc.replace('"value":"src/view.css"', '"value":"src/view.css/."'))).toBe(2);
   expect(verify(doc.replace('./view.css', './other.css'))).toBe(2);
   expect(verify(doc.replaceAll('bootstrap/site.css', 'other/site.css'))).toBe(2);
 });

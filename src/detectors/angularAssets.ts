@@ -69,10 +69,35 @@ function fields(
   return;
 }
 
+// Accept other named or qualified class decorators without interpreting their arguments.
+function decoratesClass(tokens: readonly Token[], start: number): boolean {
+  let i = start;
+  while (token(tokens[i]) === '@') {
+    i++;
+    if (tokens[i]?.kind !== 'identifier') return false;
+    i++;
+    while (token(tokens[i]) === '.' && tokens[i + 1]?.kind === 'identifier') i += 2;
+    if (token(tokens[i]) === '(') {
+      const args = fields(tokens, i);
+      if (!args) return false;
+      i = args.end + 1;
+    }
+  }
+  while (['export', 'default', 'abstract'].includes(token(tokens[i]) ?? '')) i++;
+  return token(tokens[i]) === 'class';
+}
+
 function links(tokens: readonly Token[]): Token[] {
   const names = new Set<string>();
   for (let i = 0; i < tokens.length; i++) {
-    if (token(tokens[i]) !== 'import' || token(tokens[i + 1]) !== '{') continue;
+    const keyword = tokens[i];
+    if (
+      keyword?.kind !== 'identifier' ||
+      !keyword.topLevel ||
+      keyword.value !== 'import' ||
+      token(tokens[i + 1]) !== '{'
+    )
+      continue;
     const list = fields(tokens, i + 1);
     if (!list) continue;
     const pkg = tokens[list.end + 2];
@@ -113,9 +138,7 @@ function links(tokens: readonly Token[]): Token[] {
       continue;
     const obj = fields(tokens, i + 3);
     if (!obj || token(tokens[obj.end + 1]) !== ')') continue;
-    let after = obj.end + 2;
-    while (['export', 'default', 'abstract'].includes(token(tokens[after]) ?? '')) after++;
-    if (token(tokens[after]) !== 'class') continue;
+    if (!decoratesClass(tokens, obj.end + 2)) continue;
     const props = new Map<string, Token[]>();
     for (const field of obj.items) {
       const key = field[0];
@@ -146,6 +169,26 @@ function links(tokens: readonly Token[]): Token[] {
     i = obj.end;
   }
   return result.sort((a, b) => a.offset - b.offset);
+}
+
+// Consume a static media list up to the terminator. A broken or dynamic
+// qualifier must not swallow the following rule or manufacture an import.
+function importEnd(source: string, start: number): number | undefined {
+  let depth = 0;
+  for (let i = start; i < source.length; i++) {
+    const c = source.charAt(i);
+    if (c === ';') return depth === 0 ? i + 1 : undefined;
+    if (c === '(') depth++;
+    else if (c === ')') {
+      if (!depth) return;
+      depth--;
+    } else if (source.startsWith('/*', i)) {
+      const end = source.indexOf('*/', i + 2);
+      if (end < 0) return;
+      i = end + 1;
+    } else if (!/[\s\w.,:%<>=+/-]/u.test(c)) return;
+  }
+  return;
 }
 
 export class AngularAssets {
@@ -308,16 +351,20 @@ export class AngularAssets {
         for (const provider of providers) this.credit(selector, origin, provider, false);
       };
       if (template.test(file)) {
-        htmlAssets(source, (value, offset) => {
-          if (value.startsWith(prefix) && style.test(value)) emit(value, offset);
+        htmlAssets(source, (value, offset, tag) => {
+          if (tag === 'link' && value.startsWith(prefix) && style.test(value)) emit(value, offset);
         });
       } else {
         // Only leading, quoted CSS imports. Never evaluate Sass, URLs or expressions.
         const header =
-          /(?:\s+|\/\*[^]*?\*\/|@charset\s+"[^"]+"\s*;|@import\s+(?:"([^"]+)"|'([^']+)')\s*;)/uy;
+          /(?:\s+|\/\*[^]*?\*\/|@charset\s+"[^"]+"\s*;|@import\s+(?:"([^"]+)"|'([^']+)'))/uy;
         for (let m = header.exec(source); m; m = header.exec(source)) {
           const value = m[1] ?? m[2];
-          if (!value || !style.test(value)) continue;
+          if (!value) continue;
+          const end = importEnd(source, header.lastIndex);
+          if (end === undefined) break;
+          header.lastIndex = end;
+          if (!style.test(value)) continue;
           // CSS resolves local files relative to the importing stylesheet.
           // A sibling directory, including a symlink, makes a bare path ambiguous.
           const first = value.split('/')[0];

@@ -212,6 +212,8 @@ function linkedAngularAsset(origin, provider, selector, owner) {
   const path = provider.position ? provider.selector : provider.value;
   if (!path || path.startsWith('/') || /[\\:?#%\p{Cc}]/u.test(path) || path.trim() !== path)
     return false;
+  // Normalization would otherwise erase invalid suffixes such as /.
+  if (!(html ? /\.html?$/u : /\.(?:css|scss|sass|less)$/u).test(path)) return false;
   if (provider.position) {
     return (
       /(?<!\.d)\.ts$/u.test(provider.file) &&

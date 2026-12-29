@@ -43,7 +43,10 @@ function assetOwner(value: string, file: string): { name: string; bower: boolean
 }
 
 // Consume complete tags, including quoted attributes, before looking for another start tag.
-export function htmlAssets(source: string, emit: (value: string, offset: number) => void): void {
+export function htmlAssets(
+  source: string,
+  emit: (value: string, offset: number, tag: 'script' | 'link') => void,
+): void {
   const tags = /<([a-z][\w:-]*)(?=[\s/>])|<!--/giu;
   for (let match = tags.exec(source); match; match = tags.exec(source)) {
     const tag = match[1]?.toLowerCase();
@@ -74,7 +77,7 @@ export function htmlAssets(source: string, emit: (value: string, offset: number)
         : tag === 'link' && attrs.get('rel')?.toLowerCase().split(/\s+/u).includes('stylesheet')
           ? attrs.get('href')
           : undefined;
-    if (value) emit(value, match.index);
+    if (value && (tag === 'script' || tag === 'link')) emit(value, match.index, tag);
     if (['script', 'style', 'textarea', 'title'].includes(tag)) {
       const close = /<\/(script|style|textarea|title)\s*>/giu;
       close.lastIndex = tags.lastIndex;

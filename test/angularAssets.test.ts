@@ -260,3 +260,82 @@ it('keeps test polyfills independent of unsupported builds', async () => {
     },
   ]);
 });
+
+it('keeps legacy script facts separate from Angular template stylesheets', async () => {
+  await workspace({});
+  await put(
+    'src/main.ts',
+    "import {Component} from '@angular/core'; @Component({templateUrl:'./view.html'}) class App {}",
+  );
+  await put(
+    'src/view.html',
+    '<script src="' +
+      css +
+      '"></script><link rel="stylesheet" href="node_modules/@ui/theme/site.css">',
+  );
+  expect(await facts()).toMatchObject([{ owner: '@ui/theme' }]);
+  expect((await scan()).packages.find((p) => p.name === 'bootstrap')?.evidence).toMatchObject([
+    { kind: 'config', detector: 'html' },
+  ]);
+});
+it('ignores Component imports scoped to ambient modules', async () => {
+  await workspace({});
+  await put(
+    'src/main.ts',
+    `declare module 'foreign' { import {Component} from '@angular/core'; }
+ function Component(_opts:unknown){return () => {};}
+ @Component({styleUrl:'./view.css'}) class App {}`,
+  );
+  await put('src/view.css', '@import "bootstrap/site.css";');
+  expect(await facts()).toEqual([]);
+});
+it.each(['@Extra()', '@ns.Extra({items:[one(),two()]}) @Marker'])(
+  'accepts additional class decorators %s',
+  async (decorator) => {
+    await workspace({});
+    await put(
+      'src/main.ts',
+      "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) " +
+        decorator +
+        ' export class App {}',
+    );
+    await put('src/view.css', '@import "bootstrap/site.css";');
+    expect(await facts()).toMatchObject([{ owner: 'bootstrap' }]);
+  },
+);
+it.each(['screen', 'print, screen and (min-width: 40em)'])(
+  'keeps qualified CSS imports and following rules for %s',
+  async (media) => {
+    await workspace({ styles: ['src/view.css'] });
+    await put(
+      'src/main.ts',
+      "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) class App {}",
+    );
+    await put(
+      'src/view.css',
+      '@import "bootstrap/site.css" ' + media + '; @import "@ui/theme/app.css";',
+    );
+    const rows = await facts();
+    expect(rows.map((row) => row.owner).sort()).toEqual([
+      '@ui/theme',
+      '@ui/theme',
+      'bootstrap',
+      'bootstrap',
+    ]);
+    expect(
+      rows
+        .filter((row) => row.owner === 'bootstrap')
+        .map((row) => row.provider.file)
+        .sort(),
+    ).toEqual(['angular.json', 'src/main.ts']);
+  },
+);
+
+it.each(['screen and (', '#{dynamic}', 'screen @import "unused/site.css"'])(
+  'skips malformed or dynamic CSS media text %s',
+  async (media) => {
+    await workspace({ styles: ['src/view.css'] });
+    await put('src/view.css', '@import "bootstrap/site.css" ' + media + ';');
+    expect(await facts()).toEqual([]);
+  },
+);

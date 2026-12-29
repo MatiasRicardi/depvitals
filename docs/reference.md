@@ -307,7 +307,7 @@ The v5 `angular.builder` fact points to the original field, such as `/projects/s
 
 For selectable build and test variants, declared module polyfills such as `zone.js/testing` get `angular.polyfill` evidence. Literal `styles` and `scripts` entries under `node_modules/<package>/` get `angular.asset` evidence. Objects support `input`, `bundleName` and `inject`. The pointer identifies the option that supplied the value, including named overrides. Paths under `node_modules` are read as strings only.
 
-Local global stylesheets and direct TypeScript `@Component` metadata (`templateUrl`, `styleUrl`, `styleUrls`) can link to files within the package. The scanner recognizes leading quoted CSS `@import` statements for package stylesheets and explicit `node_modules` stylesheet links in HTML. Evidence pairs the original import or tag with its config field or component literal. The scanner follows one link, skips ignored paths, symlinks and nested packages, and does not evaluate templates or preprocessors. Unsupported and undeclared asset hints do not create missing dependencies.
+Local global stylesheets and direct TypeScript `@Component` metadata (`templateUrl`, `styleUrl`, `styleUrls`) can link to files within the package. The scanner recognizes leading quoted CSS `@import` statements for package stylesheets, including static media qualifiers, and explicit `node_modules` stylesheet links in HTML. Evidence pairs the original import or tag with its config field or component literal. The scanner follows one link, skips ignored paths, symlinks and nested packages, and does not evaluate templates or preprocessors. Unsupported and undeclared asset hints do not create missing dependencies.
 
 ### Next.js runtime usage
 
