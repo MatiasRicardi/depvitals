@@ -1450,6 +1450,68 @@ describe('staged v2 Vue source isolation', () => {
       ).toEqual([]);
     });
   }, 30000);
+  it('shares Next output exclusions, path resolution and stale configuration checks with the scanner', async () => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'package.json',
+        JSON.stringify({
+          scripts: { build: 'next build' },
+          dependencies: { next: '15.3.2', react: '19.1.0', 'react-dom': '19.1.0', unused: '1' },
+        }),
+      );
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: {
+            module: 'esnext',
+            moduleResolution: 'bundler',
+            jsx: 'preserve',
+            paths: { '@/*': ['src/*'] },
+          },
+          include: ['**/*.ts', '**/*.tsx', 'target/types/**/*.ts'],
+        }),
+      );
+      await write(
+        root,
+        'next.config.mjs',
+        "export default {distDir:'target',pageExtensions:['view.tsx']};",
+      );
+      await write(
+        root,
+        'src/app/page.view.tsx',
+        "import '@/lib'; import 'missing'; export default function Home(){return <div/>}",
+      );
+      await write(root, 'src/lib.ts', 'export {};');
+      await write(root, 'next-env.d.ts', '/// <reference types="next" />');
+      await write(root, 'target/types/probe.ts', "import 'generated';");
+      const output = join(scratch, 'next-evidence.json');
+      expect(await runCollector([root, '--output', output], 2)).toBe(0);
+      const artifact = parseGraphEvidence(await readFile(output));
+      expect(artifact.projects[0]?.files).toEqual([
+        'next-env.d.ts',
+        'src/app/page.view.tsx',
+        'src/lib.ts',
+      ]);
+      for (const context of [
+        await createScanContext(root),
+        await createScanContext(root, { typescriptEvidencePath: output, artifactVersion: 2 }),
+      ]) {
+        const result = await analyzeProjectDetailed(context);
+        expect(result.config.ignorePaths).toEqual(['target']);
+        expect(result.findings).toMatchObject({
+          unusedDependencies: ['unused'],
+          missingDependencies: ['missing'],
+        });
+      }
+      await appendFile(join(root, 'next.config.mjs'), '\n');
+      await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
+    });
+  }, 30000);
   it('binds a Vue-only TSX graph even when React is active in the same Vite config', async () => {
     await project(async (root) => {
       await installCompiler(root);

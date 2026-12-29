@@ -548,6 +548,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'detectors/jestManifestConfig.ts',
       'detectors/jsxRuntime.ts',
       'detectors/legacyTooling.ts',
+      'detectors/nextProject.ts',
       'detectors/nextRuntime.ts',
       'detectors/typescriptConfig.ts',
       'index.ts',

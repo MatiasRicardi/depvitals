@@ -28,17 +28,13 @@ function mask(source: string): string {
   return source.replace(/[^\r\n\u2028\u2029]/g, ' ');
 }
 
-export async function graphSnapshot(
+export async function prepareGraph(
   manifest: ProjectManifest,
   policy: ProjectConfig,
   entries: readonly string[],
   rootBytes: Buffer,
-  owned: Set<string>,
-  components: Map<string, Buffer>,
-  ownedJsonPath: (name: string) => Promise<string | undefined>,
   capture: (file: string, bytes: Buffer) => void,
-): Promise<GraphSnapshot> {
-  const root = manifest.root;
+): Promise<Pick<GraphSnapshot, 'inputs' | 'graph'>> {
   const inputs = await selectFrameworkInputs(
     manifest,
     policy,
@@ -46,6 +42,17 @@ export async function graphSnapshot(
     { bytes: rootBytes },
     capture,
   );
+  const graph = await readTypeScriptGraph(inputs, entries, policy.ignorePaths, capture);
+  return { inputs, graph };
+}
+
+export async function graphSnapshot(
+  root: string,
+  { inputs, graph }: Pick<GraphSnapshot, 'inputs' | 'graph'>,
+  owned: Set<string>,
+  components: Map<string, Buffer>,
+  ownedJsonPath: (name: string) => Promise<string | undefined>,
+): Promise<GraphSnapshot> {
   const vueJsx = inputs.selected.some(
     (input) =>
       input.family === 'vite' &&
@@ -54,7 +61,6 @@ export async function graphSnapshot(
           call.specifier === '@vitejs/plugin-vue-jsx' && /^\/plugins\/\d+$/u.test(call.pointer),
       ),
   );
-  const graph = await readTypeScriptGraph(inputs, entries, policy.ignorePaths, capture);
   const primary =
     inputs.selected.find((input) => input.family === 'typescript')?.file ?? graph.projects[0]?.file;
   if (

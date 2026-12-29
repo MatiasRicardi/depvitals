@@ -20,6 +20,7 @@ export type ViteReactPlugin = {
   proof: FrameworkProof;
 };
 type Selected = {
+  pageExtensions?: readonly string[];
   reactPlugin?: ViteReactPlugin;
   family: Family;
   file: string;
@@ -167,8 +168,31 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
   if (bytes.length > limit) throw new InputError('limit');
   const source = decoder.decode(bytes);
   if (family === 'vite' || family === 'next') {
-    const parsed = readLiteralConfig(source, family === 'vite');
+    const parsed = readLiteralConfig(source, family === 'vite', file === 'next.config.ts');
     if (family === 'next' && 'distDir' in parsed.document) relative(parsed.document['distDir']);
+    if (family === 'next' && 'pageExtensions' in parsed.document) {
+      const list: unknown = parsed.document['pageExtensions'];
+      if (!Array.isArray(list) || !list.length || list.length > 32)
+        throw new InputError('unsupported');
+      const pageExtensions: string[] = [];
+      for (const suffix of list as unknown[]) {
+        if (
+          typeof suffix !== 'string' ||
+          suffix.length > 80 ||
+          !/^(?:[A-Za-z0-9_-]+\.)*[jt]sx?$/u.test(suffix)
+        )
+          throw new InputError('unsupported');
+        if (
+          pageExtensions.some(
+            (other) =>
+              other === suffix || other.endsWith('.' + suffix) || suffix.endsWith('.' + other),
+          )
+        )
+          throw new InputError('ambiguous');
+        pageExtensions.push(suffix);
+      }
+      return { family, file, ...parsed, pageExtensions, targets: new Map() };
+    }
     if (family === 'vite' && 'plugins' in parsed.document) {
       const list = parsed.document['plugins'];
       if (!Array.isArray(list)) throw new InputError('invalid');
