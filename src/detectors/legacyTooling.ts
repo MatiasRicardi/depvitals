@@ -43,7 +43,7 @@ function assetOwner(value: string, file: string): { name: string; bower: boolean
 }
 
 // Consume complete tags, including quoted attributes, before looking for another start tag.
-function htmlAssets(source: string, emit: (value: string, offset: number) => void): void {
+export function htmlAssets(source: string, emit: (value: string, offset: number) => void): void {
   const tags = /<([a-z][\w:-]*)(?=[\s/>])|<!--/giu;
   for (let match = tags.exec(source); match; match = tags.exec(source)) {
     const tag = match[1]?.toLowerCase();

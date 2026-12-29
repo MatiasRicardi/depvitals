@@ -238,12 +238,20 @@ function compilerTarget(
   return true;
 }
 
-export function angularBuilderEvidence(
+export function eligibleAngularTargets(
   graph: TypeScriptGraph,
   inventory: ReadonlyMap<string, boolean>,
+): AngularSelection[] {
+  const configs = new Set(graph.projects.map((project) => project.file));
+  return (graph.angular ?? []).filter(({ compiler }) =>
+    compilerTarget(compiler, configs, inventory),
+  );
+}
+
+export function angularBuilderEvidence(
+  targets: readonly AngularSelection[],
   declared: ReadonlySet<string>,
 ): FrameworkEvidence[] {
-  const configs = new Set(graph.projects.map((project) => project.file));
   const facts: FrameworkEvidence[] = [];
   const credited = new Set<string>();
   function credit(variant: Variant): void {
@@ -261,8 +269,7 @@ export function angularBuilderEvidence(
       selector,
     });
   }
-  for (const { compiler, server } of graph.angular ?? []) {
-    if (!compilerTarget(compiler, configs, inventory)) continue;
+  for (const { compiler, server } of targets) {
     credit(compiler);
     if (server) credit(server);
   }

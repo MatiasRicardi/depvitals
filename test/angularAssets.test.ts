@@ -1,0 +1,262 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, it, expect } from 'vitest';
+import { runCli } from '../src/cli/runCli.js';
+import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
+import type { FrameworkEvidence } from '../src/core/evidence.js';
+import { createScanContext } from '../src/core/scanContext.js';
+
+let root: string;
+async function put(file: string, value: unknown): Promise<void> {
+  const path = join(root, file);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value));
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'depvitals-ng-assets-'));
+  await put('package.json', {
+    dependencies: {
+      '@angular/core': '1',
+      'zone.js': '1',
+      bootstrap: '1',
+      '@ui/theme': '1',
+      unused: '1',
+    },
+  });
+  await put('app.json', { include: ['src/**/*.ts'] });
+  await put('src/main.ts', 'export {};');
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+async function workspace(
+  options: object,
+  extra: object = {},
+  builder = '@angular/build:application',
+): Promise<void> {
+  await put('angular.json', {
+    version: 1,
+    projects: {
+      shop: {
+        projectType: 'application',
+        root: '',
+        sourceRoot: 'src',
+        architect: {
+          build: { builder, options: { tsConfig: 'app.json', ...options }, ...extra },
+          other: { builder, options: { polyfills: ['unused'] } },
+        },
+      },
+    },
+  });
+}
+async function scan(): ReturnType<typeof analyzeProjectDetailed> {
+  return analyzeProjectDetailed(await createScanContext(root));
+}
+async function facts(): Promise<FrameworkEvidence[]> {
+  return (await scan()).packages.flatMap((row) =>
+    row.evidence.flatMap((e) => (e.kind === 'framework' ? [e] : [])),
+  );
+}
+const css = 'node_modules/bootstrap/dist/a.css';
+const script = 'node_modules/bootstrap/dist/b.js';
+it('retains original literal pointers, including named overrides and inherited keys', async () => {
+  await workspace(
+    {
+      polyfills: ['zone.js', 'zone.js/testing', 'unknown'],
+      styles: [css],
+      scripts: [{ input: script, bundleName: 'extra', inject: false }],
+    },
+    { configurations: { 'dev~/x': { styles: [{ input: 'node_modules/@ui/theme/app.css' }] } } },
+  );
+  const result = await scan();
+  expect(result.findings).toMatchObject({
+    unusedDependencies: ['@angular/core', 'unused'],
+    missingDependencies: [],
+  });
+  const rows = await facts();
+  expect(rows).toHaveLength(5);
+  for (const [key, value] of [
+    ['options/styles/0', css],
+    ['options/scripts/0/input', script],
+    ['configurations/dev~0~1x/styles/0/input', 'node_modules/@ui/theme/app.css'],
+    ['options/polyfills/0', 'zone.js'],
+    ['options/polyfills/1', 'zone.js/testing'],
+  ] as const) {
+    const proof = { file: 'angular.json', pointer: '/projects/shop/architect/build/' + key, value };
+    expect(rows).toContainEqual({
+      kind: 'framework',
+      rule: value.startsWith('zone') ? 'angular.polyfill' : 'angular.asset',
+      origin: proof,
+      provider: proof,
+      owner: value.startsWith('zone')
+        ? 'zone.js'
+        : value.includes('@ui/')
+          ? '@ui/theme'
+          : 'bootstrap',
+      selector: value.replace('node_modules/', ''),
+    });
+  }
+  const cli = await runCli(['--typescript', 'off', '--format', 'json', '--explain', 'bootstrap'], {
+    cwd: root,
+    version: '0.9.0',
+  });
+  expect(cli.exitCode).toBe(0);
+  expect(JSON.parse(cli.stdout)).toMatchObject({
+    packages: [result.packages.find((p) => p.name === 'bootstrap')],
+  });
+});
+it('honors defaults replacing whole arrays and scalar browser polyfills', async () => {
+  await workspace(
+    { main: 'src/main.ts', index: '', outputPath: 'dist', styles: [css], polyfills: 'zone.js' },
+    { defaultConfiguration: 'prod', configurations: { prod: { styles: [] } } },
+    '@angular-devkit/build-angular:browser',
+  );
+  expect(await facts()).toMatchObject([
+    { owner: 'zone.js', origin: { pointer: '/projects/shop/architect/build/options/polyfills' } },
+  ]);
+});
+it('rejects local collisions, unsafe subpaths, invalid objects and undeclared hints independently', async () => {
+  await put('zone.js', 'export {};');
+  await workspace({
+    polyfills: [
+      'zone.js',
+      'zone.js/testing',
+      './unused',
+      'unused/../x',
+      'https://unused',
+      'node_modules/unused/a',
+      'node:fs',
+      'absent',
+    ],
+    styles: [
+      { input: css, unknown: true },
+      { input: css, inject: 'true' },
+      { input: css, bundleName: 'a/b' },
+      null,
+      {},
+      'https://example.org/' + css,
+      'bootstrap/a.css',
+      'node_modules/unused/../a.css',
+      'node_modules/unused/%2e%2e/a.css',
+      'node_modules/unused/a.js',
+      script,
+    ],
+    scripts: [css, 'node_modules/absent/b.js', 'node_modules/unused/./x.js', { input: script }],
+  });
+  expect(await facts()).toMatchObject([{ selector: 'bootstrap/dist/b.js' }]);
+  expect((await scan()).findings.missingDependencies).toEqual([]);
+});
+it('follows literal component styles and templates with UTF-16 locations', async () => {
+  const source =
+    "import { Component as C } from '@angular/core';\r\n@C({selector:'🟢',templateUrl:'./view.html',styleUrls:['./view.css', dynamic]}) export class App {}";
+  await put('src/main.ts', source);
+  const html = '<unused></unused><link rel="stylesheet" href="' + css + '">';
+  await put('src/view.html', html);
+  const style = '/* 🟢 */\r\n@import "@ui/theme/file.css";';
+  await put('src/view.css', style);
+  await workspace({});
+  const rows = await facts();
+  expect(rows).toHaveLength(2);
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      owner: '@ui/theme',
+      origin: {
+        file: 'src/view.css',
+        selector: '@ui/theme/file.css',
+        position: { offset: style.indexOf('"'), line: 2, column: 9 },
+      },
+      provider: {
+        file: 'src/main.ts',
+        position: {
+          offset: source.indexOf("'./view.css"),
+          line: 2,
+          column: source.indexOf("'./view.css") - source.indexOf('\n'),
+        },
+        selector: './view.css',
+      },
+    }),
+  );
+  expect(rows.find((r) => r.owner === 'bootstrap')).toMatchObject({
+    origin: { file: 'src/view.html', position: { offset: html.indexOf('<link') } },
+    provider: { file: 'src/main.ts', selector: './view.html' },
+  });
+});
+it('keeps local stylesheet provenance for component and workspace links', async () => {
+  await put(
+    'src/main.ts',
+    "import {Component} from '@angular/core'; @Component({styleUrl:'./file.css',template:'<unused />'}) class A {}",
+  );
+  await put('src/file.css', "/* @import 'unused/a.css'; */ @import 'bootstrap/dist/a.css';");
+  await workspace({ styles: [{ input: 'src/file.css' }] });
+  expect((await facts()).map((r) => r.provider.file).sort()).toEqual([
+    'angular.json',
+    'src/main.ts',
+  ]);
+});
+it.each([
+  'linked',
+  'ignored',
+  'child',
+  'escape',
+  'dynamic',
+  'other',
+  'inline',
+  'comment',
+  'unselected',
+])('does not follow %s references', async (mode) => {
+  const path = mode === 'escape' ? '../../file.css' : './theme/file.css';
+  await put('file.css', "@import 'unused/file.css';");
+  if (mode === 'linked') {
+    await mkdir(join(root, 'src/theme'));
+    await symlink(join(root, 'file.css'), join(root, 'src/theme/file.css'));
+  } else await put('src/theme/file.css', "@import 'unused/file.css';");
+  if (mode === 'child') await put('src/theme/package.json', {});
+  if (mode === 'ignored') await put('depvitals.config.json', { ignorePaths: ['src/theme'] });
+  if (mode === 'unselected') await put('app.json', { include: ['other/**/*.ts'] });
+  const value = mode === 'dynamic' ? "'./theme/file.css'+suffix" : "'" + path + "'";
+  const props = mode === 'inline' ? "template:'<unused />'" : 'styleUrl:' + value;
+  await put(
+    'src/main.ts',
+    "import { Component } from '" +
+      (mode === 'other' ? 'other' : '@angular/core') +
+      "'; " +
+      (mode === 'comment' ? '//' : '') +
+      '@Component({' +
+      props +
+      '}) class A {}',
+  );
+  await workspace({});
+  expect(await facts()).toEqual([]);
+});
+
+it('discards stylesheet imports that can name a local sibling', async () => {
+  await workspace({ styles: ['src/global.css'] });
+  await put('src/global.css', `@import "bootstrap/site.css"; @import "https://unused/file.css";`);
+  await put('src/bootstrap/site.css', '');
+  expect(await facts()).toEqual([]);
+});
+it('keeps test polyfills independent of unsupported builds', async () => {
+  await put('angular.json', {
+    version: 1,
+    projects: {
+      shop: {
+        projectType: 'application',
+        root: '',
+        targets: {
+          build: { builder: 'other:application', options: { tsConfig: 'app.json', styles: [css] } },
+          test: {
+            builder: '@angular/build:karma',
+            options: { tsConfig: 'app.json', polyfills: ['zone.js/testing'] },
+          },
+        },
+      },
+    },
+  });
+  expect(await facts()).toMatchObject([
+    {
+      selector: 'zone.js/testing',
+      origin: { pointer: '/projects/shop/targets/test/options/polyfills/0' },
+    },
+  ]);
+});

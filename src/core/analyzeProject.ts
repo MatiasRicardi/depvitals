@@ -55,7 +55,8 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { angularBuilderEvidence } from '../config/angularTargets.js';
+import { AngularAssets } from '../detectors/angularAssets.js';
+import { angularBuilderEvidence, eligibleAngularTargets } from '../config/angularTargets.js';
 import { nextRoutes } from '../detectors/nextProject.js';
 import { jsxRuntimeEvidence } from '../detectors/jsxRuntime.js';
 import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
@@ -264,6 +265,7 @@ export async function analyzeProjectDetailed(
     context.typescriptGraph,
     options.frameworkEvidence,
     context.frameworkInputs,
+    context.rootEntries,
   );
   const artifact = typescriptEvidence?.artifact;
   const underlyingFindings = classifyFindings(
@@ -446,6 +448,7 @@ async function collectUsage(
   graph?: ScanContext['typescriptGraph'],
   frameworkEvidence: readonly FrameworkEvidence[] = [],
   inputs?: ScanContext['frameworkInputs'],
+  rootEntries: readonly string[] = [],
 ): Promise<CollectedUsage> {
   const evidence = new Map<string, Evidence[]>();
   const add = (name: string, fact: Evidence): void => {
@@ -476,6 +479,7 @@ async function collectUsage(
 
   const plugin = inputs?.selected.find((input) => input.family === 'vite')?.reactPlugin;
   let angular: FrameworkEvidence[] = [];
+  let assets: AngularAssets | undefined;
   let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
   if (graph?.projects.length) {
     // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
@@ -500,7 +504,17 @@ async function collectUsage(
           : !(await packageScopeForDirectory(dirname(file), scopeByDirectory)).nested;
       inventory.set(evidencePath(manifest.root, file), owned);
     }
-    angular = angularBuilderEvidence(graph, inventory, manifest.declaredDependencyNames);
+    const targets = eligibleAngularTargets(graph, inventory);
+    angular = angularBuilderEvidence(targets, manifest.declaredDependencyNames);
+    if (targets.length)
+      assets = new AngularAssets(
+        targets,
+        manifest,
+        graph,
+        inventory,
+        rootEntries,
+        ignorePaths ?? [],
+      );
     resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
@@ -541,6 +555,11 @@ async function collectUsage(
     const styles: { language: string; pointer: string }[] = [];
     const vitePlugin = /\.[jt]sx$/u.test(relativeFile) ? plugin : undefined;
     let jsx: { source: string; offsets: readonly number[] } | undefined;
+    const inspect =
+      nodeScope?.nested === false
+        ? (next?.inspector(relativeFile) ?? legacy.inspector(relativeFile))
+        : undefined;
+    const component = assets?.inspector(relativeFile);
     const occurrences = await readAndExtract(
       file,
       nodeScope?.packageType,
@@ -548,9 +567,12 @@ async function collectUsage(
       tsxComponents?.has(relativeFile) ?? false,
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
-      nodeScope?.nested === false
-        ? (next?.inspector(relativeFile) ?? legacy.inspector(relativeFile))
-        : undefined,
+      component
+        ? (tokens, source, openings) => {
+            inspect?.(tokens, source, openings);
+            component(tokens, source);
+          }
+        : inspect,
       nodeScope?.nested === false && (resolveSource || vitePlugin)
         ? (source, offsets) => {
             jsx = { source, offsets };
@@ -674,6 +696,7 @@ async function collectUsage(
   for (const fact of [
     ...frameworkEvidence,
     ...angular,
+    ...((await assets?.evidence()) ?? []),
     ...(next?.evidence(manifest.declaredDependencyNames) ?? []),
   ]) {
     if (manifest.declaredDependencyNames.has(fact.owner)) add(fact.owner, fact);

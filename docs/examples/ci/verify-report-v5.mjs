@@ -199,6 +199,35 @@ function nextCommandMatches(value, selector) {
   return true;
 }
 
+function linkedAngularAsset(origin, provider, selector, owner) {
+  const html = /\.html?$/u.test(origin.file);
+  if (!html && !/\.(?:css|scss|sass|less)$/u.test(origin.file)) return false;
+  if (!/\.(?:css|scss|sass|less)$/u.test(selector) || packageRoot(selector) !== owner) return false;
+  if (
+    origin.selector === 'node_modules/' + selector
+      ? selector === owner
+      : html || origin.selector !== selector
+  )
+    return false;
+  const path = provider.position ? provider.selector : provider.value;
+  if (!path || path.startsWith('/') || /[\\:?#%\p{Cc}]/u.test(path) || path.trim() !== path)
+    return false;
+  if (provider.position) {
+    return (
+      /(?<!\.d)\.ts$/u.test(provider.file) &&
+      posix.join(posix.dirname(provider.file), path) === origin.file
+    );
+  }
+  return (
+    !html &&
+    provider.file === 'angular.json' &&
+    /^\/projects\/[^/]+\/(?:architect|targets)\/(?:build|test)\/(?:options|configurations\/[^/]+)\/styles\/(?:0|[1-9]\d*)(?:\/input)?$/u.test(
+      provider.pointer,
+    ) &&
+    posix.normalize(path) === origin.file
+  );
+}
+
 // Derive candidate owners from the proof fields, independently of the package row.
 function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
   const same = () =>
@@ -269,19 +298,27 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
         s === owner
       );
     case 'angular.polyfill':
+      if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.@+-]+)*$/u.test(s)) return false;
       return (
         same() &&
         o.file === 'angular.json' &&
         option &&
+        !option[1].endsWith('/serve') &&
         /^polyfills(?:\/(?:0|[1-9]\d*))?$/u.test(option[2]) &&
         o.value === s &&
         packageRoot(s) === owner
       );
     case 'angular.asset':
+      if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.@+-]+)*$/u.test(s)) return false;
+      if (o.position) return linkedAngularAsset(o, p, s, owner);
       return (
         same() &&
         o.file === 'angular.json' &&
         option &&
+        !option[1].endsWith('/serve') &&
+        (option[2].startsWith('styles/')
+          ? /\.(?:css|scss|sass|less)$/u.test(s)
+          : /\.[cm]?[jt]sx?$/u.test(s)) &&
         /^(?:styles|scripts)\/(?:0|[1-9]\d*)(?:\/input)?$/u.test(option[2]) &&
         o.value === 'node_modules/' + s &&
         s !== owner &&
