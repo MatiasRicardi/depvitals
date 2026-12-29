@@ -137,6 +137,7 @@ const REQUIRED_FILES = [
   'package/dist/collector/index.js',
   'package/dist/collector/inputs.js',
   'package/dist/collector/launch.js',
+  'package/dist/config/angularTargets.js',
   'package/dist/config/frameworkInputs.js',
   'package/dist/config/inputError.js',
   'package/dist/config/literalConfig.js',

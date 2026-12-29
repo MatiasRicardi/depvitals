@@ -3,6 +3,7 @@ import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { compareStrings } from '../core/evidence.js';
 import { sourceDiscoveryDefaults } from '../scanner/sourceFiles.js';
 import { type FrameworkInputs, validateCompilerOptions } from './frameworkInputs.js';
+import { supportedBuilder } from './angularTargets.js';
 import { matchesIgnoredPath } from './ignorePaths.js';
 import { InputError } from './inputError.js';
 import { readConfigFile } from './readConfigFile.js';
@@ -303,18 +304,7 @@ export async function readTypeScriptGraph(
       for (const [pointer, target] of input.targets) {
         current = input.file;
         const builder = target['builder'];
-        if (typeof builder !== 'string') continue;
-        const build =
-          pointer.endsWith('/build') &&
-          [
-            '@angular/build:application',
-            '@angular-devkit/build-angular:application',
-            '@angular-devkit/build-angular:browser',
-          ].includes(builder);
-        const test =
-          pointer.endsWith('/test') &&
-          ['@angular/build:karma', '@angular-devkit/build-angular:karma'].includes(builder);
-        if (!build && !test) continue;
+        if (!supportedBuilder(pointer, builder) || pointer.endsWith('/serve')) continue;
         const id = pointer.split('/')[2]?.replaceAll('~1', '/').replaceAll('~0', '~');
         if (!id) throw new InputError('invalid');
         const project = object(object(input.document['projects'])[id]);

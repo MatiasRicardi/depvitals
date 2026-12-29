@@ -55,6 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import { angularBuilderEvidence } from '../config/angularTargets.js';
 import { nextRoutes } from '../detectors/nextProject.js';
 import { jsxRuntimeEvidence } from '../detectors/jsxRuntime.js';
 import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
@@ -474,6 +475,7 @@ async function collectUsage(
   ]);
 
   const plugin = inputs?.selected.find((input) => input.family === 'vite')?.reactPlugin;
+  let angular: FrameworkEvidence[] = [];
   let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
   if (graph?.projects.length) {
     // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
@@ -498,6 +500,8 @@ async function collectUsage(
           : !(await packageScopeForDirectory(dirname(file), scopeByDirectory)).nested;
       inventory.set(evidencePath(manifest.root, file), owned);
     }
+    if (inputs)
+      angular = angularBuilderEvidence(inputs, graph, inventory, manifest.declaredDependencyNames);
     resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
@@ -670,6 +674,7 @@ async function collectUsage(
   // Framework proof only credits a declaration, never a missing dependency.
   for (const fact of [
     ...frameworkEvidence,
+    ...angular,
     ...(next?.evidence(manifest.declaredDependencyNames) ?? []),
   ]) {
     if (manifest.declaredDependencyNames.has(fact.owner)) add(fact.owner, fact);

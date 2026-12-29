@@ -291,6 +291,20 @@ In a Vite application, a literal call to the default import of `@vitejs/plugin-r
 
 The scanner checks one `vite.config.js`, `.mjs`, `.ts` or `.mts` file without executing it. Dynamic plugin lists, competing JSX plugins, custom roots, explicit esbuild settings and other plugin options disable this Vite inference. The React plugin can inherit the project's import source. SWC defaults to `react` even when the project specifies a different provider. Conflicting import sources need a per-file override to identify the provider. A competing Vue JSX plugin remains available for compiler-backed Vue TSX analysis.
 
+### Angular CLI builder usage
+
+DepVitals reads a root `angular.json` workspace (version 1) as data. It considers application projects with one `architect` or `targets` map. Project directories, source roots and compiler configs must be contained in the selected package. Ignored paths, symlinks and child packages cannot supply ownership.
+
+| Target  | `@angular/build` | `@angular-devkit/build-angular` |
+| ------- | ---------------- | ------------------------------- |
+| `build` | `application`    | `application`, `browser`        |
+| `serve` | `dev-server`     | `dev-server`                    |
+| `test`  | `karma`          | `karma`                         |
+
+The scanner checks exact selectors and supported top-level option shapes against the Angular CLI 20.3.0 matrix. Build and test targets need a selected `tsConfig`. Named configurations replace whole option values. A serve target must reference a selectable build of the same project through `buildTarget`, for example `shop:build:development`. The scanner considers all selectable variants and records each literal builder once.
+
+The v5 `angular.builder` fact points to the original field, such as `/projects/shop/architect/build/builder`, with its decoded value. Only declared providers receive this credit. Ordinary imports in components, modules and tests retain independent source evidence. No builder or application code runs.
+
 ### Next.js runtime usage
 
 A direct `next dev`, `next build` or `next start` command in the root package scripts and a page with a default export can establish use of declared `react` and `react-dom` packages. Examples include `app/products/[id]/page.tsx` and `src/pages/blog/[...slug].jsx`. The scanner selects `app` and `pages` independently. A router directory at the root takes precedence over its counterpart in `src`, even when the root directory is empty.

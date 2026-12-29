@@ -529,6 +529,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'collector/index.ts',
       'collector/inputs.ts',
       'collector/launch.ts',
+      'config/angularTargets.ts',
       'config/frameworkInputs.ts',
       'config/ignoreDependencies.ts',
       'config/ignorePaths.ts',
