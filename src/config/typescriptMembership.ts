@@ -70,19 +70,33 @@ function match(pattern: string, file: string, exclude: boolean): boolean {
   );
 }
 
-function membership(project: TypeScriptProject, file: string): 'explicit' | 'glob' | undefined {
+// The compiler host retains explicit JSON globs in addition to graph roots.
+export function jsonIncludes(project: TypeScriptProject): readonly string[] | undefined {
+  return project.options['resolveJsonModule'] === true
+    ? project.include?.filter((pattern) => pattern.endsWith('.json'))
+    : undefined;
+}
+
+export function membership(
+  project: TypeScriptProject,
+  file: string,
+): 'explicit' | 'glob' | undefined {
   const { options, files, include, exclude } = project;
   if (files?.includes(file)) return 'explicit';
+  const json = file.endsWith('.json');
   const allowJs =
     options['allowJs'] === true ||
     (options['allowJs'] === undefined && options['checkJs'] === true);
   if (
+    !json &&
     !isTypeScriptSource(file) &&
     !file.endsWith('.vue') &&
     !(allowJs && /\.(?:[cm]?js|jsx)$/u.test(file))
   )
     return undefined;
-  const patterns = include ?? (files ? [] : [posix.join(posix.dirname(project.file), '**/*')]);
+  const patterns = json
+    ? (jsonIncludes(project) ?? [])
+    : (include ?? (files ? [] : [posix.join(posix.dirname(project.file), '**/*')]));
   if (!patterns.some((pattern) => match(pattern, file, false))) return undefined;
   const denied =
     exclude ??

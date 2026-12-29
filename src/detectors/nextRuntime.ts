@@ -174,7 +174,10 @@ export class NextRoutes {
   private readonly roots = new Set<string>();
   private readonly routes = new Map<string, Route | undefined>();
 
-  constructor(scripts: Readonly<Record<string, string>>) {
+  constructor(
+    scripts: Readonly<Record<string, string>>,
+    private readonly extensions: readonly string[] = ['js', 'jsx', 'ts', 'tsx'],
+  ) {
     this.command = command(scripts);
   }
 
@@ -190,7 +193,11 @@ export class NextRoutes {
       return undefined;
     const match = /^(src\/)?(app|pages)\/(.+)\.([jt]sx?)$/u.exec(file);
     if (!match) return undefined;
-    const [, src, router, path, extension] = match;
+    const [, src, router, stem, extension] = match;
+    const suffix = this.extensions.find((item) => file.endsWith('.' + item));
+    if (!suffix || !stem || !extension) return undefined;
+    const path = stem.slice(0, stem.length - (suffix.length - extension.length));
+    if (path.endsWith('/')) return undefined;
     if (!router || !path) return undefined;
     const selectedPrefix = this.roots.has(router) ? '' : 'src/';
     if ((src ?? '') !== selectedPrefix) return undefined;
@@ -233,6 +240,9 @@ export class NextRoutes {
     };
   }
 
+  get hasCommand(): boolean {
+    return !!this.command;
+  }
   get identified(): boolean {
     for (const route of this.routes.values()) if (route) return true;
     return false;

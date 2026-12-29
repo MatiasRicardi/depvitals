@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -283,7 +283,7 @@ it.each([
   await put('pages/index.ts', source);
   expect(await origins()).toEqual(['pages/index.ts', 'pages/index.ts']);
 });
-it('disables implicit usage when pageExtensions changes while preserving imports', async () => {
+it('ignores helper extensions while preserving imports', async () => {
   await put('next.config.js', "module.exports={pageExtensions:['page.tsx','page.ts']};");
   await put('pages/helper.ts', "import 'react-dom/client';export default function helper(){}");
   expect(await origins()).toEqual([]);
@@ -345,4 +345,279 @@ it.each([
 ])('keeps type-only bindings erased in %s', async (source) => {
   await put('pages/index.ts', source);
   expect(await origins()).toEqual([]);
+});
+
+it.each([
+  'pages/index.view.tsx',
+  'src/pages/posts/[slug].view.tsx',
+  'app/page.view.tsx',
+  'src/app/(group)/about/page.view.tsx',
+])('selects %s by the whole configured suffix', async (file) => {
+  await put(
+    'next.config.ts',
+    "import type {NextConfig as Config} from 'next';const settings:Config={pageExtensions:['view.tsx','view.ts']};export default settings;",
+  );
+  await put(file, page);
+  const base = file.startsWith('src/') ? 'src/' : '';
+  await put(base + 'pages/helper.ts', 'export default 1;');
+  await put(base + 'app/other/page.tsx', page);
+  expect(await origins()).toEqual([file, file]);
+});
+it('checks collisions after removing the configured suffix', async () => {
+  await put(
+    'next.config.ts',
+    "import type {NextConfig} from 'next';export default {pageExtensions:['view.tsx','view.ts']} satisfies NextConfig;",
+  );
+  await put('app/page.view.tsx', page);
+  expect(await origins()).toHaveLength(2);
+  await put('pages/index.view.ts', 'export default Home;');
+  expect(await origins()).toEqual([]);
+  await put('app/posts/route.view.ts', 'export function GET(){}');
+  await put('pages/posts.view.tsx', page);
+  expect(await origins()).toEqual([]);
+});
+it.each([
+  [],
+  ['tsx', 'page.tsx'],
+  ['tsx', 'tsx'],
+  ['tsx', 2],
+  ['bad/path.tsx'],
+  ['[a].ts'],
+  ['mdx'],
+])('does not guess ambiguous or unsupported suffixes %j', async (...values) => {
+  await put('next.config.js', 'module.exports=' + JSON.stringify({ pageExtensions: values }));
+  await put('pages/index.tsx', page);
+  expect(await origins()).toEqual([]);
+});
+it('uses an imported analyzer with literal options and preserves explicit tool imports', async () => {
+  await put(
+    'next.config.mjs',
+    "import analyze from '@next/bundle-analyzer';export default analyze({enabled:true})({pageExtensions:['view.tsx']});",
+  );
+  await put('pages/index.view.tsx', page);
+  await put('pages/helper.tsx', page);
+  await put(
+    'postcss.config.mjs',
+    "import css from 'css-plugin'; export default {plugins:[css()]};",
+  );
+  expect(await origins()).toEqual(['pages/index.view.tsx', 'pages/index.view.tsx']);
+  expect((await scan()).findings.missingDependencies).toEqual([
+    '@next/bundle-analyzer',
+    'css-plugin',
+  ]);
+  await put(
+    'next.config.mjs',
+    "import analyze from 'unknown';export default analyze({enabled:true})({});",
+  );
+  expect(await origins()).toEqual([]);
+  expect((await scan()).findings.missingDependencies).toContain('unknown');
+});
+it('reports a contained Next output as a root-relative exclusion and preserves namesakes', async () => {
+  await put('next.config.js', "module.exports={distDir:'artifacts/site'}");
+  await put('app/page.tsx', "'use client'; import 'ui/styles.css'; import('lazy');" + page);
+  await put('artifacts/site/server/index.js', "import 'generated';");
+  await put('artifacts/site/types/probe.ts', "import 'generated-type';");
+  await put('.next/probe.ts', "import 'default-output';");
+  await put('nested/artifacts/site/file.ts', "import 'nested';");
+  await put('src/cache.js', "import 'authored';");
+  const result = await runCli(['--typescript', 'off', '--format', 'json'], {
+    cwd: root,
+    version: '0.9.0',
+  });
+  expect(result.exitCode).toBe(1);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    scope: { ignorePaths: ['artifacts/site'] },
+    findings: { missingDependencies: ['authored', 'lazy', 'nested', 'ui'] },
+  });
+});
+it.each(['src', 'app', 'pages', 'public', 'lib', 'scripts', 'src/cache', 'custom'])(
+  'protects authored roots and entry files in %s',
+  async (output) => {
+    await put('package.json', {
+      dependencies,
+      main: 'custom/start.js',
+      scripts: { start: 'next start' },
+    });
+    await put('next.config.js', 'module.exports=' + JSON.stringify({ distDir: output }));
+    await put('app/page.tsx', page);
+    await put(output + '/start.js', "import 'authored';");
+    expect((await scan()).findings.missingDependencies).toEqual(['authored']);
+  },
+);
+it('requires unambiguous root-owned routes and directory ownership before pruning', async () => {
+  await put('next.config.mjs', "export default {distDir:'target'}");
+  await put('target/file.js', "import 'probe';");
+  await put('app/sub/package.json', {});
+  await put('app/sub/page.tsx', page);
+  expect((await scan()).findings.missingDependencies).toContain('probe');
+  await put('src/pages/index.tsx', page);
+  expect((await scan()).findings.missingDependencies).toEqual([]);
+  await put('target/package.json', { name: 'child' });
+  expect((await scan()).findings.missingDependencies).toContain('probe');
+});
+it('supports handlers without inferring React and protects explicit compiler inputs', async () => {
+  await put('next.config.mjs', "export default {distDir:'target'}");
+  await put('app/route.ts', 'export function GET(){}');
+  await put('target/entry.ts', "import 'probe';");
+  expect((await scan()).findings).toMatchObject({
+    unusedDependencies: ['react', 'react-dom'],
+    missingDependencies: [],
+  });
+  await put('tsconfig.json', { files: ['target/entry.ts'] });
+  expect((await scan()).findings.missingDependencies).toContain('probe');
+});
+
+it('keeps authored paths when a selected output collides with a TypeScript alias', async () => {
+  await put('next.config.mjs', "export default {distDir:'custom'}");
+  await put('pages/index.tsx', page);
+  await put('tsconfig.json', { compilerOptions: { paths: { '@local/*': ['custom/*'] } } });
+  await put('custom/authored.ts', "import 'authored';");
+  expect((await scan()).findings.missingDependencies).toEqual(['authored']);
+});
+it('recognizes generated build metadata but does not follow a linked output', async () => {
+  await put('app/page.js', page);
+  await put('next.config.js', "module.exports={distDir:'custom'}");
+  await put('custom/server/file.js', "import 'probe';");
+  await put('custom/package.json', { type: 'commonjs' });
+  expect((await scan()).findings.missingDependencies).toContain('probe');
+  await put('custom/build-manifest.json', {});
+  await put('custom/routes-manifest.json', {});
+  expect((await scan()).config.ignorePaths).toEqual(['custom']);
+  await symlink(join(root, 'custom'), join(root, 'linked'), 'junction');
+  await put('next.config.js', "module.exports={distDir:'linked'}");
+  expect((await scan()).config.ignorePaths).toEqual([]);
+});
+it.each([
+  "module.exports={distDir:'../target'}",
+  "module.exports={distDir:'.'}",
+  'module.exports={distDir:choose()}',
+  "module.exports={distDir:'target',...extra}",
+])('keeps probes visible for unverified config %s', async (source) => {
+  await put('app/page.js', page);
+  await put('target/authored.js', "import 'probe';");
+  await put('next.config.js', source);
+  expect((await scan()).findings.missingDependencies).toContain('probe');
+  expect(await origins()).toEqual([]);
+});
+
+it.each([{ rootDir: '.' }, { rootDirs: ['.'] }, { typeRoots: ['target'] }])(
+  'protects compiler roots %j from custom output pruning',
+  async (compilerOptions) => {
+    await put('pages/index.tsx', page);
+    await put('next.config.js', "module.exports={distDir:'target'}");
+    await put('tsconfig.json', { compilerOptions });
+    await put('target/custom-types/index.d.ts', "import 'authored';");
+    expect((await scan()).findings.missingDependencies).toContain('authored');
+  },
+);
+it.each([
+  ['target', './*/entry.js'],
+  ['custom/site', './custom/*/entry.js'],
+  ['custom/site', './custom/s*/entry.js'],
+])('protects %s when exports can target it through %s', async (output, pattern) => {
+  await put('package.json', {
+    dependencies,
+    scripts: { build: 'next build' },
+    exports: { './*': { import: [pattern] } },
+  });
+  await put('pages/index.tsx', page);
+  await put('next.config.js', 'module.exports=' + JSON.stringify({ distDir: output }));
+  await put(output + '/entry.js', "import 'authored';");
+  expect((await scan()).findings.missingDependencies).toContain('authored');
+});
+it.each([
+  "import { type NextConfig } from 'next'; export default {distDir:'target'} satisfies NextConfig;",
+  "import { type NextConfig as C } from 'next'; const config:C={distDir:'target'}; export default config;",
+  "import type from 'some-plugin'; export default {distDir:'target'};",
+  "import type, { type NextConfig as C } from 'next'; export default {distDir:'target'} satisfies C;",
+  "import type from '@next/bundle-analyzer'; export default type()({distDir:'target'});",
+])('handles Next type and value bindings in %s', async (source) => {
+  await put('pages/index.tsx', page);
+  await put('next.config.ts', source);
+  await put('target/file.js', "import 'generated';");
+  expect(await origins()).toHaveLength(2);
+  expect((await scan()).config.ignorePaths).toEqual(['target']);
+});
+it.each([
+  "import { type default as analyze } from '@next/bundle-analyzer'; export default analyze()({});",
+  "import type analyze from '@next/bundle-analyzer'; export default analyze()({});",
+  "import {type NextConfig} from 'wrong';export default {} satisfies NextConfig;",
+])('rejects type-only factories and unverified Next types in %s', async (source) => {
+  await put('pages/index.tsx', page);
+  await put('next.config.ts', source);
+  expect(await origins()).toEqual([]);
+});
+it.each([
+  ['**/*.ts', 'target/x.ts', true],
+  ['*/x.ts', 'target/x.ts', true],
+  ['**/*.ts', 'target/x.js', false],
+  ['**/other/*.ts', 'target/x.ts', false],
+] as const)('checks compiler include %s against %s', async (pattern, file, protectedFile) => {
+  await put('tsconfig.json', { include: [pattern] });
+  await put('pages/index.tsx', page);
+  await put('next.config.js', "module.exports={distDir:'target'}");
+  await put(file, "import 'authored';");
+  expect((await scan()).findings.missingDependencies).toEqual(protectedFile ? ['authored'] : []);
+});
+
+it.each([
+  "import {type as as} from 'plugin';",
+  "import {type as /* alias */ as, type NextConfig} from 'next';",
+  "import {type as as Name} from 'plugin';",
+])('accepts valid contextual imports in %s', async (clause) => {
+  await put('pages/index.tsx', page);
+  await put('next.config.ts', clause + ' export default {};');
+  expect(await origins()).toHaveLength(2);
+});
+it.each([
+  [true, ['**/*.ts'], 'target/authored.ts', true],
+  [true, ['**/*.ts'], 'target/extra.js', false],
+  [false, undefined, 'target/authored.ts', true],
+  [false, ['**/*.ts', 'target/types/**/*.ts'], 'target/types/x.ts', true],
+  [false, ['**/*.ts', 'target/types/**/*.ts'], 'target/types/app/page.ts', true],
+] as const)(
+  'protects compiler files in Next outputs (markers %s, include %j, file %s)',
+  async (marked, include, file, retain) => {
+    await put('pages/index.tsx', page);
+    await put('next.config.js', "module.exports={distDir:'target',cleanDistDir:false}");
+    await put('tsconfig.json', { compilerOptions: { jsx: 'preserve' }, include });
+    if (marked) {
+      await put('target/package.json', { type: 'commonjs' });
+      await put('target/build-manifest.json', {});
+      await put('target/routes-manifest.json', {});
+    }
+    await put(file, "import 'authored';");
+    const result = await scan();
+    expect(result.findings.missingDependencies).toEqual(retain ? ['authored'] : []);
+    expect(result.config.ignorePaths).toEqual(retain ? [] : ['target']);
+  },
+);
+it('preserves JS compiler inputs next to marked server bundles', async () => {
+  await put('pages/index.js', page);
+  await put('next.config.js', "module.exports={distDir:'target'}");
+  await put('jsconfig.json', {});
+  await put('target/package.json', { type: 'commonjs' });
+  await put('target/build-manifest.json', {});
+  await put('target/routes-manifest.json', {});
+  await put('target/server/pages/helper.js', "import 'authored';");
+  await put(
+    'target/server/pages/index.js',
+    "(()=>{var e={};e.id=88,e.ids=[88],e.modules={};import('generated')})();",
+  );
+  const result = await scan();
+  expect(result.findings.missingDependencies).toEqual(['authored']);
+  expect(result.config.ignorePaths).toEqual(['target/server/pages/index.js']);
+});
+it('separates a generated Next type guard from its authored sibling', async () => {
+  await put('app/page.tsx', page);
+  await put('next.config.js', "module.exports={distDir:'target'}");
+  await put('tsconfig.json', { include: ['**/*.ts', 'target/types/**/*.ts'] });
+  await put(
+    'target/types/app/page.ts',
+    "// File: /project/app/page.tsx\nimport * as entry from '../../../app/page.js'\nimport type { ResolvingMetadata } from 'next/dist/lib/metadata/types/metadata-interface.js'\ntype TEntry = typeof import('../../../app/page.js')\ncheckFields<Diff<{},TEntry>>()\n",
+  );
+  await put('target/types/x.ts', "import 'authored';");
+  const result = await scan();
+  expect(result.config.ignorePaths).toEqual(['target/types/app/page.ts']);
+  expect(result.findings.missingDependencies).toEqual(['authored']);
 });

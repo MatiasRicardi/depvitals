@@ -82,6 +82,8 @@ export type DiscoveredSourceFile = string;
 export type SourceDiscoveryOptions = {
   readonly includeJsonInputs?: boolean;
   readonly includeToolInputs?: boolean;
+  readonly descend?: (relativeDirectory: string) => boolean;
+  readonly stopAtPackage?: boolean;
   readonly onRootDirectory?: (name: string) => void;
   readonly ignorePaths?: readonly string[] | undefined;
 };
@@ -207,6 +209,12 @@ async function walk(
     );
   }
 
+  if (
+    options.stopAtPackage &&
+    relativeDirectory &&
+    entries.some((entry) => entry.name === 'package.json')
+  )
+    return;
   for (const entry of entries) {
     // Never follow symlinks: this avoids cycles, duplicates and escaping the project tree.
     if (entry.isSymbolicLink()) {
@@ -224,7 +232,10 @@ async function walk(
     const fullPath = join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
+      if (
+        IGNORED_DIRECTORY_NAMES.has(entry.name) ||
+        (options.descend && !options.descend(relativePath))
+      ) {
         // Prune before descending so trees like `node_modules` are never enumerated.
         continue;
       }

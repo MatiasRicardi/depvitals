@@ -40,6 +40,7 @@ const plugins = new Set([
 export function readLiteralConfig(
   source: string,
   vite: boolean,
+  nextTypescript = false,
 ): {
   document: Record<string, unknown>;
   calls: readonly PluginCall[];
@@ -58,6 +59,10 @@ export function readLiteralConfig(
     const trivia = readTrivia(source, end, source.length);
     cursor = trivia.end;
     lineBreak = trivia.lineBreak;
+  }
+  function wordAt(index: number): string | undefined {
+    word.lastIndex = index;
+    return word.exec(source)?.[0];
   }
   function take(text: string): boolean {
     if (!source.startsWith(text, cursor)) return false;
@@ -88,7 +93,14 @@ export function readLiteralConfig(
     if (!take(';') && !lineBreak && cursor !== source.length) throw new InputError('invalid');
   }
 
+  const typeImports = new Set<string>();
   function importClause(): void {
+    // 'type' can itself be a default import or the name being aliased.
+    let typeOnly = false;
+    if (nextTypescript && wordAt(cursor) === 'type') {
+      const next = readTrivia(source, cursor + 4, source.length).end;
+      if (source[next] !== ',' && wordAt(next) !== 'from') typeOnly = take('type');
+    }
     const bindings = new Map<string, string>();
     function bind(local: string, imported: string): void {
       checkBinding(local);
@@ -103,8 +115,28 @@ export function readLiteralConfig(
       }
       if (take('{')) {
         while (!take('}')) {
-          const name = match(word);
-          bind(take('as') ? match(word) : name, name);
+          let name = match(word);
+          let inline = false;
+          if (nextTypescript && name === 'type') {
+            const following = wordAt(cursor);
+            // "type as as" aliases the value type to as. A type-only
+            // import of as needs a further local name after the second as.
+            const alias =
+              following === 'as' ? readTrivia(source, cursor + 2, source.length).end : undefined;
+            if (
+              following &&
+              (alias === undefined ||
+                (wordAt(alias) === 'as' &&
+                  wordAt(readTrivia(source, alias + 2, source.length).end)))
+            ) {
+              if (typeOnly) throw new InputError('invalid');
+              inline = true;
+              name = match(word);
+            }
+          }
+          const local = take('as') ? match(word) : name;
+          bind(local, name);
+          if (inline) typeImports.add(local);
           if (!take(',')) {
             expect('}');
             break;
@@ -115,8 +147,10 @@ export function readLiteralConfig(
     }
     const importOffset = cursor;
     const specifier = string();
-    for (const [local, imported] of bindings)
+    for (const [local, imported] of bindings) {
+      if (typeOnly) typeImports.add(local);
       imports.set(local, { specifier, imported, importOffset });
+    }
     endStatement();
   }
 
@@ -213,11 +247,36 @@ export function readLiteralConfig(
 
   function config(): Record<string, unknown> {
     if (source[cursor] === '{') return object([], 1);
-    const wrapper = imports.get(match(word));
+    const local = match(word);
+    const wrapper = imports.get(local);
+    // @next/bundle-analyzer 15.3.2 copies the passed Next settings and adds
+    // a webpack hook. Only the imported factory with literal options qualifies.
+    if (
+      !vite &&
+      !typeImports.has(local) &&
+      wrapper?.specifier === '@next/bundle-analyzer' &&
+      wrapper.imported === 'default'
+    ) {
+      expect('(');
+      if (!take(')')) {
+        const options = argumentsObject(['$analyzer'], 0);
+        for (const [key, value] of Object.entries(options)) {
+          if (!['enabled', 'openAnalyzer'].includes(key) || typeof value !== 'boolean')
+            throw new InputError('unsupported');
+        }
+      }
+      expect('(');
+      return argumentsObject([], 0);
+    }
     if (!vite || wrapper?.specifier !== 'vite' || wrapper.imported !== 'defineConfig')
       throw new InputError('unsupported');
     expect('(');
     return argumentsObject([], 0);
+  }
+  function nextType(): void {
+    const binding = imports.get(match(word));
+    if (binding?.specifier !== 'next' || binding.imported !== 'NextConfig')
+      throw new InputError('unsupported');
   }
   advance(0);
   while (take('import')) importClause();
@@ -226,8 +285,10 @@ export function readLiteralConfig(
     const name = match(word);
     checkBinding(name);
     if (imports.has(name)) throw new InputError('ambiguous');
+    if (nextTypescript && take(':')) nextType();
     expect('=');
     document = config();
+    if (nextTypescript && take('satisfies')) nextType();
     endStatement();
     expect('export');
     expect('default');
@@ -235,6 +296,7 @@ export function readLiteralConfig(
   } else if (take('export')) {
     expect('default');
     document = config();
+    if (nextTypescript && take('satisfies')) nextType();
   } else {
     if (imports.has('module')) throw new InputError('ambiguous');
     expect('module');

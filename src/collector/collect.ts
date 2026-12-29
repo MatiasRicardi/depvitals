@@ -1,4 +1,5 @@
 /** Compiler-backed declaration attribution for the isolated command. */
+import { jsonIncludes } from '../config/typescriptMembership.js';
 import { realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { basename, dirname, join, posix } from 'node:path';
@@ -333,10 +334,7 @@ export async function collectGraphEvidence(
     );
     // The graph owns script membership. Let the scoped compiler host also
     // check JSON globs against ignored inputs and the future output path.
-    const include =
-      options['resolveJsonModule'] === true
-        ? config.include?.filter((pattern) => pattern.endsWith('.json'))
-        : undefined;
+    const include = jsonIncludes(config);
     const current = {
       ...inputs,
       sources,

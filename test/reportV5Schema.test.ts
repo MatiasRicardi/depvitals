@@ -233,6 +233,13 @@ describe('standalone v5 verifier', () => {
       .replace('"selector": "next build"', '"selector": ' + JSON.stringify(selector));
     expect(verify(doc)).toBe(status);
   });
+  it('checks compound Next page suffixes without admitting arbitrary filenames', () => {
+    const clean = fixture('scan-clean');
+    for (const suffix of ['view.tsx', 'web.page.jsx'])
+      expect(verify(clean.replace('app/page.tsx', 'app/page.' + suffix))).toBe(0);
+    for (const path of ['app/helper.view.tsx', 'app/page./bad.tsx', 'app/page..tsx'])
+      expect(verify(clean.replace('app/page.tsx', path))).toBe(2);
+  });
   it('allows Next and JSX to share an opening token but rejects competing origins', () => {
     const doc = JSON.parse(fixture('scan-clean')) as {
       packages: { name: string; evidence: FrameworkEvidence[] }[];

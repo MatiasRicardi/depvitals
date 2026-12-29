@@ -55,7 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
-import { NextRoutes } from '../detectors/nextRuntime.js';
+import { nextRoutes } from '../detectors/nextProject.js';
 import { jsxRuntimeEvidence } from '../detectors/jsxRuntime.js';
 import { LegacyTooling, type LegacyHint, type LegacyNotice } from '../detectors/legacyTooling.js';
 import {
@@ -455,15 +455,7 @@ async function collectUsage(
   const pendingUmd: { file: string; occurrence: PositionedModuleSpecifierOccurrence }[] = [];
   const legacy = new LegacyTooling(manifest.declaredDependencyNames);
   const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
-  const next =
-    inputs &&
-    !inputs.excludedNextConfig &&
-    !inputs.skipped.some((input) => input.file.startsWith('next.config.')) &&
-    !inputs.selected.some(
-      (input) => input.family === 'next' && Object.hasOwn(input.document, 'pageExtensions'),
-    )
-      ? new NextRoutes(manifest.scripts)
-      : undefined;
+  const next = inputs ? nextRoutes(manifest, inputs) : undefined;
   const sourceFiles = await discoverSourceFiles(manifest.root, {
     includeToolInputs: true,
     onRootDirectory: (name) => next?.rootDirectory(name),

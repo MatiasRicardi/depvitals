@@ -1,4 +1,5 @@
 /** Internal per-invocation inputs. No global cache or atomic filesystem snapshot is implied. */
+import { nextPolicy } from '../detectors/nextProject.js';
 import { readdir } from 'node:fs/promises';
 import { selectFrameworkInputs, type FrameworkInputs } from '../config/frameworkInputs.js';
 import { readProjectConfigSnapshot, type ProjectConfig } from '../config/readProjectConfig.js';
@@ -145,7 +146,9 @@ export async function createScanContext(
   return {
     manifest,
     rawManifest: raw,
-    config,
+    config: bound
+      ? config
+      : await nextPolicy(manifest, raw, config, frameworkInputs, typescriptGraph),
     rootEntries,
     frameworkInputs,
     typescriptGraph,

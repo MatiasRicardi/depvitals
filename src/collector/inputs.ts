@@ -4,7 +4,13 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { graphSnapshot, declarationInventory, type GraphSnapshot } from './graphInputs.js';
+import { nextPolicy } from '../detectors/nextProject.js';
+import {
+  prepareGraph,
+  graphSnapshot,
+  declarationInventory,
+  type GraphSnapshot,
+} from './graphInputs.js';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { InputError } from '../config/inputError.js';
 import { readConfigFile } from '../config/readConfigFile.js';
@@ -168,11 +174,34 @@ export async function readTypeScriptInputs(
   }
 
   const { manifest, raw: rawManifest } = await loadProjectManifestData(project, captureText);
-  const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
+  const { config: originalPolicy, rootEntries } = await readProjectConfigSnapshot(
+    project,
+    captureText,
+  );
   const rootBytes =
     graphMode && !rootEntries.includes(compilerConfigName)
       ? Buffer.from('{}')
       : await readCompilerConfig(project);
+  function capture(file: string, bytes: Buffer): void {
+    const path = join(project, file);
+    const digest = sha256(bytes);
+    if (fileDigests.has(path) && fileDigests.get(path) !== digest)
+      throw new TypeScriptInputError('Input changed: ' + file);
+    fileDigests.set(path, digest);
+  }
+  const prepared = graphMode
+    ? await prepareGraph(manifest, originalPolicy, rootEntries, rootBytes, capture)
+    : undefined;
+  const policy = prepared
+    ? await nextPolicy(
+        manifest,
+        rawManifest,
+        originalPolicy,
+        prepared.inputs,
+        prepared.graph,
+        capture,
+      )
+    : originalPolicy;
   let configBytes = rootBytes;
   let typesFile = compilerConfigName;
   if (rootEntries.includes(compilerConfigName))
@@ -251,7 +280,7 @@ export async function readTypeScriptInputs(
     if (!owned && !coverJavaScript) continue;
     coveredSources.push(file);
     const bytes = await readRegularFile(file);
-    fileDigests.set(file, sha256(bytes));
+    capture(evidencePath(project, file), bytes);
     if (graphMode && owned) {
       const name = evidencePath(project, file);
       ownedFiles.add(name);
@@ -263,28 +292,13 @@ export async function readTypeScriptInputs(
     }
   }
 
-  const graph = graphMode
-    ? await graphSnapshot(
-        manifest,
-        policy,
-        rootEntries,
-        rootBytes,
-        ownedFiles,
-        components,
-        async (name) => {
-          const file = jsonDiskPath(join(project, name));
-          return jsonInputs.has(file) && (await belongsToRoot(dirname(file)))
-            ? evidencePath(project, file)
-            : undefined;
-        },
-        (name, bytes) => {
-          const path = join(project, name);
-          const digest = sha256(bytes);
-          if (fileDigests.has(path) && fileDigests.get(path) !== digest)
-            throw new TypeScriptInputError('Config changed: ' + name);
-          fileDigests.set(path, digest);
-        },
-      )
+  const graph = prepared
+    ? await graphSnapshot(project, prepared, ownedFiles, components, async (name) => {
+        const file = jsonDiskPath(join(project, name));
+        return jsonInputs.has(file) && (await belongsToRoot(dirname(file)))
+          ? evidencePath(project, file)
+          : undefined;
+      })
     : undefined;
   if (graph) {
     for (const component of graph.virtual.values())

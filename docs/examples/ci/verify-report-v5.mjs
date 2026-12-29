@@ -238,7 +238,7 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
     }
     case 'next.runtime': {
       const page =
-        /^(?:src\/)?(?:app\/(?:(?!_)[^/]+\/)*page|pages\/(?!api\/|_(?:app|document|error)\.).+)\.[jt]sx?$/u;
+        /^(?:src\/)?(?:app\/(?:(?!_)[^/]+\/)*page(?:\.[A-Za-z0-9_-]+)*|pages\/(?!api\/|_(?:app|document|error)\.).+)\.[jt]sx?$/u;
       return (
         script &&
         page.test(o.file) &&
