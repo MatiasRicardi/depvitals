@@ -146,7 +146,7 @@ export async function createScanContext(
   return {
     manifest,
     rawManifest: raw,
-    config: bound?.graph
+    config: bound
       ? config
       : await nextPolicy(manifest, raw, config, frameworkInputs, typescriptGraph),
     rootEntries,

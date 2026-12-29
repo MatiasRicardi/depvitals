@@ -1,6 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import type { FrameworkInputs } from '../config/frameworkInputs.js';
+import { membership } from '../config/typescriptMembership.js';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { readConfigFile } from '../config/readConfigFile.js';
 import type { ProjectConfig } from '../config/readProjectConfig.js';
@@ -26,7 +27,19 @@ export function nextRoutes(
 
 function overlaps(output: string, path: string): boolean {
   const local = posix.normalize(path).replace(/\/$/u, '');
-  return local === output || local.startsWith(output + '/') || output.startsWith(local + '/');
+  // Export targets may substitute multiple path segments for '*'. Only
+  // the portion before the first wildcard constrains the directory.
+  const star = local.indexOf('*');
+  if (star >= 0) {
+    const prefix = local.slice(0, star);
+    return output.startsWith(prefix) || prefix.startsWith(output + '/');
+  }
+  return (
+    local === '.' ||
+    local === output ||
+    local.startsWith(output + '/') ||
+    output.startsWith(local + '/')
+  );
 }
 
 function protectedOutput(
@@ -68,6 +81,7 @@ function protectedOutput(
       project.files,
       project.options['rootDir'],
       project.options['rootDirs'],
+      project.options['typeRoots'],
       project.options['baseUrl'],
     );
     for (const pattern of project.include ?? []) {
@@ -84,7 +98,12 @@ function protectedOutput(
       for (const targets of Object.values(aliases) as unknown[]) {
         if (Array.isArray(targets))
           for (const value of targets as unknown[])
-            if (typeof value === 'string') paths.push(posix.join(base, value.split('*')[0] ?? ''));
+            if (typeof value === 'string') {
+              const prefix = posix.join(base, value.split('*')[0] ?? '');
+              // A catch-all alias with no fixed target directory is not a source root.
+              if (!value.includes('*') || posix.normalize(prefix).replace(/\/$/u, '') !== '.')
+                paths.push(prefix);
+            }
       }
     }
   }
@@ -99,7 +118,12 @@ function protectedOutput(
 
 // Require exact real directory entries at every level. A Next build writes
 // its own one-field CommonJS manifest next to its build and routes manifests.
-async function outputDirectory(root: string, output: string): Promise<boolean> {
+async function outputDirectory(
+  root: string,
+  output: string,
+  graph: TypeScriptGraph,
+  policy: ProjectConfig,
+): Promise<boolean> {
   let directory = root;
   for (const part of output.split('/')) {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -109,7 +133,33 @@ async function outputDirectory(root: string, output: string): Promise<boolean> {
   }
   const entries = await readdir(directory, { withFileTypes: true });
   if (entries.some((e) => e.name === 'tsconfig.json' || e.name === 'jsconfig.json')) return false;
-  if (!entries.some((e) => e.name === 'package.json')) return true;
+  if (!entries.some((e) => e.name === 'package.json')) {
+    // A broad include such as **/*.ts can select authored files inside
+    // an otherwise unmarked output. Check filenames without reading contents.
+    const projects = graph.projects.filter((project) =>
+      project.include?.some((pattern) => /[*?]/u.test(pattern)),
+    );
+    if (!projects.length) return true;
+    const files = await discoverSourceFiles(directory, {
+      ignorePaths: policy.ignorePaths
+        .filter((rule) => rule.startsWith(output + '/'))
+        .map((rule) => rule.slice(output.length + 1)),
+    });
+    for (const file of files) {
+      const name = evidencePath(root, file);
+      for (const project of projects) {
+        // Next adds its own generated type glob to the application's includes.
+        if (
+          name.startsWith(output + '/types/') &&
+          name.endsWith('.ts') &&
+          project.include?.includes(output + '/types/**/*.ts')
+        )
+          continue;
+        if (membership(project, name)) return false;
+      }
+    }
+    return true;
+  }
   if (
     !['build-manifest.json', 'routes-manifest.json'].every((name) =>
       entries.some((e) => e.name === name && e.isFile()),
@@ -171,7 +221,7 @@ export async function nextPolicy(
   }
   if (!routes.identified) return policy;
   try {
-    if (await outputDirectory(manifest.root, output))
+    if (await outputDirectory(manifest.root, output, graph, policy))
       return { ...policy, ignorePaths: [...policy.ignorePaths, output].sort() };
   } catch {
     // Uncertain directory identity must not remove a source from the scan.

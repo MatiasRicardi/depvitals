@@ -70,7 +70,10 @@ function match(pattern: string, file: string, exclude: boolean): boolean {
   );
 }
 
-function membership(project: TypeScriptProject, file: string): 'explicit' | 'glob' | undefined {
+export function membership(
+  project: TypeScriptProject,
+  file: string,
+): 'explicit' | 'glob' | undefined {
   const { options, files, include, exclude } = project;
   if (files?.includes(file)) return 'explicit';
   const allowJs =

@@ -60,6 +60,10 @@ export function readLiteralConfig(
     cursor = trivia.end;
     lineBreak = trivia.lineBreak;
   }
+  function wordAt(index: number): string | undefined {
+    word.lastIndex = index;
+    return word.exec(source)?.[0];
+  }
   function take(text: string): boolean {
     if (!source.startsWith(text, cursor)) return false;
     if (/^\w/.test(text) && /[\w$]/.test(source[cursor + text.length] ?? '')) return false;
@@ -91,7 +95,12 @@ export function readLiteralConfig(
 
   const typeImports = new Set<string>();
   function importClause(): void {
-    const typeOnly = nextTypescript && take('type');
+    // 'type' can itself be a default import or the name being aliased.
+    let typeOnly = false;
+    if (nextTypescript && wordAt(cursor) === 'type') {
+      const next = readTrivia(source, cursor + 4, source.length).end;
+      if (source[next] !== ',' && wordAt(next) !== 'from') typeOnly = take('type');
+    }
     const bindings = new Map<string, string>();
     function bind(local: string, imported: string): void {
       checkBinding(local);
@@ -106,8 +115,23 @@ export function readLiteralConfig(
       }
       if (take('{')) {
         while (!take('}')) {
-          const name = match(word);
-          bind(take('as') ? match(word) : name, name);
+          let name = match(word);
+          let inline = false;
+          if (nextTypescript && name === 'type') {
+            const following = wordAt(cursor);
+            if (
+              following &&
+              (following !== 'as' ||
+                wordAt(readTrivia(source, cursor + 2, source.length).end) === 'as')
+            ) {
+              if (typeOnly) throw new InputError('invalid');
+              inline = true;
+              name = match(word);
+            }
+          }
+          const local = take('as') ? match(word) : name;
+          bind(local, name);
+          if (inline) typeImports.add(local);
           if (!take(',')) {
             expect('}');
             break;

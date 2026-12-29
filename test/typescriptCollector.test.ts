@@ -1585,3 +1585,41 @@ describe('staged v2 Vue source isolation', () => {
     });
   }, 30000);
 });
+
+it.each([1, 2] as const)(
+  'keeps the bound Next inventory for v%i artifacts',
+  async (version) => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'package.json',
+        JSON.stringify({ scripts: { build: 'next build' }, dependencies: { next: '15.3.2' } }),
+      );
+      await write(root, 'next.config.js', "module.exports={distDir:'target'}");
+      await write(root, 'pages/index.ts', 'export default function Home(){return null;}');
+      await write(root, 'target/x.ts', "import 'authored';");
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: { module: 'CommonJS' },
+          include: version === 1 ? ['pages/**/*.ts'] : ['**/*.ts'],
+        }),
+      );
+      const output = join(scratch, 'evidence.json');
+      expect(await runCollector([root, '--output', output], version)).toBe(0);
+      const context = await createScanContext(root, {
+        typescriptEvidencePath: output,
+        artifactVersion: version,
+      });
+      const result = await analyzeProjectDetailed(context);
+      expect(result.findings.missingDependencies).toContain('authored');
+      if (version === 2)
+        expect(parseGraphEvidence(await readFile(output)).projects[0]?.files).toContain(
+          'target/x.ts',
+        );
+    });
+  },
+  30000,
+);
