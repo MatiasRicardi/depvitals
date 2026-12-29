@@ -339,3 +339,84 @@ it.each(['screen and (', '#{dynamic}', 'screen @import "unused/site.css"'])(
     expect(await facts()).toEqual([]);
   },
 );
+
+it.each(['scss', 'less', 'sass'])(
+  'ignores semicolons and imports inside %s line comments',
+  async (ext) => {
+    const path = 'src/view.' + ext;
+    await workspace({ styles: [path] });
+    await put(
+      path,
+      '@import "bootstrap/site.css" // old; @import "unused/site.css";\r\n;\n// heading;\n@import "@ui/theme/app.css";',
+    );
+    expect((await facts()).map((row) => row.owner).sort()).toEqual(['@ui/theme', 'bootstrap']);
+    expect((await scan()).findings.unusedDependencies).toContain('unused');
+  },
+);
+
+it.each(['direct', 'barrel', 'lazy', 'alias'])(
+  'follows %s component imports from the compiler entry point',
+  async (mode) => {
+    await workspace({});
+    await put('app.json', {
+      files: ['src/main.ts'],
+      include: ['src/**/*.d.ts'],
+      compilerOptions: {
+        module: 'ESNext',
+        moduleResolution: 'bundler',
+        paths: { '@app/*': ['./src/*'] },
+      },
+    });
+    await put(
+      'src/main.ts',
+      mode === 'direct'
+        ? "import {App} from './app.component';"
+        : mode === 'lazy'
+          ? "void import('./app.component.js');"
+          : "import './routes';",
+    );
+    await put(
+      'src/routes/index.ts',
+      "import '../main'; export {App} from '" +
+        (mode === 'alias' ? '@app/app.component' : '../app.component') +
+        "';",
+    );
+    await put(
+      'src/app.component.ts',
+      "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) export class App {}",
+    );
+    await put('src/view.css', '@import "bootstrap/site.css";');
+    expect(await facts()).toMatchObject([
+      { owner: 'bootstrap', provider: { file: 'src/app.component.ts', selector: './view.css' } },
+    ]);
+  },
+);
+it.each(['other-target', 'child', 'ignored', 'unreachable', 'noResolve', 'linked'])(
+  'does not follow %s component imports',
+  async (mode) => {
+    await workspace({});
+    await put('app.json', {
+      files: ['src/main.ts'],
+      compilerOptions: { noResolve: mode === 'noResolve' },
+    });
+    await put(
+      'src/main.ts',
+      mode === 'other-target' || mode === 'unreachable' ? 'export {};' : "import './bridge';",
+    );
+    await put('src/bridge/index.ts', "export * from '../app.component';");
+    if (mode === 'child') await put('src/bridge/package.json', {});
+    if (mode === 'ignored') await put('depvitals.config.json', { ignorePaths: ['src/bridge'] });
+    if (mode === 'linked') {
+      await rm(join(root, 'src/bridge'), { recursive: true });
+      await put('src/real/index.ts', "export * from '../app.component';");
+      await symlink(join(root, 'src/real'), join(root, 'src/bridge'), 'junction');
+    }
+    if (mode === 'other-target') await put('tsconfig.json', { files: ['src/bridge/index.ts'] });
+    await put(
+      'src/app.component.ts',
+      "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) export class App {}",
+    );
+    await put('src/view.css', '@import "bootstrap/site.css";');
+    expect(await facts()).toEqual([]);
+  },
+);

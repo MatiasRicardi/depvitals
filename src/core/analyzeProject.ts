@@ -507,14 +507,7 @@ async function collectUsage(
     const targets = eligibleAngularTargets(graph, inventory);
     angular = angularBuilderEvidence(targets, manifest.declaredDependencyNames);
     if (targets.length)
-      assets = new AngularAssets(
-        targets,
-        manifest,
-        graph,
-        inventory,
-        rootEntries,
-        ignorePaths ?? [],
-      );
+      assets = new AngularAssets(targets, manifest, inventory, rootEntries, ignorePaths ?? []);
     resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
@@ -615,6 +608,7 @@ async function collectUsage(
 
     const sourceContext =
       !scope.nested && (occurrences.length || jsx) ? resolveSource?.(relativeFile) : undefined;
+    if (sourceContext) assets?.recordImports(relativeFile, occurrences, sourceContext.candidates);
     if (jsx) {
       for (const fact of jsxRuntimeEvidence(
         relativeFile,

@@ -4,13 +4,21 @@ import type { AngularSelection } from '../config/angularTargets.js';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import { readConfigFile } from '../config/readConfigFile.js';
-import type { TypeScriptGraph } from '../config/typescriptGraph.js';
-import { sourceProjects } from '../config/typescriptMembership.js';
+import type { TypeScriptProject } from '../config/typescriptGraph.js';
 import type { FrameworkEvidence, FrameworkProof } from '../core/evidence.js';
-import { createSourcePositioner, type Token } from '../scanner/moduleSpecifiers.js';
+import {
+  createSourcePositioner,
+  type ModuleSpecifierOccurrence,
+  type Token,
+} from '../scanner/moduleSpecifiers.js';
 import { classifyPackageSpecifier } from '../scanner/packageSpecifier.js';
 import type { ProjectManifest } from '../scanner/projectManifest.js';
-import { sourceDiscoveryDefaults } from '../scanner/sourceFiles.js';
+import { projectImportResolver } from '../scanner/typescriptAliases.js';
+import {
+  isTypeScriptDeclaration,
+  isTypeScriptSource,
+  sourceDiscoveryDefaults,
+} from '../scanner/sourceFiles.js';
 import { htmlAssets } from './legacyTooling.js';
 
 const excluded = new Set(sourceDiscoveryDefaults().excludedDirectories);
@@ -173,7 +181,7 @@ function links(tokens: readonly Token[]): Token[] {
 
 // Consume a static media list up to the terminator. A broken or dynamic
 // qualifier must not swallow the following rule or manufacture an import.
-function importEnd(source: string, start: number): number | undefined {
+function importEnd(source: string, start: number, lineComments: boolean): number | undefined {
   let depth = 0;
   for (let i = start; i < source.length; i++) {
     const c = source.charAt(i);
@@ -182,6 +190,9 @@ function importEnd(source: string, start: number): number | undefined {
     else if (c === ')') {
       if (!depth) return;
       depth--;
+    } else if (source.startsWith('//', i)) {
+      if (!lineComments) return;
+      while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++;
     } else if (source.startsWith('/*', i)) {
       const end = source.indexOf('*/', i + 2);
       if (end < 0) return;
@@ -194,24 +205,23 @@ function importEnd(source: string, start: number): number | undefined {
 export class AngularAssets {
   private readonly facts: FrameworkEvidence[] = [];
   private readonly links = new Map<string, FrameworkProof[]>();
-  private readonly owned: Set<string>;
+  private readonly inventory: ReadonlyMap<string, boolean>;
+  private readonly imports = new Map<string, readonly ModuleSpecifierOccurrence[]>();
   private readonly roots: Set<string>;
   private readonly configs = new Set<string>();
-  private readonly graph: TypeScriptGraph;
+  private readonly entries = new Map<TypeScriptProject, Set<string>>();
   private readonly manifest: ProjectManifest;
   private readonly ignore: readonly string[];
   constructor(
     targets: readonly AngularSelection[],
     manifest: ProjectManifest,
-    graph: TypeScriptGraph,
     inventory: ReadonlyMap<string, boolean>,
     entries: readonly string[],
     ignore: readonly string[],
   ) {
+    this.inventory = inventory;
     this.manifest = manifest;
-    this.graph = graph;
     this.ignore = ignore;
-    this.owned = new Set([...inventory].filter(([, owned]) => owned).map(([file]) => file));
     this.roots = new Set(entries);
     const seen = new Set<string>();
     for (const { compiler } of targets) {
@@ -302,16 +312,57 @@ export class AngularAssets {
     this.links.set(file, providers);
   }
 
+  recordImports(
+    file: string,
+    occurrences: readonly ModuleSpecifierOccurrence[],
+    candidates: readonly TypeScriptProject[],
+  ): void {
+    if (
+      !this.inventory.get(file) ||
+      isTypeScriptDeclaration(file) ||
+      !/\.[cm]?[jt]sx?$/u.test(file)
+    )
+      return;
+    const imports = occurrences.filter(
+      (item) =>
+        item.kind === 'import' || item.kind === 'export-from' || item.kind === 'dynamic-import',
+    );
+    if (!imports.length) return;
+    this.imports.set(file, imports);
+    for (const project of candidates) {
+      if (!this.configs.has(project.file)) continue;
+      const files = this.entries.get(project) ?? new Set<string>();
+      files.add(file);
+      this.entries.set(project, files);
+    }
+  }
+
+  private reachableComponents(): Set<string> {
+    // Delay link selection until all source tokens have been seen. A barrel
+    // can sort after its component, and two targets can map an alias differently.
+    const reachable = new Set<string>();
+    for (const [project, pending] of this.entries) {
+      const resolve = projectImportResolver(project, this.manifest, this.inventory);
+      const allowJs =
+        project.options['allowJs'] === true ||
+        (project.options['allowJs'] === undefined && project.options['checkJs'] === true);
+      // Set iteration visits newly appended files once, including cycles.
+      for (const file of pending) {
+        reachable.add(file);
+        for (const { specifier, kind } of this.imports.get(file) ?? []) {
+          const target = resolve(file, specifier, kind);
+          if (target && !isTypeScriptDeclaration(target) && (isTypeScriptSource(target) || allowJs))
+            pending.add(target);
+        }
+      }
+    }
+    return reachable;
+  }
+
   inspector(file: string): ((tokens: readonly Token[], source: string) => void) | undefined {
-    if (!file.endsWith('.ts') || file.endsWith('.d.ts') || !this.owned.has(file)) return;
+    if (!file.endsWith('.ts') || file.endsWith('.d.ts') || !this.inventory.get(file)) return;
     return (tokens, source) => {
       if (!source.includes('Component') || !source.includes('@angular/core')) return;
-      if (
-        !sourceProjects(this.graph, file, this.owned).candidates.some((p) =>
-          this.configs.has(p.file),
-        )
-      )
-        return;
       const position = createSourcePositioner(source);
       for (const t of links(tokens)) {
         if (t.kind !== 'string' || source.slice(t.offset + 1, t.endOffset - 1) !== t.value)
@@ -342,7 +393,11 @@ export class AngularAssets {
   }
 
   async evidence(): Promise<FrameworkEvidence[]> {
-    for (const [file, providers] of this.links) {
+    if (!this.links.size) return this.facts;
+    const reachable = this.reachableComponents();
+    for (const [file, links] of this.links) {
+      const providers = links.filter((link) => 'pointer' in link || reachable.has(link.file));
+      if (!providers.length) continue;
       const source = await this.read(file).catch(() => undefined);
       if (!source) continue;
       const position = createSourcePositioner(source);
@@ -356,12 +411,14 @@ export class AngularAssets {
         });
       } else {
         // Only leading, quoted CSS imports. Never evaluate Sass, URLs or expressions.
+        const lineComments = !file.endsWith('.css');
         const header =
-          /(?:\s+|\/\*[^]*?\*\/|@charset\s+"[^"]+"\s*;|@import\s+(?:"([^"]+)"|'([^']+)'))/uy;
+          /(?:\s+|\/\/[^\r\n]*|\/\*[^]*?\*\/|@charset\s+"[^"]+"\s*;|@import\s+(?:"([^"]+)"|'([^']+)'))/uy;
         for (let m = header.exec(source); m; m = header.exec(source)) {
+          if (!lineComments && m[0].startsWith('//')) break;
           const value = m[1] ?? m[2];
           if (!value) continue;
-          const end = importEnd(source, header.lastIndex);
+          const end = importEnd(source, header.lastIndex, lineComments);
           if (end === undefined) break;
           header.lastIndex = end;
           if (!style.test(value)) continue;
