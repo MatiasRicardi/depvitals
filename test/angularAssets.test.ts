@@ -420,3 +420,38 @@ it.each(['other-target', 'child', 'ignored', 'unreachable', 'noResolve', 'linked
     expect(await facts()).toEqual([]);
   },
 );
+
+it.each(['ui', '@ui/kit/app'])(
+  'follows the local mapping for declared %s while retaining package credit',
+  async (specifier) => {
+    const owner = specifier === 'ui' ? 'ui' : '@ui/kit';
+    await workspace({});
+    await put('package.json', {
+      dependencies: { [owner]: '1', '@angular/core': '1', bootstrap: '1' },
+    });
+    await put('app.json', {
+      files: ['src/main.ts'],
+      compilerOptions: {
+        module: 'ESNext',
+        moduleResolution: 'bundler',
+        paths: { [specifier]: ['./src/app.component.ts'] },
+      },
+    });
+    await put('src/main.ts', "import {App} from '" + specifier + "';");
+    await put(
+      'src/app.component.ts',
+      "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) export class App {}",
+    );
+    await put('src/view.css', '@import "bootstrap/site.css";');
+    const result = await scan();
+    expect(result.packages.find((p) => p.name === owner)).toMatchObject({
+      status: 'used',
+      evidence: [{ kind: 'source', file: 'src/main.ts', specifier }],
+    });
+    expect(result.packages.find((p) => p.name === 'bootstrap')).toMatchObject({
+      status: 'used',
+      evidence: [{ rule: 'angular.asset', provider: { file: 'src/app.component.ts' } }],
+    });
+    expect(result.findings.unusedDependencies).toEqual([]);
+  },
+);

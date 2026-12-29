@@ -269,7 +269,7 @@ function esmSource(file: string, manifest: ResolutionManifest): boolean {
 
 function resolveAlias(
   config: ProjectAliases | undefined,
-  manifest: ResolutionManifest,
+  root: string,
   files: ReadonlyMap<string, boolean>,
   esm: boolean,
   specifier: string,
@@ -296,7 +296,7 @@ function resolveAlias(
   for (const pass of config.mode === 'node10' ? node10Passes : combinedPass) {
     for (const target of targets) {
       const result = findSource(
-        manifest.root,
+        root,
         files,
         config.base,
         target,
@@ -304,14 +304,7 @@ function resolveAlias(
         mapped !== undefined,
         pass,
       );
-      if (!result) continue;
-      if (
-        result.kind === 'local' &&
-        classified.kind === 'external' &&
-        manifest.declaredDependencyNames.has(classified.packageName)
-      )
-        return { kind: 'collision', packageName: classified.packageName };
-      return result;
+      if (result) return result;
     }
   }
   return { kind: 'unresolved' };
@@ -330,7 +323,7 @@ export function projectImportResolver(
     if (options['noResolve'] === true || kind === 'jsdoc-import' || kind === 'require') return;
     const esm = esmSource(file, manifest);
     if (!/^\.{1,2}\//u.test(specifier)) {
-      const result = resolveAlias(config, manifest, files, esm, specifier, kind);
+      const result = resolveAlias(config, manifest.root, files, esm, specifier, kind);
       return result.kind === 'local' ? result.file : undefined;
     }
     if (
@@ -374,7 +367,17 @@ export function createTypeScriptSourceResolver(
       jsx: transform(project, 'jsx'),
       jsxImportSource: transform(project, 'jsxImportSource'),
       resolve(specifier, kind) {
-        return resolveAlias(config, manifest, files, esm, specifier, kind);
+        const result = resolveAlias(config, manifest.root, files, esm, specifier, kind);
+        // A declaration affects package credit only. The compiler still
+        // follows the local file when traversing a project's imports.
+        if (result.kind !== 'local') return result;
+        const classified = classifyPackageSpecifier(specifier);
+        if (
+          classified.kind === 'external' &&
+          manifest.declaredDependencyNames.has(classified.packageName)
+        )
+          return { kind: 'collision', packageName: classified.packageName };
+        return result;
       },
     };
   };
