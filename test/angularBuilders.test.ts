@@ -330,3 +330,32 @@ it('keeps explicit named builds available when a list default cannot resolve', a
   });
   expect(await selectors()).toEqual([serve.builder, build.builder]);
 });
+
+it.each(['base', 'named', 'kind'])(
+  'keeps local aliases without builder credit for unsupported %s options',
+  async (mode) => {
+    await put('app.json', {
+      compilerOptions: {
+        module: 'ESNext',
+        moduleResolution: 'bundler',
+        paths: { 'helpers/*': ['./src/helpers/*'] },
+      },
+    });
+    await put('src/helpers/value.ts', 'export const value = 1;');
+    await put('src/main.ts', "import 'helpers/value'; import 'missing';");
+    const unsupported = mode === 'kind' ? { aot: 'bad' } : { futureOption: true };
+    const target =
+      mode === 'named'
+        ? {
+            ...build,
+            options: { tsConfig: 'old.json' },
+            defaultConfiguration: 'production',
+            configurations: { production: { ...build.options, ...unsupported } },
+          }
+        : { ...build, options: { ...build.options, ...unsupported } };
+    await workspace({ build: target, serve });
+    expect((await scan()).findings.missingDependencies).toEqual(['missing']);
+    expect(await selectors()).toEqual([]);
+    expect((await createScanContext(root)).typescriptGraph.skipped).toEqual([]);
+  },
+);

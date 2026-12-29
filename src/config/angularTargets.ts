@@ -113,6 +113,7 @@ type Variant = {
   selector: string;
   name: string;
   options: Options;
+  validBuilderOptions: boolean;
   // Original location for each effective option, including inherited keys.
   optionPointer: (key: string) => string;
 };
@@ -134,8 +135,10 @@ export function angularVariants(
   const base = target['options'] ?? {};
   const configs = target['configurations'] ?? {};
   if (!schema || !record(base) || !record(configs)) return [];
-  // Unknown base keys survive every override. Reject them before copying the base.
-  if (Object.keys(base).some((key) => !schema.has(key))) return [];
+  // A newer CLI may add options without changing TypeScript resolution.
+  // Keep the effective tsConfig but never credit an unrecognized option set.
+  const knownBase = Object.fromEntries(Object.entries(base).filter(([key]) => schema.has(key)));
+  const knownKeys = Object.keys(base).length === Object.keys(knownBase).length;
   const fallback = target['defaultConfiguration'];
   const names = new Set(Object.keys(configs).filter(validName));
   if (fallback === undefined) names.add('');
@@ -143,7 +146,8 @@ export function angularVariants(
   for (const name of requested) if (name) names.add(name);
   const result: Variant[] = [];
   for (const name of names) {
-    const options: Record<string, unknown> = { ...base };
+    let supported = knownKeys;
+    const options: Record<string, unknown> = { ...knownBase };
     const origins = new Map<string, string>();
     // Architect applies whole-key overrides left to right. Validate only
     // after the final override and keep the last writer for each pointer.
@@ -154,18 +158,22 @@ export function angularVariants(
         const override = configs[key];
         if (!validName(key) || !Object.hasOwn(configs, key) || !record(override)) return false;
         for (const [field, value] of Object.entries(override)) {
-          if (!schema.has(field)) return false;
+          if (!schema.has(field)) {
+            supported = false;
+            continue;
+          }
           options[field] = value;
           origins.set(field, key);
         }
         return true;
       });
-    if (!complete || !validOptions(schema, options)) continue;
+    if (!complete) continue;
     result.push({
       pointer,
       selector,
       name,
       options,
+      validBuilderOptions: supported && validOptions(schema, options),
       optionPointer: (key) => {
         const source = origins.get(key);
         return (
@@ -194,6 +202,7 @@ export function angularSelections(
     const serveTarget = targets.get(path);
     if (serveTarget) {
       for (const variant of angularVariants(path, serveTarget)) {
+        if (!variant.validBuilderOptions) continue;
         const ref = variant.options['buildTarget'];
         if (typeof ref !== 'string') continue;
         const [project, slot, configuration, ...rest] = ref.split(':');

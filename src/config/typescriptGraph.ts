@@ -329,7 +329,8 @@ export async function readTypeScriptGraph(
           const tsConfig = selection.compiler.options['tsConfig'];
           if (typeof tsConfig !== 'string') continue;
           if (checked.has(tsConfig)) {
-            if (checked.get(tsConfig)) angular.push(selection);
+            if (checked.get(tsConfig) && selection.compiler.validBuilderOptions)
+              angular.push(selection);
             continue;
           }
           const before = new Set(projects);
@@ -337,7 +338,7 @@ export async function readTypeScriptGraph(
           try {
             await visit(await resolveConfig(local('.', tsConfig), false), 1);
             checked.set(tsConfig, true);
-            angular.push(selection);
+            if (selection.compiler.validBuilderOptions) angular.push(selection);
           } catch (error) {
             // A failed reference tree must not leave partial projects or
             // recursion markers in the next independently selectable variant.
