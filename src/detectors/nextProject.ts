@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import type { FrameworkInputs } from '../config/frameworkInputs.js';
-import { membership } from '../config/typescriptMembership.js';
+import { membership, jsonIncludes } from '../config/typescriptMembership.js';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { readConfigFile } from '../config/readConfigFile.js';
 import type { ProjectConfig } from '../config/readProjectConfig.js';
@@ -116,58 +116,101 @@ function protectedOutput(
   return false;
 }
 
+// Next 15.3.2 emits these declarations and route guards. An include
+// pattern alone is not proof that a file in types/ came from Next.
+async function generatedType(file: string, path: string): Promise<boolean> {
+  const guard = /^types\/app\/(?:[^/]+\/)*(?:page|layout|route)\.ts$/u.test(path);
+  if (!guard && path !== 'types/cache-life.d.ts' && path !== 'types/link.d.ts') return false;
+  const source = (await readConfigFile(file, { maxBytes: 1024 * 1024 })).toString('utf8');
+  if (guard)
+    return (
+      source.startsWith('// File: ') &&
+      source.includes("import * as entry from '") &&
+      source.includes("type TEntry = typeof import('") &&
+      source.includes('checkFields<Diff<')
+    );
+  if (path === 'types/cache-life.d.ts')
+    return (
+      source.startsWith('// Type definitions for Next.js cacheLife configs') &&
+      source.includes("declare module 'next/cache'")
+    );
+  return (
+    source.startsWith('// Type definitions for Next.js routes') &&
+    source.includes('declare namespace __next_route_internal_types__')
+  );
+}
+
+// A build manifest identifies the output tree, not every file below it.
+// Limit the JS exception to Next chunk and manifest names and webpack entries.
+async function generatedScript(file: string, path: string): Promise<boolean> {
+  if (/^static\/(?:chunks\/.+-[a-f0-9]{16}|[^/]+\/_(?:ssg|build)Manifest)\.js$/u.test(path))
+    return true;
+  if (!path.startsWith('server/') || !path.endsWith('.js')) return false;
+  if (
+    /^server\/(?:webpack-runtime|[^/]+-manifest|chunks\/\d+|app\/.+_client-reference-manifest)\.js$/u.test(
+      path,
+    )
+  )
+    return true;
+  if (!/^server\/(?:pages|app)\//u.test(path)) return false;
+  const source = (await readConfigFile(file, { maxBytes: 8 * 1024 * 1024 })).toString(
+    'utf8',
+    0,
+    512,
+  );
+  return source.includes('.ids=[') && source.includes('.modules={');
+}
+
 // Require exact real directory entries at every level. A Next build writes
 // its own one-field CommonJS manifest next to its build and routes manifests.
-async function outputDirectory(
+async function outputExclusions(
   root: string,
   output: string,
   graph: TypeScriptGraph,
   policy: ProjectConfig,
-): Promise<boolean> {
+): Promise<string[]> {
   let directory = root;
   for (const part of output.split('/')) {
     const entries = await readdir(directory, { withFileTypes: true });
-    if (directory !== root && entries.some((e) => e.name === 'package.json')) return false;
-    if (!entries.some((e) => e.name === part && e.isDirectory())) return false;
+    if (directory !== root && entries.some((e) => e.name === 'package.json')) return [];
+    if (!entries.some((e) => e.name === part && e.isDirectory())) return [];
     directory = join(directory, part);
   }
   const entries = await readdir(directory, { withFileTypes: true });
-  if (entries.some((e) => e.name === 'tsconfig.json' || e.name === 'jsconfig.json')) return false;
-  if (!entries.some((e) => e.name === 'package.json')) {
-    // A broad include such as **/*.ts can select authored files inside
-    // an otherwise unmarked output. Check filenames without reading contents.
-    const projects = graph.projects.filter((project) =>
-      project.include?.some((pattern) => /[*?]/u.test(pattern)),
-    );
-    if (!projects.length) return true;
-    const files = await discoverSourceFiles(directory, {
-      ignorePaths: policy.ignorePaths
-        .filter((rule) => rule.startsWith(output + '/'))
-        .map((rule) => rule.slice(output.length + 1)),
-    });
-    for (const file of files) {
-      const name = evidencePath(root, file);
-      for (const project of projects) {
-        // Next adds its own generated type glob to the application's includes.
-        if (
-          name.startsWith(output + '/types/') &&
-          name.endsWith('.ts') &&
-          project.include?.includes(output + '/types/**/*.ts')
-        )
-          continue;
-        if (membership(project, name)) return false;
-      }
-    }
-    return true;
-  }
-  if (
-    !['build-manifest.json', 'routes-manifest.json'].every((name) =>
-      entries.some((e) => e.name === name && e.isFile()),
+  if (entries.some((e) => e.name === 'tsconfig.json' || e.name === 'jsconfig.json')) return [];
+  const marked = entries.some((e) => e.name === 'package.json');
+  if (marked) {
+    if (
+      !['build-manifest.json', 'routes-manifest.json'].every((name) =>
+        entries.some((e) => e.name === name && e.isFile()),
+      )
     )
-  )
-    return false;
-  const bytes = await readConfigFile(join(directory, 'package.json'), { maxBytes: 128 });
-  return /^\s*\{\s*"type"\s*:\s*"commonjs"\s*\}\s*$/u.test(bytes.toString('utf8'));
+      return [];
+    const bytes = await readConfigFile(join(directory, 'package.json'), { maxBytes: 128 });
+    if (!/^\s*\{\s*"type"\s*:\s*"commonjs"\s*\}\s*$/u.test(bytes.toString('utf8'))) return [];
+  }
+  const projects = graph.projects.filter((project) =>
+    project.include === undefined ? !project.files : project.include.length > 0,
+  );
+  if (!projects.length) return [output];
+  const files = await discoverSourceFiles(directory, {
+    includeJsonInputs: projects.some((project) => jsonIncludes(project)?.length),
+    ignorePaths: policy.ignorePaths
+      .filter((rule) => rule.startsWith(output + '/'))
+      .map((rule) => rule.slice(output.length + 1)),
+  });
+  // Even a marked build may contain authored files when cleanDistDir is
+  // disabled. In a mixed tree exclude only identifiable build products.
+  const generated: string[] = [];
+  let authored = false;
+  for (const file of files) {
+    const name = evidencePath(root, file);
+    const path = evidencePath(directory, file);
+    if ((marked && (await generatedScript(file, path))) || (await generatedType(file, path))) {
+      generated.push(name);
+    } else if (projects.some((project) => membership(project, name))) authored = true;
+  }
+  return authored ? generated : [output];
 }
 
 // Only a custom output requires a route preflight. Use the same discovery,
@@ -221,8 +264,9 @@ export async function nextPolicy(
   }
   if (!routes.identified) return policy;
   try {
-    if (await outputDirectory(manifest.root, output, graph, policy))
-      return { ...policy, ignorePaths: [...policy.ignorePaths, output].sort() };
+    const excluded = await outputExclusions(manifest.root, output, graph, policy);
+    if (excluded.length)
+      return { ...policy, ignorePaths: [...policy.ignorePaths, ...excluded].sort() };
   } catch {
     // Uncertain directory identity must not remove a source from the scan.
   }

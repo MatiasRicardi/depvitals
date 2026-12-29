@@ -559,3 +559,65 @@ it.each([
   await put(file, "import 'authored';");
   expect((await scan()).findings.missingDependencies).toEqual(protectedFile ? ['authored'] : []);
 });
+
+it.each([
+  "import {type as as} from 'plugin';",
+  "import {type as /* alias */ as, type NextConfig} from 'next';",
+  "import {type as as Name} from 'plugin';",
+])('accepts valid contextual imports in %s', async (clause) => {
+  await put('pages/index.tsx', page);
+  await put('next.config.ts', clause + ' export default {};');
+  expect(await origins()).toHaveLength(2);
+});
+it.each([
+  [true, ['**/*.ts'], 'target/authored.ts', true],
+  [true, ['**/*.ts'], 'target/extra.js', false],
+  [false, undefined, 'target/authored.ts', true],
+  [false, ['**/*.ts', 'target/types/**/*.ts'], 'target/types/x.ts', true],
+  [false, ['**/*.ts', 'target/types/**/*.ts'], 'target/types/app/page.ts', true],
+] as const)(
+  'protects compiler files in Next outputs (markers %s, include %j, file %s)',
+  async (marked, include, file, retain) => {
+    await put('pages/index.tsx', page);
+    await put('next.config.js', "module.exports={distDir:'target',cleanDistDir:false}");
+    await put('tsconfig.json', { compilerOptions: { jsx: 'preserve' }, include });
+    if (marked) {
+      await put('target/package.json', { type: 'commonjs' });
+      await put('target/build-manifest.json', {});
+      await put('target/routes-manifest.json', {});
+    }
+    await put(file, "import 'authored';");
+    const result = await scan();
+    expect(result.findings.missingDependencies).toEqual(retain ? ['authored'] : []);
+    expect(result.config.ignorePaths).toEqual(retain ? [] : ['target']);
+  },
+);
+it('preserves JS compiler inputs next to marked server bundles', async () => {
+  await put('pages/index.js', page);
+  await put('next.config.js', "module.exports={distDir:'target'}");
+  await put('jsconfig.json', {});
+  await put('target/package.json', { type: 'commonjs' });
+  await put('target/build-manifest.json', {});
+  await put('target/routes-manifest.json', {});
+  await put('target/server/pages/helper.js', "import 'authored';");
+  await put(
+    'target/server/pages/index.js',
+    "(()=>{var e={};e.id=88,e.ids=[88],e.modules={};import('generated')})();",
+  );
+  const result = await scan();
+  expect(result.findings.missingDependencies).toEqual(['authored']);
+  expect(result.config.ignorePaths).toEqual(['target/server/pages/index.js']);
+});
+it('separates a generated Next type guard from its authored sibling', async () => {
+  await put('app/page.tsx', page);
+  await put('next.config.js', "module.exports={distDir:'target'}");
+  await put('tsconfig.json', { include: ['**/*.ts', 'target/types/**/*.ts'] });
+  await put(
+    'target/types/app/page.ts',
+    "// File: /project/app/page.tsx\nimport * as entry from '../../../app/page.js'\nimport type { ResolvingMetadata } from 'next/dist/lib/metadata/types/metadata-interface.js'\ntype TEntry = typeof import('../../../app/page.js')\ncheckFields<Diff<{},TEntry>>()\n",
+  );
+  await put('target/types/x.ts', "import 'authored';");
+  const result = await scan();
+  expect(result.config.ignorePaths).toEqual(['target/types/app/page.ts']);
+  expect(result.findings.missingDependencies).toEqual(['authored']);
+});

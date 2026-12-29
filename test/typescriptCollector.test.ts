@@ -1486,7 +1486,11 @@ describe('staged v2 Vue source isolation', () => {
       );
       await write(root, 'src/lib.ts', 'export {};');
       await write(root, 'next-env.d.ts', '/// <reference types="next" />');
-      await write(root, 'target/types/probe.ts', "import 'generated';");
+      await write(
+        root,
+        'target/types/app/page.ts',
+        "// File: /project/src/app/page.view.tsx\nimport * as entry from '../../../src/app/page.view.js'\nimport type { ResolvingMetadata } from 'next/dist/lib/metadata/types/metadata-interface.js'\ntype TEntry = typeof import('../../../src/app/page.view.js')\ncheckFields<Diff<{},TEntry>>()\n",
+      );
       const output = join(scratch, 'next-evidence.json');
       expect(await runCollector([root, '--output', output], 2)).toBe(0);
       const artifact = parseGraphEvidence(await readFile(output));
@@ -1619,6 +1623,47 @@ it.each([1, 2] as const)(
         expect(parseGraphEvidence(await readFile(output)).projects[0]?.files).toContain(
           'target/x.ts',
         );
+    });
+  },
+  30000,
+);
+
+it.each(['default', 'json'] as const)(
+  'keeps Next compiler inventory with %s includes',
+  async (mode) => {
+    await project(async (root, scratch) => {
+      await installCompiler(root);
+      await write(
+        root,
+        'package.json',
+        JSON.stringify({ scripts: { build: 'next build' }, dependencies: { next: '15.3.2' } }),
+      );
+      await write(root, 'next.config.js', "module.exports={distDir:'target'}");
+      await write(root, 'pages/index.ts', 'export default function Home(){return null;}');
+      const json = mode === 'json';
+      await write(
+        root,
+        'tsconfig.json',
+        JSON.stringify({
+          compilerOptions: { module: 'commonjs', resolveJsonModule: json },
+          include: json ? ['pages/**/*.ts', '**/*.json'] : undefined,
+        }),
+      );
+      const file = json ? 'target/x.json' : 'target/x.ts';
+      await write(root, file, json ? '{"value":1}' : "import 'authored';");
+      const output = join(scratch, 'next-evidence.json');
+      expect(await runCollector([root, '--output', output], 2)).toBe(0);
+      const context = await createScanContext(root, {
+        typescriptEvidencePath: output,
+        artifactVersion: 2,
+      });
+      expect(context.config.ignorePaths).toEqual([]);
+      if (!json)
+        expect(parseGraphEvidence(await readFile(output)).projects[0]?.files).toContain(file);
+      await appendFile(join(root, file), ' ');
+      await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+        'fingerprint changed',
+      );
     });
   },
   30000,

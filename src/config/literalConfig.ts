@@ -119,10 +119,15 @@ export function readLiteralConfig(
           let inline = false;
           if (nextTypescript && name === 'type') {
             const following = wordAt(cursor);
+            // "type as as" aliases the value type to as. A type-only
+            // import of as needs a further local name after the second as.
+            const alias =
+              following === 'as' ? readTrivia(source, cursor + 2, source.length).end : undefined;
             if (
               following &&
-              (following !== 'as' ||
-                wordAt(readTrivia(source, cursor + 2, source.length).end) === 'as')
+              (alias === undefined ||
+                (wordAt(alias) === 'as' &&
+                  wordAt(readTrivia(source, alias + 2, source.length).end)))
             ) {
               if (typeOnly) throw new InputError('invalid');
               inline = true;
