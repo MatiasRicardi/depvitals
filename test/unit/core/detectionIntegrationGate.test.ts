@@ -555,6 +555,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'detectors/nextProject.ts',
       'detectors/nextRuntime.ts',
       'detectors/typescriptConfig.ts',
+      'detectors/vueComponents.ts',
       'index.ts',
       'reporters/jsonReporter.ts',
       'reporters/terminalReporter.ts',
