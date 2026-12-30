@@ -205,10 +205,8 @@ const sourceSuffixes = [...suffixes, '.vue'];
 // Bundler and Node16 exhaust each target before moving to the next.
 const node10Passes = ['typescript', 'javascript'] as const;
 const combinedPass = ['all'] as const;
-function resolutionPasses(
-  config: ProjectAliases | undefined,
-): typeof node10Passes | typeof combinedPass {
-  return config?.mode === 'node10' ? node10Passes : combinedPass;
+function resolutionPasses(mode: string | undefined): typeof node10Passes | typeof combinedPass {
+  return mode === 'node' || mode === 'node10' ? node10Passes : combinedPass;
 }
 
 // Undefined means a miss. A blocked candidate stops fallback, including across
@@ -298,7 +296,7 @@ function resolveAlias(
   if (!mapped && !config.implicit) return fallback;
   const explicitExtension = config.mode === 'node16' && (esm || kind === 'dynamic-import');
   const targets = mapped ?? [specifier];
-  for (const pass of resolutionPasses(config)) {
+  for (const pass of resolutionPasses(config.mode)) {
     for (const target of targets) {
       const result = findSource(
         root,
@@ -324,6 +322,17 @@ export function projectImportResolver(
 ): (file: string, specifier: string, kind: ModuleSpecifierKind) => string | undefined {
   const config = projectAliases(project);
   const options = project.options;
+  // Relative imports use the project's lookup order even when its module
+  // combination is outside the supported paths/baseUrl matrix.
+  const resolution = options['moduleResolution'];
+  const moduleKind = options['module'];
+  const relativePasses = resolutionPasses(
+    typeof resolution === 'string'
+      ? resolution.toLowerCase()
+      : typeof moduleKind === 'string' && moduleKind.toLowerCase() === 'commonjs'
+        ? 'node10'
+        : undefined,
+  );
   return (file, specifier, kind) => {
     if (options['noResolve'] === true || kind === 'jsdoc-import' || kind === 'require') return;
     const esm = esmSource(file, manifest);
@@ -339,7 +348,7 @@ export function projectImportResolver(
     )
       return;
     const explicitExtension = config?.mode === 'node16' && (esm || kind === 'dynamic-import');
-    for (const pass of resolutionPasses(config)) {
+    for (const pass of relativePasses) {
       const hit = findSource(
         manifest.root,
         files,

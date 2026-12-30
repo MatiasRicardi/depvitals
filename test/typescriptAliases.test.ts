@@ -331,6 +331,7 @@ it('shares agreeing contexts and declines transform and alias inference on confl
 it.each([
   { module: 'nodenext' },
   { module: 'esnext', moduleResolution: 'node' },
+  { module: 'es2022', moduleResolution: 'node' },
   { ...bundler, moduleSuffixes: ['.native'] },
   { ...bundler, paths: { '**': ['src/*'] } },
 ])('does not guess lookup for unsupported options %j', async (extra) => {

@@ -458,6 +458,9 @@ it.each(['ui', '@ui/kit/app'])(
 
 it.each([
   ['CommonJS', 'node10', '@ui/theme'],
+  ['ES2022', 'node', '@ui/theme'],
+  ['ESNext', 'node', '@ui/theme'],
+  ['ESNext', 'Node10', '@ui/theme'],
   ['ESNext', 'bundler', 'bootstrap'],
   ['Node16', 'node16', 'bootstrap'],
 ] as const)(
@@ -484,7 +487,7 @@ it.each([
       await put('src/' + name + '.css', '@import "' + pkg + '/site.css";');
     }
     expect(await facts()).toMatchObject([{ owner }]);
-    if (moduleResolution === 'node10') {
+    if (owner === '@ui/theme') {
       expect((await scan()).findings.unusedDependencies).toContain('bootstrap');
       await rm(join(root, 'src/bridge/index.ts'));
       expect(await facts()).toMatchObject([{ owner: 'bootstrap' }]);
