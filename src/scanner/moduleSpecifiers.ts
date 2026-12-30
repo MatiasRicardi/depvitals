@@ -5163,6 +5163,23 @@ function handleRequire(
 // Follow module-level declarators across commas, skipping calls, nested
 // initializers and type members. Reuse the binding walker for patterns.
 export function hasModuleVariable(tokens: readonly Token[], name: string, source: string): boolean {
+  return moduleVariableMatches(tokens, source, (variable) => variable === name);
+}
+
+export function moduleVariables(tokens: readonly Token[], source: string): Set<string> {
+  const names = new Set<string>();
+  moduleVariableMatches(tokens, source, (name) => {
+    names.add(name);
+    return false;
+  });
+  return names;
+}
+
+function moduleVariableMatches(
+  tokens: readonly Token[],
+  source: string,
+  matches: (name: string) => boolean,
+): boolean {
   const bounds = new Map<number, number | null>();
   const delimiters = indexClosingDelimiters(tokens);
   const close = (index: number): number | undefined => delimiters.get(index);
@@ -5202,7 +5219,7 @@ export function hasModuleVariable(tokens: readonly Token[], name: string, source
     }
     const start = i + 1;
     const end = close(start) ?? start;
-    if (bindingMatches(tokens, start, end + 1, close, (t) => t.value === name)) return true;
+    if (bindingMatches(tokens, start, end + 1, close, (t) => matches(t.value))) return true;
     i = end;
   }
   return false;
@@ -5314,7 +5331,7 @@ function bindingElementEnd(
 }
 
 /** Index balanced delimiters once, lazily, so nested option calls do not rescan suffixes. */
-function indexClosingDelimiters(tokens: readonly Token[]): ReadonlyMap<number, number> {
+export function indexClosingDelimiters(tokens: readonly Token[]): ReadonlyMap<number, number> {
   const closing = new Map<number, number>();
   const stack: number[] = [];
 

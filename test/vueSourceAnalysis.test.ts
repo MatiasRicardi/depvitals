@@ -379,3 +379,26 @@ it.each([
     },
   );
 });
+
+it('keeps template occurrences separate from package findings and source counts', async () => {
+  await project(
+    {
+      'package.json': '{"dependencies":{"element-plus":"1","vue":"3","shown":"1"}}',
+      'Only.vue': '<template><ElButton v-focus>{{ ref(1) }}</ElButton></template>',
+      'App.vue':
+        '<template><el-button @click="useRouter()"/></template><script setup>import "shown";</script>',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings).toEqual({
+        unusedDependencies: ['element-plus', 'vue'],
+        unusedDevDependencies: [],
+        missingDependencies: [],
+      });
+      expect(report.diagnostics?.sourceFilesScanned).toBe(1);
+      expect(report.packages.find((item) => item.name === 'shown')?.evidence).toMatchObject([
+        { file: 'App.vue', reference: 'import' },
+      ]);
+    },
+  );
+});
