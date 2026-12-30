@@ -289,7 +289,7 @@ Leading block comments can switch between `@jsxRuntime classic` and `@jsxRuntime
 
 In a Vite application, a literal call to the default import of `@vitejs/plugin-react` or `@vitejs/plugin-react-swc` in the root configuration's `plugins` array can also prove automatic runtime use in root-owned `.jsx` and `.tsx` files. The evidence points to the call or its literal `jsxImportSource`. Importing the plugin alone contributes only ordinary source evidence. The React plugin also supports `jsxRuntime` set to `automatic` or `classic`.
 
-The scanner checks one `vite.config.js`, `.mjs`, `.ts` or `.mts` file without executing it. Dynamic plugin lists, competing JSX plugins, custom roots, explicit esbuild settings and other plugin options disable this Vite inference. The React plugin can inherit the project's import source. SWC defaults to `react` even when the project specifies a different provider. Conflicting import sources need a per-file override to identify the provider. A competing Vue JSX plugin remains available for compiler-backed Vue TSX analysis.
+The scanner checks one `vite.config.js`, `.mjs`, `.ts` or `.mts` file without executing it. Dynamic plugin lists, competing JSX plugins, custom roots, explicit esbuild settings and other plugin options disable this Vite inference. The React plugin can inherit the project's import source. SWC defaults to `react` even when the project specifies a different provider. Conflicting import sources need a per-file override to identify the provider. A competing Vue JSX plugin remains available for Vue SFC analysis.
 
 ### Angular CLI builder usage
 
@@ -329,7 +329,7 @@ The default `.next` exclusion remains in effect. With a direct command and a ver
 
 ### Other source syntax
 
-Lowercase `.vue` components contribute source evidence from top-level inline `<script>` and `<script setup>` blocks with absent, `js` or `ts` language. Each component with an eligible nonempty block counts once. Evidence locations refer to the original component text. Inline JSX and TSX in Vue components are outside the supported syntax. More than one top-level `<template>` block causes an operational error.
+Lowercase `.vue` components contribute source evidence from eligible top-level scripts. Each component with an eligible nonempty inline script or a literal package script source counts once. Evidence locations refer to the original component text. More than one top-level `<template>` block causes an operational error.
 
 Literal `require` and dynamic `import` calls accept an optional trailing comma. Dynamic imports also accept a literal specifier followed by balanced object-literal options, for example `import('package', { with: { type: 'json' } })`, including legacy `assert` objects, quoted keys, nested objects, trivia and an optional comma after the options. Option values are not evaluated or used as package hints, and recognizing the specifier does not validate runtime attributes or module exports. Non-object options (variables, calls or arrays), wrapped/continued object expressions and additional arguments remain unsupported for the outer import. Independently supported imports/requires inside their expressions are still scanned. `require` remains limited to one literal argument.
 
@@ -361,11 +361,23 @@ and runtime alias setup are outside this rule.
 
 ### Vue single-file components
 
-DepVitals reads top-level inline `<script>` and `<script setup>` blocks with absent, `js` or
-`ts` language. A pair of eligible nonempty blocks must use matching language attributes.
-External `src` blocks contribute no direct evidence. Standalone files are scanned through
-ordinary discovery. Templates, custom blocks and unsupported script languages supply
-no dependency evidence. In 0.8.5, root-owned Vue style blocks with content or an external
+DepVitals reads inline `<script>` and `<script setup>` blocks with absent, `js` or
+`ts` language. A pair of nonempty blocks must use matching language attributes.
+For root-owned components, a direct call to the imported `@vitejs/plugin-vue-jsx`
+in the selected Vite plugins array enables `jsx` and `tsx`. Custom roots and
+custom include or exclude filters are outside this rule. In compiler mode,
+the component must belong to a selected TypeScript project for this extension.
+Only TypeScript and TSX script bodies provide virtual compiler spans.
+
+A quoted package request such as `<script src="@demo/widget/main.js"/>` records
+a direct `vue-script-src` reference at the opening quote. An undeclared package
+can produce a missing dependency. Relative targets follow ordinary file
+discovery and count once even if several components reference them. The scanner
+does not follow symlinks or resolve remote URLs, queries, fragments or escapes.
+Combining a supported script source with inline code or setup is an error.
+
+Templates, custom blocks and unsupported script languages supply no dependency
+evidence. Root-owned Vue style blocks with content or an external
 source can credit a declared preprocessor when Vite is declared. Literal stylesheet
 imports also count, except for raw and URL requests. SCSS and Sass select a single
 declared `sass` or `sass-embedded` implementation. Less selects `less` and Stylus

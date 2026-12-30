@@ -1534,12 +1534,24 @@ describe('staged v2 Vue source isolation', () => {
         'src/Only.vue',
         '<script lang="tsx">import "plain"; import "missing-vue-import"; const el=<div/>;</script>',
       );
+      await write(
+        root,
+        'src/Badge.vue',
+        '<script lang="jsx">export default () => <b>{import("missing-badge")}</b></script>',
+      );
+      await write(root, 'src/External.vue', '<script lang="ts" src="missing-external"/>');
       const { text } = await collectGraphEvidence(root);
       const context = await createScanContext(root, {
         memory: Buffer.from(text),
         artifactVersion: 2,
       });
       const analysis = await analyzeProjectDetailed(context);
+      expect(parseGraphEvidence(Buffer.from(text)).spans.map((span) => span.file)).toEqual([
+        'src/Only.vue',
+      ]);
+      expect(analysis.findings.missingDependencies).toEqual(
+        expect.arrayContaining(['missing-badge', 'missing-external']),
+      );
       expect(analysis.findings.unusedDependencies).not.toContain('plain');
       expect(analysis.findings.missingDependencies).toContain('missing-vue-import');
       expect(analysis.packages.find((pkg) => pkg.name === 'plain')?.evidence).toMatchObject([

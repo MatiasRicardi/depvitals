@@ -55,6 +55,7 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import { vueJsxEnabled } from '../config/frameworkInputs.js';
 import { AngularAssets } from '../detectors/angularAssets.js';
 import { angularBuilderEvidence, eligibleAngularTargets } from '../config/angularTargets.js';
 import { nextRoutes } from '../detectors/nextProject.js';
@@ -456,20 +457,22 @@ async function collectUsage(
   let angular: FrameworkEvidence[] = [];
   let assets: AngularAssets | undefined;
   let resolveSource: ReturnType<typeof createTypeScriptSourceResolver> | undefined;
+  const vueJsx =
+    inputs && typescriptEvidence?.artifact.artifactVersion !== 1 && vueJsxEnabled(inputs);
+  // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
+  const vueOwnership = new Map([[manifest.root, true]]);
+  async function ownsComponent(directory: string): Promise<boolean> {
+    const known = vueOwnership.get(directory);
+    if (known !== undefined) return known;
+    const boundary = await lstat(join(directory, 'package.json')).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    const owned = !boundary && (await ownsComponent(dirname(directory)));
+    vueOwnership.set(directory, owned);
+    return owned;
+  }
   if (graph?.projects.length) {
-    // Vue eligibility is checked later. Only inspect manifest presence for alias ownership.
-    const vueOwnership = new Map([[manifest.root, true]]);
-    async function ownsComponent(directory: string): Promise<boolean> {
-      const known = vueOwnership.get(directory);
-      if (known !== undefined) return known;
-      const boundary = await lstat(join(directory, 'package.json')).catch((error: unknown) => {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
-        throw error;
-      });
-      const owned = !boundary && (await ownsComponent(dirname(directory)));
-      vueOwnership.set(directory, owned);
-      return owned;
-    }
     const inventory = new Map<string, boolean>();
     for (const file of sourceFiles) {
       if (!isSupportedFile(file)) continue;
@@ -486,14 +489,6 @@ async function collectUsage(
     resolveSource = createTypeScriptSourceResolver(graph, manifest, inventory);
   }
 
-  const tsxComponents =
-    typescriptEvidence?.artifact.artifactVersion === 2
-      ? new Set(
-          typescriptEvidence.artifact.spans
-            .filter((span) => span.language === 'tsx')
-            .map((span) => span.file),
-        )
-      : undefined;
   let sourceFilesScanned = 0;
   let nestedPackageSourceFiles = 0;
   for (const file of sourceFiles) {
@@ -532,7 +527,12 @@ async function collectUsage(
       file,
       nodeScope?.packageType,
       isVue,
-      tsxComponents?.has(relativeFile) ?? false,
+      !!(
+        isVue &&
+        vueJsx &&
+        (await ownsComponent(directory)) &&
+        (!typescriptEvidence || resolveSource?.(relativeFile).selected)
+      ),
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
       component
@@ -548,6 +548,7 @@ async function collectUsage(
         : undefined,
     );
     for (const item of occurrences ?? []) {
+      if (item.reference === 'vue-script-src') continue;
       const path = item.specifier.split(/[?#]/u, 1)[0] ?? '';
       const lang = /\.(scss|sass|less|stylus|styl)$/u.exec(path)?.[1];
       if (
@@ -631,7 +632,7 @@ async function collectUsage(
         add(classified.packageName, {
           kind: 'source',
           file: relativeFile,
-          reference: occurrence.kind,
+          reference: occurrence.reference ?? occurrence.kind,
           specifier,
           position: occurrence.position,
         });
@@ -844,16 +845,21 @@ async function readContents(file: string, binary = false): Promise<string | Buff
     );
   }
 }
+// External SFC scripts resolve like imports, but have their own report reference.
+type SourceOccurrence = PositionedModuleSpecifierOccurrence & {
+  readonly reference?: 'vue-script-src';
+};
+
 async function readAndExtract(
   file: string,
   packageType: string | undefined,
   isVue: boolean,
-  vueTsx: boolean,
+  vueJsx: boolean,
   verifySource?: (bytes: Buffer) => void,
   onStyle?: (language: string, index: number) => void,
   inspectTokens?: (tokens: readonly Token[], source: string, openings: readonly number[]) => void,
   inspectJsx?: (source: string, offsets: readonly number[]) => void,
-): Promise<readonly PositionedModuleSpecifierOccurrence[] | undefined> {
+): Promise<readonly SourceOccurrence[] | undefined> {
   const contents = await readContents(file, verifySource !== undefined);
   if (typeof contents !== 'string') verifySource?.(contents);
   const source = typeof contents === 'string' ? contents : contents.toString('utf8');
@@ -890,7 +896,7 @@ async function readAndExtract(
   }
 
   try {
-    if (isVue) return collectVueModuleSpecifiers(source, vueTsx, onStyle);
+    if (isVue) return collectVueModuleSpecifiers(source, vueJsx, onStyle);
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
       ...(inspectJsx ? { inspectJsx } : {}),
@@ -913,18 +919,35 @@ async function readAndExtract(
  */
 function collectVueModuleSpecifiers(
   source: string,
-  vueTsx: boolean,
+  vueJsx: boolean,
   onStyle?: (language: string, index: number) => void,
-): readonly PositionedModuleSpecifierOccurrence[] | undefined {
-  const spans = collectVueScriptSpans(source, onStyle, vueTsx);
-  if (spans.length === 0) return undefined;
+): readonly SourceOccurrence[] | undefined {
+  const external: SourceOccurrence[] = [];
+  const spans = collectVueScriptSpans(source, onStyle, vueJsx, (specifier, quote) => {
+    // Only literal npm selectors have package meaning. Relative files stay
+    // under ordinary discovery, with its ignore, symlink and ownership checks.
+    if (
+      !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.@+-]+)*$/u.test(specifier) ||
+      specifier.split('/').some((part) => part === '.' || part === '..' || part === 'node_modules')
+    )
+      return;
+    const pkg = classifyPackageSpecifier(specifier);
+    if (pkg.kind !== 'external' || !isExactPackageRoot(pkg.packageName)) return;
+    external.push({
+      kind: 'import',
+      reference: 'vue-script-src',
+      specifier,
+      position: createSourcePositioner(source)(quote),
+    });
+  });
+  if (spans.length === 0) return external.length ? external : undefined;
 
   const positionAt = createSourcePositioner(source);
   return spans.flatMap(({ start, end, language }) =>
     collectModuleSpecifiers(source.slice(start, end), {
       module: true,
       typescript: language === 'ts' || language === 'tsx',
-      jsx: language === 'tsx',
+      jsx: language === 'jsx' || language === 'tsx',
     }).map((occurrence) => ({
       ...occurrence,
       position: positionAt(start + occurrence.position.offset),
