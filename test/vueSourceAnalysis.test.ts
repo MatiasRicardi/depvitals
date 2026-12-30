@@ -215,3 +215,167 @@ describe('Vue source analysis through the compiled CLI', () => {
     );
   });
 });
+
+const vuePlugin =
+  "import transform from '@vitejs/plugin-vue-jsx'; export default {plugins:[transform()]};";
+
+it('maps active JSX and paired TSX to original SFC positions and keeps styles and PrimeVue', async () => {
+  const source =
+    '\uFEFF<!-- 🍃 -->\r\n<script lang="tsx">import type {T} from "types-pkg"; export default {};</script>\r\n' +
+    '<script setup lang="tsx">/* 🍃 */ const el:T=<div>import "text-only"{import("lazy-pkg")}</div>; import "primevue/chart"; import "theme/base.scss";</script>' +
+    '<style lang="less" src="./local.less"/>';
+  await project(
+    {
+      'package.json': JSON.stringify({
+        dependencies: { 'types-pkg': '1', primevue: '3.25.0', 'chart.js': '1', theme: '1' },
+        devDependencies: { vite: '6', sass: '1', less: '1', '@vitejs/plugin-vue-jsx': '4' },
+      }),
+      'vite.config.ts': vuePlugin,
+      'src/View.vue': source,
+      'Badge.vue':
+        '<script lang="jsx">export default () => <span title="fake">{import("badge")}</span></script>',
+      'child/package.json': '{}',
+      'child/Ignored.vue': '<script lang="jsx">import "nested-jsx"</script>',
+      'child/Normal.vue': '<script>import "nested-js"</script>',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings.missingDependencies).toEqual(['badge', 'lazy-pkg', 'nested-js']);
+      expect(report.findings.unusedDependencies).toEqual([]);
+      expect(report.findings.unusedDevDependencies).not.toContain('less');
+      expect(report.findings.unusedDevDependencies).not.toContain('sass');
+      expect(report.diagnostics).toMatchObject({
+        sourceFilesScanned: 4,
+        nestedPackageSourceFiles: 1,
+      });
+      const fact = report.packages.find((pkg) => pkg.name === 'lazy-pkg');
+      const offset = source.indexOf('"lazy-pkg"');
+      expect(fact?.evidence).toEqual([
+        {
+          kind: 'source',
+          reference: 'dynamic-import',
+          file: 'src/View.vue',
+          specifier: 'lazy-pkg',
+          position: { offset, line: 3, column: offset - source.lastIndexOf('\n') },
+        },
+      ]);
+      expect(json(root, 1, ['--typescript', 'off', '--explain', 'lazy-pkg']).packages).toEqual([
+        fact,
+      ]);
+    },
+  );
+});
+
+it('reports external package scripts once at the original opening quote and respects ordinary local discovery', async () => {
+  const source =
+    "\uFEFF<!-- 😺 -->\r\n<script data-x='😺' src = '@demo/widget/main.js' lang='ts' />";
+  await project(
+    {
+      'package.json': '{"dependencies":{"@demo/widget":"1","direct":"1"}}',
+      'View.vue': source,
+      'nested/package.json': '{}',
+      'nested/Remote.vue': '<script src="absent-pkg"></script>',
+      'Local.vue': '<script src="./external.ts"></script>',
+      'Other.vue': '<script src="./external.ts"/>',
+      'external.ts': 'import "direct";',
+      'Ignored.vue': '<script src="./ignored.ts"/>',
+      'ignored.ts': 'import "excluded";',
+      'Linked.vue': '<script src="./linked/external.ts"/>',
+      'depvitals.config.json': '{"ignorePaths":["ignored.ts"]}',
+    },
+    async (root, scratch) => {
+      await mkdir(join(scratch, 'outside'));
+      await writeFile(join(scratch, 'outside/external.ts'), 'import "outside";');
+      await symlink(join(scratch, 'outside'), join(root, 'linked'), 'junction');
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings).toEqual({
+        unusedDependencies: [],
+        unusedDevDependencies: [],
+        missingDependencies: ['absent-pkg'],
+      });
+      expect(report.diagnostics).toMatchObject({
+        sourceFilesScanned: 3,
+        nestedPackageSourceFiles: 1,
+      });
+      const offset = source.indexOf("'@demo");
+      const fact = report.packages.find((pkg) => pkg.name === '@demo/widget');
+      expect(fact?.evidence).toEqual([
+        {
+          kind: 'source',
+          reference: 'vue-script-src',
+          file: 'View.vue',
+          specifier: '@demo/widget/main.js',
+          position: { offset, line: 2, column: offset - source.indexOf('\n') },
+        },
+      ]);
+      expect(json(root, 0, ['--typescript', 'off', '--explain', '@demo/widget']).packages).toEqual([
+        fact,
+      ]);
+      expect(report.packages.find((pkg) => pkg.name === 'direct')?.evidence).toMatchObject([
+        { file: 'external.ts', reference: 'import' },
+      ]);
+    },
+  );
+});
+
+it('does not invent external script dependencies for unsupported requests', async () => {
+  const requests = [
+    'https://cdn.example/a',
+    'file:x',
+    'node:fs',
+    'pkg/x?raw',
+    'pkg/x#id',
+    'pkg/../out',
+    'pkg/./x',
+    'pkg//x',
+    'pkg/',
+    'pkg/%2e',
+    'pkg/with space',
+    'pkg\\x',
+    '@/x',
+    '~/x',
+    'pkg&#47;x',
+    '/absolute.js',
+    '../outside',
+    'fs',
+    'node_modules/pkg',
+    '@scope',
+  ];
+  await project(
+    {
+      ...Object.fromEntries(
+        requests.map((src, i) => [String(i) + '.vue', '<script src="' + src + '"/>']),
+      ),
+      'Unquoted.vue': '<script src=bare></script>',
+      'Dynamic.vue': '<script :src="dynamic"/>',
+      'Coffee.vue': '<script lang="coffee" src="unsupported"/>',
+      'Root.vue': '<script>export default {}</script>',
+    },
+    (root) => {
+      const report = json(root, 0, ['--typescript', 'off', '--diagnostics']);
+      expect(report.packages).toEqual([]);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(1);
+    },
+  );
+});
+
+it.each([
+  vuePlugin.replace('transform()', "transform({exclude:'**/*.vue'})"),
+  vuePlugin.replace('transform()', "transform({include:'**/*.jsx'})"),
+  vuePlugin.replace('plugins:', "root:'other',plugins:"),
+  vuePlugin.replace('transform()', 'other()'),
+  vuePlugin.replace('transform()', 'transform(),transform()'),
+])('requires an active unrestricted Vue JSX plugin: %s', async (config) => {
+  await project(
+    {
+      'vite.config.js': config,
+      'View.vue': '<script lang="jsx">import "inert";</script>',
+      'Card.vue': '<script lang="tsx">import "inert"</script>',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings.missingDependencies).toEqual(['@vitejs/plugin-vue-jsx']);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(1);
+    },
+  );
+});

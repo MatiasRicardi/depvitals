@@ -401,7 +401,12 @@ function verifyProvenance(report) {
       if (
         e.kind === 'source' &&
         e.reference === 'vue-script-src' &&
-        (!e.file.endsWith('.vue') || packageRoot(e.specifier) !== pkg.name)
+        (!e.file.endsWith('.vue') ||
+          packageRoot(e.specifier) !== pkg.name ||
+          pkg.name.length > 214 ||
+          !/^(?:[a-zA-Z0-9][\w.-]*|@[a-zA-Z0-9][\w.-]*\/[\w-][\w.-]*)(?:\/[\w.@+-]+)*$/u.test(
+            e.specifier,
+          ))
       )
         throw new Error('Invalid Vue script source.');
       if (e.kind !== 'framework') continue;

@@ -176,6 +176,8 @@ describe('standalone v5 verifier', () => {
     ['scan-clean', '/compilerOptions/jsx', '/compilerOptions/~2'],
     ['scan-clean', 'src/App.tsx', 'node_modules/App.tsx'],
     ['scan-clean', '"vue-script-src"', '"vue-script-src-invalid"'],
+    ['scan-clean', '"specifier": "widget"', '"specifier": "widget/%2e%2e/main"'],
+    ['scan-clean', '"specifier": "widget"', '"specifier": "widget/a&amp;b"'],
     ['typescript-zero', '"artifactVersion": 2', '"artifactVersion": 1'],
     ['typescript-zero', '"mode": "typescript"', '"mode": "static"'],
     ['typescript-zero', '5.9.3', '5.9.4'],

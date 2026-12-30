@@ -1,7 +1,7 @@
 /** A half-open range in the original SFC string, measured in UTF-16 code units. */
 export type VueScriptSpan = {
   readonly kind: 'normal' | 'setup';
-  readonly language: 'js' | 'ts' | 'tsx';
+  readonly language: 'js' | 'ts' | 'jsx' | 'tsx';
   readonly start: number;
   readonly end: number;
 };
@@ -24,6 +24,7 @@ type Tag = {
   readonly closing: boolean;
   readonly selfClosing: boolean;
   readonly attributes: ReadonlyMap<string, string | true>;
+  readonly srcQuote: number | undefined;
   readonly repeatedScriptAttribute: boolean;
   readonly hasSupportedLanguage: boolean;
 };
@@ -91,7 +92,7 @@ function decodeAttributeToken(value: string): string {
   );
 }
 
-function readTag(source: string, offset: number, tsx = false): Tag | undefined {
+function readTag(source: string, offset: number, jsx = false): Tag | undefined {
   const closing = source[offset + 1] === '/';
   const nameStart = offset + (closing ? 2 : 1);
   if (!letter.test(source[nameStart] ?? '')) return undefined;
@@ -102,6 +103,7 @@ function readTag(source: string, offset: number, tsx = false): Tag | undefined {
   }
   const name = source.slice(nameStart, cursor);
   const attributes = new Map<string, string | true>();
+  let srcQuote: number | undefined;
   let repeatedScriptAttribute = false;
   let hasSupportedLanguage = false;
   const dynamicDirective = /(?:[:@#.]|v-[\w-]+:)\[/uy;
@@ -117,6 +119,7 @@ function readTag(source: string, offset: number, tsx = false): Tag | undefined {
         closing,
         selfClosing,
         attributes,
+        srcQuote,
         repeatedScriptAttribute,
         hasSupportedLanguage,
       };
@@ -138,6 +141,7 @@ function readTag(source: string, offset: number, tsx = false): Tag | undefined {
       cursor = skipSpace(source, cursor + 1);
       const quote = source[cursor];
       if (quote === '"' || quote === "'") {
+        if (attribute === 'src') srcQuote = cursor;
         const end = source.indexOf(quote, cursor + 1);
         if (end === -1) break;
         value = source.slice(cursor + 1, end);
@@ -157,7 +161,8 @@ function readTag(source: string, offset: number, tsx = false): Tag | undefined {
     }
     if (attribute === 'lang' && typeof value === 'string') {
       value = decodeAttributeToken(value);
-      if (value === 'js' || value === 'ts' || (tsx && value === 'tsx')) hasSupportedLanguage = true;
+      if (value === 'js' || value === 'ts' || (jsx && (value === 'jsx' || value === 'tsx')))
+        hasSupportedLanguage = true;
     }
     if (scriptAttributes.has(attribute) && attributes.has(attribute))
       repeatedScriptAttribute = true;
@@ -357,14 +362,17 @@ function skipTemplate(source: string, open: Tag): number {
   throw new VueScriptError('Unterminated Vue <template> block', open.offset);
 }
 
-function isSupported(language: ScriptBlock['language'], tsx: boolean): boolean {
+function isSupported(language: ScriptBlock['language'], jsx: boolean): boolean {
   return (
-    language === undefined || language === 'js' || language === 'ts' || (tsx && language === 'tsx')
+    language === undefined ||
+    language === 'js' ||
+    language === 'ts' ||
+    (jsx && (language === 'jsx' || language === 'tsx'))
   );
 }
 
-function scriptSpans(blocks: readonly ScriptBlock[], tsx: boolean): readonly VueScriptSpan[] {
-  const eligible = blocks.filter((block) => !block.external && isSupported(block.language, tsx));
+function scriptSpans(blocks: readonly ScriptBlock[], jsx: boolean): readonly VueScriptSpan[] {
+  const eligible = blocks.filter((block) => isSupported(block.language, jsx));
   for (const block of eligible) {
     for (const other of blocks) {
       if (other === block) continue;
@@ -374,10 +382,7 @@ function scriptSpans(blocks: readonly ScriptBlock[], tsx: boolean): readonly Vue
           Math.max(block.offset, other.offset),
         );
       }
-      if (
-        (!other.external && block.language !== other.language) ||
-        (other.external && block.kind === 'setup')
-      ) {
+      if (block.external || other.external || block.language !== other.language) {
         throw new VueScriptError(
           'Incompatible Vue script pair',
           Math.max(block.offset, other.offset),
@@ -385,20 +390,24 @@ function scriptSpans(blocks: readonly ScriptBlock[], tsx: boolean): readonly Vue
       }
     }
   }
-  return eligible.map(({ kind, language, start, end }) => ({
-    kind,
-    language: language === 'tsx' ? 'tsx' : language === 'ts' ? 'ts' : 'js',
-    start,
-    end,
-  }));
+  return eligible
+    .filter((block) => !block.external)
+    .map(({ kind, language, start, end }) => ({
+      kind,
+      language: language === 'tsx' || language === 'jsx' || language === 'ts' ? language : 'js',
+      start,
+      end,
+    }));
 }
 
 /** Locate supported inline scripts. Script bodies and inert regions are never interpreted here. */
 export function collectVueScriptSpans(
   source: string,
   onStyle?: (language: string, index: number) => void,
-  tsx = false,
+  jsx = false,
+  onExternal?: (specifier: string, quote: number) => void,
 ): readonly VueScriptSpan[] {
+  let request: { specifier: string; quote: number } | undefined;
   const blocks: ScriptBlock[] = [];
   let hasTemplate = false;
   let styleIndex = 0;
@@ -414,7 +423,7 @@ export function collectVueScriptSpans(
       boundaries.lastIndex = markupEnd;
       continue;
     }
-    const tag = readTag(source, cursor, tsx);
+    const tag = readTag(source, cursor, jsx);
     if (tag === undefined) continue;
     if (tag.closing) throw new VueScriptError('Unexpected Vue closing tag', tag.offset);
     boundaries.lastIndex = tag.end;
@@ -447,13 +456,22 @@ export function collectVueScriptSpans(
     const language = tag.attributes.get('lang');
     const external = tag.attributes.has('src');
     if (!external && source.slice(tag.end, end).trim() === '') continue;
-    if (tag.repeatedScriptAttribute && (isSupported(language, tsx) || tag.hasSupportedLanguage)) {
+    if (tag.repeatedScriptAttribute && (isSupported(language, jsx) || tag.hasSupportedLanguage)) {
       throw new VueScriptError('Ambiguous Vue script attribute', tag.offset);
     }
-    if (kind === 'setup' && external && isSupported(language, tsx)) {
+    if (kind === 'setup' && external && isSupported(language, jsx)) {
       throw new VueScriptError('Vue script setup cannot use src', tag.offset);
+    }
+    if (external && isSupported(language, jsx)) {
+      if (source.slice(tag.end, end).trim())
+        throw new VueScriptError('Vue script src cannot have inline content', tag.offset);
+      const specifier = tag.attributes.get('src');
+      if (typeof specifier === 'string' && tag.srcQuote !== undefined)
+        request = { specifier, quote: tag.srcQuote };
     }
     blocks.push({ kind, language, external, offset: tag.offset, start: tag.end, end });
   }
-  return scriptSpans(blocks, tsx);
+  const spans = scriptSpans(blocks, jsx);
+  if (request) onExternal?.(request.specifier, request.quote);
+  return spans;
 }

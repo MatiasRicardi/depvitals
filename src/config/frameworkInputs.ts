@@ -39,6 +39,20 @@ export type FrameworkInputs = {
   readonly skipped: readonly Skipped[];
 };
 
+// Custom roots and filters change which Vue subrequests Vite transforms.
+// A literal call in another option (or a package declaration) is not a plugin.
+export function vueJsxEnabled(inputs: FrameworkInputs): boolean {
+  const vite = inputs.selected.find((input) => input.family === 'vite');
+  if (!vite || 'root' in vite.document) return false;
+  return vite.calls.some(
+    (call) =>
+      call.specifier === '@vitejs/plugin-vue-jsx' &&
+      /^\/plugins\/\d+$/u.test(call.pointer) &&
+      !('include' in call.options) &&
+      !('exclude' in call.options),
+  );
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InputError('invalid');
   return value as Record<string, unknown>;
