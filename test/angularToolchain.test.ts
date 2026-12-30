@@ -233,12 +233,23 @@ it.each([
   await workspace({ build: { builder, options: { ...options, outputPath } } });
   expect((await scan()).findings.missingDependencies).toEqual(['actual']);
 });
-it('preserves compiler-selected sources under wildcard paths', async () => {
-  await put('release/actual.ts', "import 'actual';");
-  await put('app.json', { include: ['**/*.ts'] });
-  await workspace({ build: { builder, options: { ...options, outputPath: 'release' } } });
-  expect((await scan()).findings.missingDependencies).toEqual(['actual']);
-});
+it.each([
+  { config: {}, selected: true },
+  { config: { include: ['**/*.ts'] }, selected: true },
+  { config: { exclude: ['release'] }, selected: false },
+  { config: { files: ['src/main.ts'] }, selected: false },
+])(
+  'checks output files against TypeScript membership for $config',
+  async ({ config, selected }) => {
+    await put('release/helper.ts', "import 'rxjs'; import 'actual';");
+    await put('app.json', config);
+    await workspace({ build: { builder, options: { ...options, outputPath: 'release' } } });
+    const result = await scan();
+    expect(result.config.ignorePaths).toEqual(selected ? [] : ['release']);
+    expect(result.findings.missingDependencies).toEqual(selected ? ['actual'] : []);
+    expect(result.findings.unusedDependencies).toEqual(selected ? ['tslib'] : ['rxjs', 'tslib']);
+  },
+);
 it('ignores a cache namesake without a verified workspace', async () => {
   await put('.angular/cache/actual.js', "import 'actual';");
   expect((await scan()).findings.missingDependencies).toEqual(['actual']);

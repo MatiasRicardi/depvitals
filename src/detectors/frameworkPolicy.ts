@@ -84,11 +84,11 @@ async function separateTree(
       const child = dir + '/' + entry.name;
       if (matchesIgnoredPath(child, ignore)) continue;
       if (entry.isDirectory() && !excluded.has(entry.name)) pending.push(child);
-      // A wildcard with no fixed prefix can still select authored sources.
+      // TypeScript can select authored sources through an implicit include.
       if (
         entry.isFile() &&
         isSupportedFile(child) &&
-        graph.projects.some((project) => project.include?.length && membership(project, child))
+        graph.projects.some((project) => membership(project, child))
       )
         return true;
     }
