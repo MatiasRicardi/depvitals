@@ -147,6 +147,7 @@ const REQUIRED_FILES = [
   'package/dist/config/typescriptGraph.js',
   'package/dist/config/typescriptMembership.js',
   'package/dist/detectors/angularAssets.js',
+  'package/dist/detectors/frameworkPolicy.js',
   'package/dist/detectors/jsxRuntime.js',
   'package/dist/detectors/nextProject.js',
   'package/dist/detectors/nextRuntime.js',

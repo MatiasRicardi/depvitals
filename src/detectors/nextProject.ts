@@ -25,7 +25,7 @@ export function nextRoutes(
   return new NextRoutes(manifest.scripts, config?.pageExtensions);
 }
 
-function overlaps(output: string, path: string): boolean {
+export function overlaps(output: string, path: string): boolean {
   const local = posix.normalize(path).replace(/\/$/u, '');
   // Export targets may substitute multiple path segments for '*'. Only
   // the portion before the first wildcard constrains the directory.
@@ -42,10 +42,11 @@ function overlaps(output: string, path: string): boolean {
   );
 }
 
-function protectedOutput(
+export function protectedOutput(
   output: string,
   raw: ProjectManifestData['raw'],
   graph: TypeScriptGraph,
+  framework: 'next' | 'angular',
 ): boolean {
   const parts = output.split('/');
   if (
@@ -86,7 +87,12 @@ function protectedOutput(
     );
     for (const pattern of project.include ?? []) {
       const prefix = pattern.split(/[*?]/u)[0] ?? '';
-      if (prefix && overlaps(output, prefix) && !prefix.startsWith(output + '/types/')) return true;
+      if (
+        prefix &&
+        overlaps(output, prefix) &&
+        (framework !== 'next' || !prefix.startsWith(output + '/types/'))
+      )
+        return true;
     }
     const aliases = project.options['paths'];
     if (aliases && typeof aliases === 'object') {
@@ -227,7 +233,7 @@ export async function nextPolicy(
   if (
     typeof output !== 'string' ||
     matchesIgnoredPath(output, policy.ignorePaths) ||
-    protectedOutput(output, raw, graph)
+    protectedOutput(output, raw, graph, 'next')
   )
     return policy;
   const routes = nextRoutes(manifest, inputs);

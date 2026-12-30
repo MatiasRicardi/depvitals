@@ -1,0 +1,262 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { runCli } from '../src/cli/runCli.js';
+import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
+import { createScanContext } from '../src/core/scanContext.js';
+
+const owners = ['@angular/compiler', '@angular/compiler-cli', 'typescript'];
+const dependencies = Object.fromEntries([...owners, 'tslib', 'rxjs'].map((name) => [name, '1']));
+const builder = '@angular/build:application';
+const options = { tsConfig: 'app.json', browser: 'src/main.ts' };
+const build = { builder, options };
+const base = '/projects/shop/architect/build';
+let root: string;
+async function put(file: string, data: unknown): Promise<void> {
+  const path = join(root, file);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, typeof data === 'string' ? data : JSON.stringify(data));
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'depvitals-angular-tools-'));
+  await put('package.json', { dependencies });
+  await put('src/main.ts', 'export {};');
+  await put('app.json', { files: ['src/main.ts'] });
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+async function workspace(
+  architect: object = { build },
+  cache: unknown = {},
+  project: object = {},
+): Promise<void> {
+  await put('angular.json', {
+    version: 1,
+    cli: { cache },
+    projects: {
+      shop: { projectType: 'application', root: '', sourceRoot: 'src', architect, ...project },
+    },
+  });
+}
+async function scan(): ReturnType<typeof analyzeProjectDetailed> {
+  return analyzeProjectDetailed(await createScanContext(root), { diagnostics: true });
+}
+it.each([
+  builder,
+  '@angular-devkit/build-angular:application',
+  '@angular-devkit/build-angular:browser',
+])('proves only the declared AOT owners for %s', async (selector) => {
+  const browser = { main: 'src/main.ts', tsConfig: 'app.json', index: '', outputPath: 'dist/site' };
+  await workspace({
+    build: { builder: selector, options: selector.endsWith(':browser') ? browser : options },
+  });
+  const result = await scan();
+  expect(result.findings).toEqual({
+    unusedDependencies: ['rxjs', 'tslib'],
+    unusedDevDependencies: [],
+    missingDependencies: [],
+  });
+  for (const owner of owners) {
+    const row = result.packages.find((p) => p.name === owner);
+    expect(row?.evidence).toEqual([
+      {
+        kind: 'framework',
+        rule: 'angular.aot',
+        owner,
+        selector: owner,
+        origin: { file: 'angular.json', pointer: base + '/builder', value: selector },
+        provider: { file: 'angular.json', pointer: base + '/options/tsConfig', value: 'app.json' },
+      },
+    ]);
+    const cli = await runCli(['--typescript', 'off', '--explain', owner, '--format', 'json'], {
+      cwd: root,
+      version: '0.9.0',
+    });
+    expect(cli.exitCode).toBe(0);
+    expect(JSON.parse(cli.stdout)).toMatchObject({ packages: [row] });
+  }
+});
+it('preserves the selected config pointer, deduplicates inherited proof and ignores disabled variants', async () => {
+  await put('prod.json', { files: ['src/main.ts'] });
+  await workspace({
+    build: {
+      builder,
+      options: { ...options, aot: false },
+      configurations: {
+        'prod~/x': { tsConfig: 'prod.json', aot: true },
+        first: { aot: true },
+        second: { aot: true },
+      },
+    },
+  });
+  const row = (await scan()).packages.find((p) => p.name === 'typescript');
+  expect(row?.evidence).toMatchObject([
+    { provider: { pointer: base + '/configurations/prod~0~1x/tsConfig', value: 'prod.json' } },
+    { provider: { pointer: base + '/options/tsConfig', value: 'app.json' } },
+  ]);
+});
+it.each([
+  { build: { builder, options: { ...options, aot: false } } },
+  {
+    build: {
+      builder,
+      options,
+      defaultConfiguration: 'jit',
+      configurations: { jit: { aot: false } },
+    },
+  },
+  { test: { builder: '@angular/build:karma', options: { tsConfig: 'app.json', aot: true } } },
+  { serve: { builder: '@angular/build:dev-server', options: { buildTarget: 'shop:build' } } },
+  { build: { builder: 'unrelated:application', options } },
+  { build: { builder, options: { ...options, browser: 'absent.ts' } } },
+  { build: { builder, options: { tsConfig: 'absent.json' } } },
+])('does not infer compiler usage for %j', async (targets) => {
+  await workspace(targets);
+  expect((await scan()).findings.unusedDependencies).toEqual(Object.keys(dependencies).sort());
+});
+it('leaves undeclared owners absent and respects direct helper imports', async () => {
+  await put('package.json', { dependencies: { tslib: '1' } });
+  await put('src/main.ts', "import {__assign} from 'tslib';");
+  await workspace();
+  expect((await scan()).findings).toEqual({
+    unusedDependencies: [],
+    unusedDevDependencies: [],
+    missingDependencies: [],
+  });
+});
+it('reports exact selected cache and output directories, preserving nested namesakes and authored code', async () => {
+  await workspace({
+    build: {
+      builder,
+      options: { ...options, outputPath: 'release/site' },
+      configurations: { qa: { outputPath: { base: 'artifacts/qa' } } },
+    },
+  });
+  for (const path of ['.angular/cache', 'release/site', 'artifacts/qa'])
+    await put(path + '/generated.js', "import 'generated';import 'tslib';");
+  await put('nested/.angular/cache/main.js', "import 'nested-cache';");
+  await put('nested/release/site/main.js', "import 'nested-output';");
+  await put('src/cache.js', "import 'authored';");
+  const cli = await runCli(['--typescript', 'off', '--diagnostics', '--format', 'json'], {
+    cwd: root,
+    version: '0.9.0',
+  });
+  expect(cli.exitCode).toBe(1);
+  expect(JSON.parse(cli.stdout)).toMatchObject({
+    scope: { ignorePaths: ['.angular/cache', 'artifacts/qa', 'release/site'] },
+    diagnostics: { sourceFilesScanned: 4 },
+    findings: {
+      unusedDependencies: ['rxjs', 'tslib'],
+      missingDependencies: ['authored', 'nested-cache', 'nested-output'],
+    },
+  });
+});
+it('uses the configured cache instead of the default and retains existing ignores', async () => {
+  await put('depvitals.config.json', { ignorePaths: ['vendor'] });
+  await workspace({ build }, { enabled: true, path: './work/cache/', environment: 'all' });
+  await put('work/cache/generated.js', "import 'generated';");
+  await put('.angular/cache/actual.js', "import 'actual';");
+  const result = await scan();
+  expect(result.config.ignorePaths).toEqual(['vendor', 'work/cache']);
+  expect(result.findings.missingDependencies).toEqual(['actual']);
+});
+it.each([
+  { enabled: false },
+  { enabled: 'yes' },
+  { path: '../unsafe' },
+  { path: '.' },
+  { environment: 'unknown' },
+])('retains probes with disabled or invalid cache %j', async (cache) => {
+  await workspace({ build }, cache);
+  await put('.angular/cache/actual.js', "import 'actual';");
+  expect((await scan()).findings.missingDependencies).toEqual(['actual']);
+});
+it.each([
+  'root',
+  'entry',
+  'config',
+  'manifest',
+  'child',
+  'nested',
+  'source',
+  'include',
+  'alias',
+  'asset',
+  'missing',
+  'unsupported',
+  'symlink',
+  'unverified',
+])('protects %s output collisions', async (mode) => {
+  const dir = 'release';
+  await put(dir + '/actual.js', "import 'actual';");
+  if (mode === 'config') await put(dir + '/tsconfig.json', {});
+  if (mode === 'manifest')
+    await put('package.json', { dependencies, exports: { '.': './release/actual.js' } });
+  if (mode === 'child') await put(dir + '/package.json', {});
+  if (mode === 'nested') await put(dir + '/sub/package.json', {});
+  if (mode === 'source') await put('app.json', { files: ['release/actual.js'] });
+  if (mode === 'include') await put('app.json', { include: ['release/**/*.ts'] });
+  if (mode === 'alias')
+    await put('app.json', { compilerOptions: { paths: { 'ui/*': ['./release/*'] } } });
+  if (mode === 'symlink') await symlink(join(root, dir), join(root, 'linked'), 'junction');
+  const target = {
+    builder: mode === 'unsupported' ? 'other:build' : builder,
+    options: {
+      ...options,
+      outputPath: mode === 'symlink' ? 'linked' : mode === 'root' ? '.' : dir,
+      ...(mode === 'entry'
+        ? { browser: 'release/actual.js' }
+        : mode === 'missing'
+          ? { browser: 'missing.ts' }
+          : mode === 'asset'
+            ? { scripts: [{ input: 'release/actual.js' }] }
+            : {}),
+    },
+  };
+  await workspace({ build: target }, {}, mode === 'unverified' ? { sourceRoot: 'release' } : {});
+  const result = await scan();
+  expect(result.config.ignorePaths).toEqual([]);
+  expect(result.findings.missingDependencies).toEqual(['actual']);
+});
+
+it.each([
+  { base: 'release', browser: '../unsafe' },
+  { base: 'release', extra: true },
+  { base: 'release', media: '' },
+  '../release',
+  '/release',
+  'C:/release',
+])('does not prune ambiguous or escaping output %j', async (outputPath) => {
+  await put('release/actual.js', "import 'actual';");
+  await workspace({ build: { builder, options: { ...options, outputPath } } });
+  expect((await scan()).findings.missingDependencies).toEqual(['actual']);
+});
+it('preserves compiler-selected sources under wildcard paths', async () => {
+  await put('release/actual.ts', "import 'actual';");
+  await put('app.json', { include: ['**/*.ts'] });
+  await workspace({ build: { builder, options: { ...options, outputPath: 'release' } } });
+  expect((await scan()).findings.missingDependencies).toEqual(['actual']);
+});
+it('ignores a cache namesake without a verified workspace', async () => {
+  await put('.angular/cache/actual.js', "import 'actual';");
+  expect((await scan()).findings.missingDependencies).toEqual(['actual']);
+  await workspace({ build: { builder: 'other:application', options } });
+  expect((await scan()).findings.missingDependencies).toEqual(['actual']);
+});
+it('keeps an overridden output in scope and prunes only the selected replacement', async () => {
+  await put('previous/main.js', "import 'actual';");
+  await put('current/main.js', "import 'generated';");
+  await workspace({
+    build: {
+      builder,
+      options: { ...options, outputPath: 'previous' },
+      defaultConfiguration: 'prod',
+      configurations: { prod: { outputPath: { base: 'current', browser: '' } } },
+    },
+  });
+  const result = await scan();
+  expect(result.config.ignorePaths).toEqual(['current']);
+  expect(result.findings.missingDependencies).toEqual(['actual']);
+});
