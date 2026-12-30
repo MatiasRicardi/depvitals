@@ -455,3 +455,39 @@ it.each(['ui', '@ui/kit/app'])(
     expect(result.findings.unusedDependencies).toEqual([]);
   },
 );
+
+it.each([
+  ['CommonJS', 'node10', '@ui/theme'],
+  ['ESNext', 'bundler', 'bootstrap'],
+  ['Node16', 'node16', 'bootstrap'],
+] as const)(
+  'resolves relative component imports in %s / %s order',
+  async (module, moduleResolution, owner) => {
+    await workspace({});
+    await put('app.json', {
+      files: ['src/main.ts'],
+      compilerOptions: { module, moduleResolution, allowJs: true },
+    });
+    await put('src/main.ts', "import './bridge';");
+    await put('src/bridge.js', "export * from './js-component';");
+    await put('src/bridge/index.ts', "export * from '../ts-component';");
+    for (const [name, pkg] of [
+      ['js', 'bootstrap'],
+      ['ts', '@ui/theme'],
+    ] as const) {
+      await put(
+        'src/' + name + '-component.ts',
+        "import {Component} from '@angular/core'; @Component({styleUrl:'./" +
+          name +
+          ".css'}) export class App {}",
+      );
+      await put('src/' + name + '.css', '@import "' + pkg + '/site.css";');
+    }
+    expect(await facts()).toMatchObject([{ owner }]);
+    if (moduleResolution === 'node10') {
+      expect((await scan()).findings.unusedDependencies).toContain('bootstrap');
+      await rm(join(root, 'src/bridge/index.ts'));
+      expect(await facts()).toMatchObject([{ owner: 'bootstrap' }]);
+    }
+  },
+);

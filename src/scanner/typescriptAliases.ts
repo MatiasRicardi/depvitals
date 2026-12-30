@@ -205,6 +205,11 @@ const sourceSuffixes = [...suffixes, '.vue'];
 // Bundler and Node16 exhaust each target before moving to the next.
 const node10Passes = ['typescript', 'javascript'] as const;
 const combinedPass = ['all'] as const;
+function resolutionPasses(
+  config: ProjectAliases | undefined,
+): typeof node10Passes | typeof combinedPass {
+  return config?.mode === 'node10' ? node10Passes : combinedPass;
+}
 
 // Undefined means a miss. A blocked candidate stops fallback, including across
 // configured targets. Never stat a path or follow a link to establish locality.
@@ -293,7 +298,7 @@ function resolveAlias(
   if (!mapped && !config.implicit) return fallback;
   const explicitExtension = config.mode === 'node16' && (esm || kind === 'dynamic-import');
   const targets = mapped ?? [specifier];
-  for (const pass of config.mode === 'node10' ? node10Passes : combinedPass) {
+  for (const pass of resolutionPasses(config)) {
     for (const target of targets) {
       const result = findSource(
         root,
@@ -334,16 +339,19 @@ export function projectImportResolver(
     )
       return;
     const explicitExtension = config?.mode === 'node16' && (esm || kind === 'dynamic-import');
-    const hit = findSource(
-      manifest.root,
-      files,
-      posix.dirname(file),
-      specifier,
-      explicitExtension,
-      false,
-      'all',
-    );
-    return hit?.kind === 'local' ? hit.file : undefined;
+    for (const pass of resolutionPasses(config)) {
+      const hit = findSource(
+        manifest.root,
+        files,
+        posix.dirname(file),
+        specifier,
+        explicitExtension,
+        false,
+        pass,
+      );
+      if (hit) return hit.kind === 'local' ? hit.file : undefined;
+    }
+    return;
   };
 }
 
