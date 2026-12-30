@@ -153,6 +153,7 @@ const REQUIRED_FILES = [
   'package/dist/detectors/nextProject.js',
   'package/dist/detectors/nextRuntime.js',
   'package/dist/detectors/typescriptConfig.js',
+  'package/dist/detectors/vueComponents.js',
   'package/dist/config/ignorePaths.js',
   'package/dist/config/ignoreDependencies.js',
   'package/dist/config/projectConfigError.js',

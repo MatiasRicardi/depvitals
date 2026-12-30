@@ -19,6 +19,7 @@ import {
   collectVueScriptSpans,
   type VueTemplateAttribute,
   type VueTemplateVisitor,
+  type VueScriptSpan,
 } from './vueScriptSpans.js';
 
 type Candidate = {
@@ -349,10 +350,25 @@ export function collectVueTemplateOccurrences(
   source: string,
   options: { jsx?: boolean; file?: string } = {},
 ): readonly VueTemplateOccurrence[] {
+  const collector = createVueTemplateCollector(source, options.file);
+  const spans = collectVueScriptSpans(source, undefined, options.jsx, undefined, collector);
+  return collector.finish(spans);
+}
+
+export function createVueTemplateCollector(
+  source: string,
+  file?: string,
+): VueTemplateVisitor & {
+  finish(spans: readonly VueScriptSpan[]): readonly VueTemplateOccurrence[];
+} {
+  let unresolved = false;
   // Script language can appear after the template. Replay the bounded markup
   // walk once its expression grammar is known.
   const events: ((template: Template) => void)[] = [];
-  const spans = collectVueScriptSpans(source, undefined, options.jsx, undefined, {
+  return {
+    unresolvedScript() {
+      unresolved = true;
+    },
     open(tag, offset, attrs) {
       events.push((t) => {
         t.open(tag, offset, attrs);
@@ -368,7 +384,19 @@ export function collectVueTemplateOccurrences(
         t.expression(start, end);
       });
     },
-  });
+    finish(spans) {
+      if (unresolved) return [];
+      return templateOccurrences(source, file, events, spans);
+    },
+  };
+}
+
+function templateOccurrences(
+  source: string,
+  file: string | undefined,
+  events: readonly ((t: Template) => void)[],
+  spans: readonly VueScriptSpan[],
+): readonly VueTemplateOccurrence[] {
   const hasSetup = spans.some((span) => span.kind === 'setup');
   const template = new Template(
     source,
@@ -377,10 +405,10 @@ export function collectVueTemplateOccurrences(
   for (const event of events) event(template);
   if (!template.candidates.length) return [];
   const locals: Locals = { values: new Set(), components: new Set(), directives: new Set() };
-  if (options.file)
+  if (file)
     locals.components.add(
       pascal(
-        options.file
+        file
           .split('/')
           .at(-1)
           ?.replace(/\.vue$/u, '') ?? '',

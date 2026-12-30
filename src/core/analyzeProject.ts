@@ -47,7 +47,7 @@
  */
 
 import { lstat, readFile } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 
 import {
   loadPackageScope,
@@ -55,6 +55,13 @@ import {
   type PackageScopeMetadata,
   type ProjectManifest,
 } from '../scanner/projectManifest.js';
+import {
+  vueComponentProvider,
+  skippedVueComponentMayShadow,
+  vueComponentEvidence,
+  generatedVueComponents,
+} from '../detectors/vueComponents.js';
+import { createVueTemplateCollector, type VueTemplateOccurrence } from '../scanner/vueTemplate.js';
 import { vueJsxEnabled } from '../config/frameworkInputs.js';
 import { AngularAssets } from '../detectors/angularAssets.js';
 import { angularBuilderEvidence, eligibleAngularTargets } from '../config/angularTargets.js';
@@ -436,9 +443,13 @@ async function collectUsage(
   const legacy = new LegacyTooling(manifest.declaredDependencyNames);
   const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
   const next = inputs ? nextRoutes(manifest, inputs) : undefined;
+  let skippedLocalButton = false;
   const sourceFiles = await discoverSourceFiles(manifest.root, {
     includeToolInputs: true,
     onRootDirectory: (name) => next?.rootDirectory(name),
+    onSkippedPath: (path, isDirectory) => {
+      if (inputs && skippedVueComponentMayShadow(path, isDirectory)) skippedLocalButton = true;
+    },
     ignorePaths,
   });
 
@@ -453,6 +464,9 @@ async function collectUsage(
     ],
   ]);
 
+  const provider =
+    inputs && vueComponentProvider(manifest, inputs, sourceFiles, skippedLocalButton);
+  const generated = new Set<string>();
   const plugin = inputs?.selected.find((input) => input.family === 'vite')?.reactPlugin;
   let angular: FrameworkEvidence[] = [];
   let assets: AngularAssets | undefined;
@@ -523,6 +537,14 @@ async function collectUsage(
         ? (next?.inspector(relativeFile) ?? legacy.inspector(relativeFile))
         : undefined;
     const component = assets?.inspector(relativeFile);
+    const inspectTemplate =
+      isVue && provider && (await ownsComponent(directory))
+        ? (items: readonly VueTemplateOccurrence[]): boolean => {
+            const facts = vueComponentEvidence(relativeFile, provider, items);
+            for (const fact of facts) add(fact.owner, fact);
+            return facts.length > 0;
+          }
+        : undefined;
     const occurrences = await readAndExtract(
       file,
       nodeScope?.packageType,
@@ -544,6 +566,14 @@ async function collectUsage(
       nodeScope?.nested === false && (resolveSource || vitePlugin)
         ? (source, offsets) => {
             jsx = { source, offsets };
+          }
+        : undefined,
+      inspectTemplate,
+      relativeFile.endsWith('.d.ts')
+        ? (source) => {
+            if (!generatedVueComponents(source)) return false;
+            generated.add(relativeFile);
+            return true;
           }
         : undefined,
     );
@@ -680,7 +710,11 @@ async function collectUsage(
     await typescriptEvidence?.verifySourceInventory(verifiedSourcePaths);
   }
   for (const claim of typescriptEvidence?.artifact.claims ?? []) {
-    if (verifiedSourcePaths?.has(claim.file) && manifest.declaredDependencyNames.has(claim.owner)) {
+    if (
+      !generated.has(claim.file) &&
+      verifiedSourcePaths?.has(claim.file) &&
+      manifest.declaredDependencyNames.has(claim.owner)
+    ) {
       const { file, reference, specifier, position, owner, declaration } = claim;
       add(owner, {
         kind: 'typescript-resolution',
@@ -859,6 +893,8 @@ async function readAndExtract(
   onStyle?: (language: string, index: number) => void,
   inspectTokens?: (tokens: readonly Token[], source: string, openings: readonly number[]) => void,
   inspectJsx?: (source: string, offsets: readonly number[]) => void,
+  inspectTemplate?: (items: readonly VueTemplateOccurrence[]) => boolean,
+  generatedDeclaration?: (source: string) => boolean,
 ): Promise<readonly SourceOccurrence[] | undefined> {
   const contents = await readContents(file, verifySource !== undefined);
   if (typeof contents !== 'string') verifySource?.(contents);
@@ -896,7 +932,9 @@ async function readAndExtract(
   }
 
   try {
-    if (isVue) return collectVueModuleSpecifiers(source, vueJsx, onStyle);
+    if (isVue)
+      return collectVueModuleSpecifiers(source, vueJsx, onStyle, basename(file), inspectTemplate);
+    if (generatedDeclaration?.(source)) return [];
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
       ...(inspectJsx ? { inspectJsx } : {}),
@@ -920,27 +958,49 @@ async function readAndExtract(
 function collectVueModuleSpecifiers(
   source: string,
   vueJsx: boolean,
-  onStyle?: (language: string, index: number) => void,
+  onStyle: ((language: string, index: number) => void) | undefined,
+  file: string,
+  inspectTemplate?: (items: readonly VueTemplateOccurrence[]) => boolean,
 ): readonly SourceOccurrence[] | undefined {
+  const template = inspectTemplate ? createVueTemplateCollector(source, file) : undefined;
   const external: SourceOccurrence[] = [];
-  const spans = collectVueScriptSpans(source, onStyle, vueJsx, (specifier, quote) => {
-    // Only literal npm selectors have package meaning. Relative files stay
-    // under ordinary discovery, with its ignore, symlink and ownership checks.
-    if (
-      !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.@+-]+)*$/u.test(specifier) ||
-      specifier.split('/').some((part) => part === '.' || part === '..' || part === 'node_modules')
-    )
-      return;
-    const pkg = classifyPackageSpecifier(specifier);
-    if (pkg.kind !== 'external' || !isExactPackageRoot(pkg.packageName)) return;
-    external.push({
-      kind: 'import',
-      reference: 'vue-script-src',
-      specifier,
-      position: createSourcePositioner(source)(quote),
-    });
-  });
-  if (spans.length === 0) return external.length ? external : undefined;
+  const spans = collectVueScriptSpans(
+    source,
+    onStyle,
+    vueJsx,
+    (specifier, quote) => {
+      // Only literal npm selectors have package meaning. Relative files stay
+      // under ordinary discovery, with its ignore, symlink and ownership checks.
+      if (
+        !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.@+-]+)*$/u.test(specifier) ||
+        specifier
+          .split('/')
+          .some((part) => part === '.' || part === '..' || part === 'node_modules')
+      )
+        return;
+      const pkg = classifyPackageSpecifier(specifier);
+      if (pkg.kind !== 'external' || !isExactPackageRoot(pkg.packageName)) return;
+      external.push({
+        kind: 'import',
+        reference: 'vue-script-src',
+        specifier,
+        position: createSourcePositioner(source)(quote),
+      });
+    },
+    template,
+  );
+  // The components plugin skips JavaScript and JSX modules containing this marker.
+  // Explicit imports and styles remain evidence regardless of the transform.
+  const componentsDisabled =
+    template &&
+    spans.some(
+      ({ start, end, language }) =>
+        language !== 'ts' &&
+        language !== 'tsx' &&
+        source.slice(start, end).includes('/* unplugin-vue-components disabled */'),
+    );
+  const attributed = template && !componentsDisabled && inspectTemplate?.(template.finish(spans));
+  if (spans.length === 0) return external.length || attributed ? external : undefined;
 
   const positionAt = createSourcePositioner(source);
   return spans.flatMap(({ start, end, language }) =>

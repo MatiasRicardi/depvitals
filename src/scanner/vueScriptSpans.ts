@@ -27,6 +27,7 @@ export type VueTemplateAttribute = {
 // Optional hooks on the same bounded walk used to locate script bodies.
 // Offsets refer to the unmodified SFC, including quotes and line endings.
 export type VueTemplateVisitor = {
+  unresolvedScript?(): void;
   open(name: string, offset: number, attributes: readonly VueTemplateAttribute[]): void;
   close(): void;
   expression(start: number, end: number): void;
@@ -516,6 +517,7 @@ export function collectVueScriptSpans(
     blocks.push({ kind, language, external, offset: tag.offset, start: tag.end, end });
   }
   const spans = scriptSpans(blocks, jsx);
+  if (spans.length !== blocks.length) template?.unresolvedScript?.();
   if (request) onExternal?.(request.specifier, request.quote);
   return spans;
 }

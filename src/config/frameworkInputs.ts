@@ -22,6 +22,7 @@ export type ViteReactPlugin = {
 type Selected = {
   pageExtensions?: readonly string[];
   reactPlugin?: ViteReactPlugin;
+  componentResolver?: FrameworkProof;
   family: Family;
   file: string;
   document: Readonly<Record<string, unknown>>;
@@ -222,7 +223,34 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
         selectors.add(key);
       }
       const plugin = reactPlugin(file, source, parsed, active);
-      if (plugin) return { family, file, ...parsed, reactPlugin: plugin, targets: new Map() };
+      const components = active.find((call) => call.specifier === 'unplugin-vue-components/vite');
+      const resolver =
+        components &&
+        parsed.calls.find(
+          (call) =>
+            call.pointer === components.pointer + '/resolvers/0' &&
+            call.specifier === 'unplugin-vue-components/resolvers' &&
+            call.imported === 'ElementPlusResolver',
+        );
+      const componentResolver =
+        resolver &&
+        Object.keys(resolver.options).every(
+          (key) => key === 'importStyle' && resolver.options[key] === false,
+        )
+          ? {
+              file,
+              position: createSourcePositioner(source)(resolver.offset),
+              selector: resolver.imported,
+            }
+          : undefined;
+      return {
+        family,
+        file,
+        ...parsed,
+        ...(plugin ? { reactPlugin: plugin } : {}),
+        ...(componentResolver ? { componentResolver } : {}),
+        targets: new Map(),
+      };
     }
     return { family, file, ...parsed, targets: new Map() };
   }

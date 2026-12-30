@@ -85,6 +85,7 @@ export type SourceDiscoveryOptions = {
   readonly descend?: (relativeDirectory: string) => boolean;
   readonly stopAtPackage?: boolean;
   readonly onRootDirectory?: (name: string) => void;
+  readonly onSkippedPath?: (relativePath: string, isDirectory: boolean) => void;
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
@@ -216,18 +217,24 @@ async function walk(
   )
     return;
   for (const entry of entries) {
-    // Never follow symlinks: this avoids cycles, duplicates and escaping the project tree.
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-
-    if (!relativeDirectory && entry.isDirectory()) options.onRootDirectory?.(entry.name);
-
     // Build the portable matching path from directory entries, preserving literal backslashes on
     // POSIX. Only traversal separators become '/', independently of the host's native separator.
     const relativePath =
       relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
-    if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) continue;
+
+    // Never follow symlinks. Report their paths because a skipped link may shadow a local
+    // component. Non-Vue links may be directories, and their targets are never inspected.
+    if (entry.isSymbolicLink()) {
+      options.onSkippedPath?.(relativePath, !entry.name.endsWith('.vue'));
+      continue;
+    }
+
+    if (!relativeDirectory && entry.isDirectory()) options.onRootDirectory?.(entry.name);
+    if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) {
+      if (entry.isFile() || entry.isDirectory())
+        options.onSkippedPath?.(relativePath, entry.isDirectory());
+      continue;
+    }
 
     const fullPath = join(directory, entry.name);
 
@@ -237,6 +244,7 @@ async function walk(
         (options.descend && !options.descend(relativePath))
       ) {
         // Prune before descending so trees like `node_modules` are never enumerated.
+        if (IGNORED_DIRECTORY_NAMES.has(entry.name)) options.onSkippedPath?.(relativePath, true);
         continue;
       }
 
