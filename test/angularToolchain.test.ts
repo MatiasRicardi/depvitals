@@ -155,6 +155,28 @@ it('reports exact selected cache and output directories, preserving nested names
     },
   });
 });
+it('preserves the source filename on parse failure with and without build output', async () => {
+  await workspace({ build: { builder, options: { ...options, outputPath: 'release' } } });
+  await put('src/main.ts', "import 'unfinished");
+  const alias = join(scratch, 'alias');
+  await symlink(dirname(root), alias, 'junction');
+  const cwd = join(alias, 'shop');
+  const run = (): ReturnType<typeof runCli> =>
+    runCli(['--typescript', 'off', '--format', 'json'], {
+      cwd,
+      version: '0.9.0',
+    });
+  const baseline = await run();
+  expect(baseline).toEqual({
+    exitCode: 1,
+    stdout: '',
+    stderr: `Source file ${join(cwd, 'src/main.ts')} could not be analyzed: Unterminated string literal\n`,
+  });
+  await put('release/bundle.js', "import 'generated';");
+  expect(await run()).toEqual(baseline);
+  await put('release/bundle.js', "import 'broken");
+  expect(await run()).toEqual(baseline);
+});
 it('scans a project beneath a linked parent with populated Vite cache and build output', async () => {
   await workspace({ build: { builder, options: { ...options, outputPath: 'release' } } });
   await put('src/main.ts', "import 'rxjs';");

@@ -146,6 +146,7 @@ const REQUIRED_FILES = [
   'package/dist/config/readRootTsconfig.js',
   'package/dist/config/typescriptGraph.js',
   'package/dist/config/typescriptMembership.js',
+  'package/dist/core/analysisError.js',
   'package/dist/detectors/angularAssets.js',
   'package/dist/detectors/frameworkPolicy.js',
   'package/dist/detectors/jsxRuntime.js',

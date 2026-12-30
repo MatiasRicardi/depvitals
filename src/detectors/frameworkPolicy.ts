@@ -15,10 +15,12 @@ import {
   sourceDiscoveryDefaults,
 } from '../scanner/sourceFiles.js';
 import { readConfigFile } from '../config/readConfigFile.js';
+import { AnalysisError } from '../core/analysisError.js';
 import { evidencePath } from '../core/evidence.js';
 import {
   collectModuleSpecifiers,
   hasJsxTagHint,
+  ModuleSpecifierError,
   type ModuleSpecifierOccurrence,
 } from '../scanner/moduleSpecifiers.js';
 import { projectImportResolver } from '../scanner/typescriptAliases.js';
@@ -179,6 +181,7 @@ function authoredPaths(document: Data, graph: TypeScriptGraph): string[] {
 // including components reached through barrels. Never tokenize unreferenced bundles.
 async function reachableInputs(
   manifest: ProjectManifest,
+  displayRoot: string,
   graph: TypeScriptGraph,
   ignore: readonly string[],
   capture?: (file: string, bytes: Buffer) => void,
@@ -204,18 +207,24 @@ async function reachableInputs(
         const bytes = await readConfigFile(join(manifest.root, file), { canonical: true });
         capture?.(file, bytes);
         const source = bytes.toString('utf8');
-        edges = collectModuleSpecifiers(source, {
-          typescript: isTypeScriptSource(file),
-          jsx: /\.[jt]sx$/u.test(file) || (/\.[cm]?js$/u.test(file) && hasJsxTagHint(source)),
-          module: 'detect',
-          inspectTokens(tokens) {
-            if (!file.endsWith('.ts')) return;
-            for (const link of componentLinks(tokens, source)) {
-              if (link.kind === 'string')
-                reachable.add(posix.join(posix.dirname(file), link.value));
-            }
-          },
-        });
+        try {
+          edges = collectModuleSpecifiers(source, {
+            typescript: isTypeScriptSource(file),
+            jsx: /\.[jt]sx$/u.test(file) || (/\.[cm]?js$/u.test(file) && hasJsxTagHint(source)),
+            module: 'detect',
+            inspectTokens(tokens) {
+              if (!file.endsWith('.ts')) return;
+              for (const link of componentLinks(tokens, source)) {
+                if (link.kind === 'string')
+                  reachable.add(posix.join(posix.dirname(file), link.value));
+              }
+            },
+          });
+        } catch (error) {
+          if (error instanceof ModuleSpecifierError)
+            throw AnalysisError.invalidSource(join(displayRoot, file), error);
+          throw error;
+        }
         imports.set(file, edges);
       }
       for (const { specifier, kind } of edges) {
@@ -300,7 +309,13 @@ export async function frameworkPolicy(
     }
   }
   const reachable = [...candidates.values()].some((files) => files.size)
-    ? await reachableInputs({ ...manifest, root }, graph, policy.ignorePaths, capture)
+    ? await reachableInputs(
+        { ...manifest, root },
+        manifest.root,
+        graph,
+        policy.ignorePaths,
+        capture,
+      )
     : new Set<string>();
   for (const [output, files] of candidates) {
     if (!matchesIgnoredPath(output, ignored) && ![...files].some((file) => reachable.has(file)))
