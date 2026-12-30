@@ -17,6 +17,21 @@ export class VueScriptError extends Error {
   }
 }
 
+export type VueTemplateAttribute = {
+  name: string;
+  offset: number;
+  value: string | true;
+  valueStart: number;
+};
+
+// Optional hooks on the same bounded walk used to locate script bodies.
+// Offsets refer to the unmodified SFC, including quotes and line endings.
+export type VueTemplateVisitor = {
+  open(name: string, offset: number, attributes: readonly VueTemplateAttribute[]): void;
+  close(): void;
+  expression(start: number, end: number): void;
+};
+
 type Tag = {
   readonly name: string;
   readonly offset: number;
@@ -92,7 +107,12 @@ function decodeAttributeToken(value: string): string {
   );
 }
 
-function readTag(source: string, offset: number, jsx = false): Tag | undefined {
+function readTag(
+  source: string,
+  offset: number,
+  jsx = false,
+  templateAttributes?: VueTemplateAttribute[],
+): Tag | undefined {
   const closing = source[offset + 1] === '/';
   const nameStart = offset + (closing ? 2 : 1);
   if (!letter.test(source[nameStart] ?? '')) return undefined;
@@ -137,17 +157,19 @@ function readTag(source: string, offset: number, jsx = false): Tag | undefined {
     const attribute = source.slice(start, cursor);
     cursor = skipSpace(source, cursor);
     let value: string | true = true;
+    let valueStart = cursor;
     if (source[cursor] === '=') {
       cursor = skipSpace(source, cursor + 1);
+      valueStart = cursor;
       const quote = source[cursor];
       if (quote === '"' || quote === "'") {
+        valueStart++;
         if (attribute === 'src') srcQuote = cursor;
         const end = source.indexOf(quote, cursor + 1);
         if (end === -1) break;
         value = source.slice(cursor + 1, end);
         cursor = end + 1;
       } else {
-        const valueStart = cursor;
         while (
           cursor < source.length &&
           source[cursor] !== '>' &&
@@ -159,6 +181,7 @@ function readTag(source: string, offset: number, jsx = false): Tag | undefined {
         value = source.slice(valueStart, cursor);
       }
     }
+    templateAttributes?.push({ name: attribute, offset: start, value, valueStart });
     if (attribute === 'lang' && typeof value === 'string') {
       value = decodeAttributeToken(value);
       if (value === 'js' || value === 'ts' || (jsx && (value === 'jsx' || value === 'tsx')))
@@ -217,7 +240,12 @@ function skipInterpolation(source: string, offset: number): number {
   return end + 2;
 }
 
-function rawClose(source: string, open: Tag, interpolations = false): Tag {
+function rawClose(
+  source: string,
+  open: Tag,
+  interpolations = false,
+  visitor?: VueTemplateVisitor,
+): Tag {
   const name = open.name.toLowerCase();
   const candidates = interpolations ? /<\/|\{\{/gu : /<\//gu;
   candidates.lastIndex = open.end;
@@ -228,6 +256,7 @@ function rawClose(source: string, open: Tag, interpolations = false): Tag {
     const { index } = match;
     if (match[0] === '{{') {
       candidates.lastIndex = skipInterpolation(source, index);
+      visitor?.expression(index + 2, candidates.lastIndex - 2);
       continue;
     }
     const nameStart = index + 2;
@@ -281,7 +310,7 @@ function templateNamespace(parent: TemplateFrame, name: string): Namespace {
   return namespace === 'html' && (name === 'svg' || name === 'math') ? name : namespace;
 }
 
-function skipTemplate(source: string, open: Tag): number {
+function skipTemplate(source: string, open: Tag, visitor?: VueTemplateVisitor): number {
   const root: TemplateFrame = {
     name: 'template',
     spelling: 'template',
@@ -297,7 +326,9 @@ function skipTemplate(source: string, open: Tag): number {
   for (let cursor = open.end; cursor < source.length;) {
     const parent = stack.at(-1) ?? root;
     if (!parent.inVPre && source.startsWith('{{', cursor)) {
+      const start = cursor + 2;
       cursor = skipInterpolation(source, cursor);
+      visitor?.expression(start, cursor - 2);
       continue;
     }
     if (source[cursor] !== '<') {
@@ -309,7 +340,9 @@ function skipTemplate(source: string, open: Tag): number {
       cursor = markupEnd;
       continue;
     }
-    const tag = readTag(source, cursor);
+    const attributes: VueTemplateAttribute[] | undefined =
+      visitor && !parent.inVPre ? [] : undefined;
+    const tag = readTag(source, cursor, false, attributes);
     if (tag === undefined) {
       cursor++;
       continue;
@@ -318,26 +351,36 @@ function skipTemplate(source: string, open: Tag): number {
     const name = tag.name.toLowerCase();
     if (tag.closing) {
       const match = active.get(name);
-      if (match === root) return cursor;
+      if (match === root) {
+        if (visitor)
+          for (const frame of stack) if (frame !== root && !frame.inVPre) visitor.close();
+        return cursor;
+      }
       if (match === undefined) continue;
       // A bounded template stays opaque even if some descendants have omitted end tags.
       let frame: TemplateFrame | undefined;
       while ((frame = stack.pop()) !== undefined) {
+        if (!frame.inVPre) visitor?.close();
         if (frame.sameNameParent === undefined) active.delete(frame.name);
         else active.set(frame.name, frame.sameNameParent);
         if (stack.at(-1)?.namespace === 'html') inXml = false;
         if (frame === match) break;
       }
-    } else if (tag.selfClosing || voidElements.has(tag.name)) {
+      continue;
+    }
+    const inVPre = parent.inVPre || tag.attributes.has('v-pre');
+    if (!inVPre && attributes) visitor?.open(tag.name, tag.offset + 1, attributes);
+    if (tag.selfClosing || voidElements.has(tag.name)) {
+      if (!inVPre) visitor?.close();
       if (parent.namespace === 'html') inXml = false;
     } else {
-      const inVPre = parent.inVPre || tag.attributes.has('v-pre');
       // Vue dispatches special HTML tokens from a lowercase two-character prefix.
       const htmlSpecial = !inXml && tag.name.slice(0, 2) === name.slice(0, 2);
       const rcdata = htmlSpecial && rcdataTemplateElements.has(name);
       const namespace = templateNamespace(parent, tag.name);
       if (rcdata || (htmlSpecial && rawTemplateElements.has(name))) {
-        cursor = rawClose(source, tag, rcdata && !inVPre).end;
+        cursor = rawClose(source, tag, rcdata && !inVPre, visitor).end;
+        if (!inVPre) visitor?.close();
       } else {
         const encoding = tag.attributes.get('encoding');
         const decodedEncoding =
@@ -406,6 +449,7 @@ export function collectVueScriptSpans(
   onStyle?: (language: string, index: number) => void,
   jsx = false,
   onExternal?: (specifier: string, quote: number) => void,
+  template?: VueTemplateVisitor,
 ): readonly VueScriptSpan[] {
   let request: { specifier: string; quote: number } | undefined;
   const blocks: ScriptBlock[] = [];
@@ -435,7 +479,7 @@ export function collectVueScriptSpans(
       const lang = tag.attributes.get('lang');
       boundaries.lastIndex =
         lang === undefined || lang === true || lang === '' || lang === 'html'
-          ? skipTemplate(source, tag)
+          ? skipTemplate(source, tag, tag.attributes.has('src') ? undefined : template)
           : rawClose(source, tag).end;
       continue;
     }

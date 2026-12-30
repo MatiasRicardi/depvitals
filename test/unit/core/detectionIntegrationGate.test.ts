@@ -566,7 +566,9 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'scanner/typescriptAliases.ts',
       'scanner/typescriptEvidence.ts',
       'scanner/typescriptEvidenceError.ts',
+      'scanner/vueBindings.ts',
       'scanner/vueScriptSpans.ts',
+      'scanner/vueTemplate.ts',
     ]);
   });
 });

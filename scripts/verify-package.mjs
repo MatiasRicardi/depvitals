@@ -158,6 +158,8 @@ const REQUIRED_FILES = [
   'package/dist/config/projectConfigError.js',
   'package/dist/scanner/typescriptEvidence.js',
   'package/dist/scanner/typescriptEvidenceError.js',
+  'package/dist/scanner/vueBindings.js',
+  'package/dist/scanner/vueTemplate.js',
 ];
 
 /** Development-only trees that must never enter the published package. */

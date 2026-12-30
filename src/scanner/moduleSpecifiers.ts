@@ -317,6 +317,8 @@ export type Token = {
       readonly kind: 'identifier';
       readonly value: string;
       readonly propertyName?: boolean;
+      readonly typeOnly?: boolean;
+      readonly declarationKeyword?: boolean;
       readonly topLevel?: boolean;
       readonly evidenceReference?: 'import' | 'export' | 'process';
       readonly restrictedStatement?: 'jump' | 'debugger';
@@ -336,6 +338,7 @@ export type Token = {
       readonly offset: number;
       readonly endOffset: number;
       readonly memberSeparator?: boolean;
+      readonly typedBody?: boolean;
       readonly expressionEnd?: boolean;
       readonly syntheticBoundary?: boolean;
       readonly operator?: 'assignment' | 'arrow' | 'other';
@@ -747,6 +750,7 @@ function tokenize(
     memberAtToken = undefined;
     const ch = source[i];
     let typedArrowContext: FuncContext | undefined;
+    let typedBody = false;
     let inType = typeAnnotation !== undefined;
     let closedClassMemberBoundary = false;
     let closedExpressionBrace = false;
@@ -1434,6 +1438,7 @@ function tokenize(
         !annotation.typeOperandExpected
       ) {
         // A complete type was read, so this brace opens the runtime body.
+        typedBody = true;
         typeAnnotation = undefined;
         inType = false;
         lineTerminatorSinceLastToken = false;
@@ -1780,6 +1785,7 @@ function tokenize(
           annotationArgumentsEnd: undefined,
         });
       }
+      let declarationKeyword = false;
       const classPropertyName =
         value === 'class' &&
         (insideObjectLiteral() || insideClassBody()) &&
@@ -1794,13 +1800,14 @@ function tokenize(
         const isExportDefault =
           isIdentifier(tokens[tokens.length - 1], 'default') &&
           isIdentifier(tokens[tokens.length - 2], 'export');
+        declarationKeyword =
+          isExportDefault || (previousIdentifier !== 'extends' && !expressionPosition);
         pendingClassContexts.push({
           parenDepth,
           bracketDepth,
           braceDepth: braceContexts.length,
           frameDepth: frames.length,
-          isExpression:
-            !isExportDefault && (previousIdentifier === 'extends' || expressionPosition),
+          isExpression: !declarationKeyword,
         });
       }
       // Public and private member names preserve expression grammar even with keyword spellings.
@@ -1899,6 +1906,13 @@ function tokenize(
         const isAsync =
           previousIdentifier === 'async' && prevKind === 'identifier' && !tokenLineBreakBefore;
 
+        const isExpression = isAsync
+          ? asyncFunctionIsExpression
+          : !(
+              isIdentifier(tokens[tokens.length - 1], 'default') &&
+              isIdentifier(tokens[tokens.length - 2], 'export')
+            ) && expressionPosition;
+        declarationKeyword = !isExpression;
         pendingFunctionContexts.push({
           requireScope: {
             parent: requireScopes[requireScopes.length - 1],
@@ -1907,12 +1921,7 @@ function tokenize(
           },
           async: isAsync,
           generator: false,
-          isExpression: isAsync
-            ? asyncFunctionIsExpression
-            : !(
-                isIdentifier(tokens[tokens.length - 1], 'default') &&
-                isIdentifier(tokens[tokens.length - 2], 'export')
-              ) && expressionPosition,
+          isExpression,
           parenDepth,
           bracketDepth,
           braceDepth: braceContexts.length,
@@ -2009,6 +2018,8 @@ function tokenize(
           ? { requireScope: requireScopes[requireScopes.length - 1] }
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
+        ...(inType ? { typeOnly: true } : {}),
+        ...(declarationKeyword ? { declarationKeyword: true } : {}),
         ...(atRoot && !isMemberName ? { topLevel: true } : {}),
         ...(evidenceReference === undefined ? {} : { evidenceReference }),
         ...(restrictedStatement === undefined ? {} : { restrictedStatement }),
@@ -2537,6 +2548,7 @@ function tokenize(
         ? { expressionEnd: true }
         : {}),
       ...equalsOperator,
+      ...(typedBody || typedArrowContext !== undefined ? { typedBody: true } : {}),
       ...(openingSignature === undefined ? {} : { signatureContext: openingSignature }),
       ...(matchingOpen !== undefined ? { matchingOpen } : {}),
       ...(closedClassMemberBoundary || opensClassMemberBoundary || (ch === ';' && insideClassBody())
@@ -2953,7 +2965,7 @@ function typeArgumentListEnd(
 }
 
 /** Skip a balanced type-argument list only when its suffix can continue an expression. */
-function expressionTypeArgumentEnd(
+export function expressionTypeArgumentEnd(
   source: string,
   open: number,
   n: number,
@@ -3766,7 +3778,7 @@ function memberDeclarationHead(
         const modifier =
           MEMBER_MODIFIERS.has(token.value) ||
           (insideClassBody && ['accessor', 'declare', 'readonly'].includes(token.value));
-        if (modifier && startsMethodModifier) {
+        if (modifier && (startsMethodModifier || token.value === 'get' || token.value === 'set')) {
           index--;
           continue;
         }
@@ -5163,12 +5175,64 @@ function handleRequire(
 // Follow module-level declarators across commas, skipping calls, nested
 // initializers and type members. Reuse the binding walker for patterns.
 export function hasModuleVariable(tokens: readonly Token[], name: string, source: string): boolean {
+  return moduleVariableMatches(tokens, source, (variable) => variable === name);
+}
+
+export function moduleVariables(tokens: readonly Token[], source: string): Set<string> {
+  const names = new Set<string>();
+  moduleVariableMatches(tokens, source, (name) => {
+    names.add(name);
+    return false;
+  });
+  return names;
+}
+
+function moduleVariableMatches(
+  tokens: readonly Token[],
+  source: string,
+  matches: (name: string) => boolean,
+): boolean {
   const bounds = new Map<number, number | null>();
   const delimiters = indexClosingDelimiters(tokens);
   const close = (index: number): number | undefined => delimiters.get(index);
   let declaration = false;
+  let annotation = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
+    if (token?.kind === 'punct' && token.operator === 'assignment') annotation = false;
+    // A comma in a new expression statement cannot introduce another binding.
+    const previous = tokens[i - 1];
+    if (
+      declaration &&
+      token?.lineBreakBefore &&
+      previous &&
+      isMemberExpressionEnd(previous) &&
+      !(
+        previous.kind === 'identifier' &&
+        !previous.propertyName &&
+        ((annotation &&
+          (TYPE_OPERAND_KEYWORDS.has(previous.value) || previous.value === 'unique')) ||
+          [
+            'as',
+            'satisfies',
+            'new',
+            'typeof',
+            'void',
+            'instanceof',
+            'in',
+            'function',
+            'class',
+            'extends',
+          ].includes(previous.value))
+      ) &&
+      !(token.kind === 'identifier' && ['as', 'satisfies', 'extends'].includes(token.value)) &&
+      !(token.kind === 'punct' && token.value === '{' && token.memberSeparator) &&
+      !expressionContinues(
+        source[token.offset] ?? '',
+        token.kind === 'identifier' ? token.value : undefined,
+      )
+    )
+      declaration = false;
     // Commas in generic calls and type annotations are not declarator separators.
     if (
       declaration &&
@@ -5202,7 +5266,8 @@ export function hasModuleVariable(tokens: readonly Token[], name: string, source
     }
     const start = i + 1;
     const end = close(start) ?? start;
-    if (bindingMatches(tokens, start, end + 1, close, (t) => t.value === name)) return true;
+    annotation = isPunct(tokens[end + 1], ':');
+    if (bindingMatches(tokens, start, end + 1, close, (t) => matches(t.value))) return true;
     i = end;
   }
   return false;
@@ -5314,7 +5379,7 @@ function bindingElementEnd(
 }
 
 /** Index balanced delimiters once, lazily, so nested option calls do not rescan suffixes. */
-function indexClosingDelimiters(tokens: readonly Token[]): ReadonlyMap<number, number> {
+export function indexClosingDelimiters(tokens: readonly Token[]): ReadonlyMap<number, number> {
   const closing = new Map<number, number>();
   const stack: number[] = [];
 
