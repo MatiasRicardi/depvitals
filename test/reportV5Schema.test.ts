@@ -412,3 +412,49 @@ describe('standalone v5 verifier', () => {
     for (const version of [3, 4]) expect(verify(fixture('scan-clean', version))).toBe(2);
   });
 });
+
+it('checks Angular stylesheet owners and their source-relative links independently', async () => {
+  const root = join(dir, 'angular-assets');
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({ dependencies: { bootstrap: '1', '@angular/core': '1' } }),
+  );
+  writeFileSync(
+    join(root, 'angular.json'),
+    JSON.stringify({
+      version: 1,
+      projects: {
+        app: {
+          root: '',
+          projectType: 'application',
+          architect: {
+            build: {
+              builder: '@angular/build:application',
+              options: { tsConfig: 'app.json', styles: ['src/view.css'] },
+            },
+          },
+        },
+      },
+    }),
+  );
+  writeFileSync(join(root, 'app.json'), '{}');
+  writeFileSync(
+    join(root, 'src/main.ts'),
+    "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) class App {}",
+  );
+  writeFileSync(join(root, 'src/view.css'), '@import "bootstrap/site.css";');
+  const result = await analyzeProjectDetailed(await createScanContext(root));
+  const doc = JSON.stringify(
+    createJsonReportV5(
+      { mode: 'explain', result: projectPackageExplanation(result, 'bootstrap') },
+      '0.9.0',
+    ),
+  );
+  expect(doc).toContain('angular.asset');
+  expect(verify(doc)).toBe(0);
+  expect(verify(doc.replace('./view.css', './view.css/.'))).toBe(2);
+  expect(verify(doc.replace('"value":"src/view.css"', '"value":"src/view.css/."'))).toBe(2);
+  expect(verify(doc.replace('./view.css', './other.css'))).toBe(2);
+  expect(verify(doc.replaceAll('bootstrap/site.css', 'other/site.css'))).toBe(2);
+});

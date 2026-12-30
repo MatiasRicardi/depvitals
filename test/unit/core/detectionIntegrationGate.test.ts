@@ -544,6 +544,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'core/analyzeProject.ts',
       'core/evidence.ts',
       'core/scanContext.ts',
+      'detectors/angularAssets.ts',
       'detectors/eslintManifestConfig.ts',
       'detectors/eslintRcJsonConfig.ts',
       'detectors/jestManifestConfig.ts',

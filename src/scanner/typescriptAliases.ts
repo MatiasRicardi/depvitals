@@ -205,6 +205,9 @@ const sourceSuffixes = [...suffixes, '.vue'];
 // Bundler and Node16 exhaust each target before moving to the next.
 const node10Passes = ['typescript', 'javascript'] as const;
 const combinedPass = ['all'] as const;
+function resolutionPasses(mode: string | undefined): typeof node10Passes | typeof combinedPass {
+  return mode === 'node' || mode === 'node10' ? node10Passes : combinedPass;
+}
 
 // Undefined means a miss. A blocked candidate stops fallback, including across
 // configured targets. Never stat a path or follow a link to establish locality.
@@ -261,11 +264,111 @@ function findSource(
   return undefined;
 }
 
+type ResolutionManifest = Pick<ProjectManifest, 'root' | 'declaredDependencyNames' | 'packageType'>;
+
+function esmSource(file: string, manifest: ResolutionManifest): boolean {
+  return /\.m[jt]s$/u.test(file) || (manifest.packageType === 'module' && !/\.c[jt]s$/u.test(file));
+}
+
+function resolveAlias(
+  config: ProjectAliases | undefined,
+  root: string,
+  files: ReadonlyMap<string, boolean>,
+  esm: boolean,
+  specifier: string,
+  kind: ModuleSpecifierKind,
+): Resolution {
+  const classified = classifyPackageSpecifier(specifier);
+  const fallback: Resolution = {
+    kind: classified.kind === 'external' ? 'external' : 'unresolved',
+  };
+  if (
+    !config ||
+    kind === 'require' ||
+    (classified.kind !== 'external' &&
+      !specifier.startsWith('@/') &&
+      !specifier.startsWith('~/')) ||
+    /[\\:*?#]|\p{Cc}/u.test(specifier) ||
+    specifier.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return fallback;
+  const mapped = mapTargets(specifier, config.paths);
+  if (!mapped && !config.implicit) return fallback;
+  const explicitExtension = config.mode === 'node16' && (esm || kind === 'dynamic-import');
+  const targets = mapped ?? [specifier];
+  for (const pass of resolutionPasses(config.mode)) {
+    for (const target of targets) {
+      const result = findSource(
+        root,
+        files,
+        config.base,
+        target,
+        explicitExtension,
+        mapped !== undefined,
+        pass,
+      );
+      if (result) return result;
+    }
+  }
+  return { kind: 'unresolved' };
+}
+
+// A compiler follows imports under the originating project's options, even
+// when the imported file doesn't match that project's root-file globs.
+export function projectImportResolver(
+  project: TypeScriptProject,
+  manifest: ResolutionManifest,
+  files: ReadonlyMap<string, boolean>,
+): (file: string, specifier: string, kind: ModuleSpecifierKind) => string | undefined {
+  const config = projectAliases(project);
+  const options = project.options;
+  // Relative imports use the project's lookup order even when its module
+  // combination is outside the supported paths/baseUrl matrix.
+  const resolution = options['moduleResolution'];
+  const moduleKind = options['module'];
+  const relativePasses = resolutionPasses(
+    typeof resolution === 'string'
+      ? resolution.toLowerCase()
+      : typeof moduleKind === 'string' && moduleKind.toLowerCase() === 'commonjs'
+        ? 'node10'
+        : undefined,
+  );
+  return (file, specifier, kind) => {
+    if (options['noResolve'] === true || kind === 'jsdoc-import' || kind === 'require') return;
+    const esm = esmSource(file, manifest);
+    if (!/^\.{1,2}\//u.test(specifier)) {
+      const result = resolveAlias(config, manifest.root, files, esm, specifier, kind);
+      return result.kind === 'local' ? result.file : undefined;
+    }
+    if (
+      options['rootDirs'] !== undefined ||
+      options['moduleSuffixes'] !== undefined ||
+      specifier.includes('\\') ||
+      specifier.split('/').includes('node_modules')
+    )
+      return;
+    const explicitExtension = config?.mode === 'node16' && (esm || kind === 'dynamic-import');
+    for (const pass of relativePasses) {
+      const hit = findSource(
+        manifest.root,
+        files,
+        posix.dirname(file),
+        specifier,
+        explicitExtension,
+        false,
+        pass,
+      );
+      if (hit) return hit.kind === 'local' ? hit.file : undefined;
+    }
+    return;
+  };
+}
+
 /** One resolver per scan. Keys are portable discovered source paths, false at
  * nested package boundaries. Excluded and generated files must be absent. */
 export function createTypeScriptSourceResolver(
   graph: TypeScriptGraph,
-  manifest: Pick<ProjectManifest, 'root' | 'declaredDependencyNames' | 'packageType'>,
+  manifest: ResolutionManifest,
   files: ReadonlyMap<string, boolean>,
 ): (file: string) => TypeScriptSourceContext {
   const owned = new Set<string>();
@@ -275,53 +378,23 @@ export function createTypeScriptSourceResolver(
     const membership = sourceProjects(graph, file, owned);
     const project = membership.selected;
     const config = project && aliases.get(project);
-    const esm =
-      /\.m[jt]s$/u.test(file) || (manifest.packageType === 'module' && !/\.c[jt]s$/u.test(file));
+    const esm = esmSource(file, manifest);
     return {
       ...membership,
       jsx: transform(project, 'jsx'),
       jsxImportSource: transform(project, 'jsxImportSource'),
       resolve(specifier, kind) {
+        const result = resolveAlias(config, manifest.root, files, esm, specifier, kind);
+        // A declaration affects package credit only. The compiler still
+        // follows the local file when traversing a project's imports.
+        if (result.kind !== 'local') return result;
         const classified = classifyPackageSpecifier(specifier);
-        const fallback: Resolution = {
-          kind: classified.kind === 'external' ? 'external' : 'unresolved',
-        };
         if (
-          !config ||
-          kind === 'require' ||
-          (classified.kind !== 'external' &&
-            !specifier.startsWith('@/') &&
-            !specifier.startsWith('~/')) ||
-          /[\\:*?#]|\p{Cc}/u.test(specifier) ||
-          specifier.split('/').some((part) => !part || part === '.' || part === '..')
+          classified.kind === 'external' &&
+          manifest.declaredDependencyNames.has(classified.packageName)
         )
-          return fallback;
-        const mapped = mapTargets(specifier, config.paths);
-        if (!mapped && !config.implicit) return fallback;
-        const explicitExtension = config.mode === 'node16' && (esm || kind === 'dynamic-import');
-        const targets = mapped ?? [specifier];
-        for (const pass of config.mode === 'node10' ? node10Passes : combinedPass) {
-          for (const target of targets) {
-            const result = findSource(
-              manifest.root,
-              files,
-              config.base,
-              target,
-              explicitExtension,
-              mapped !== undefined,
-              pass,
-            );
-            if (!result) continue;
-            if (
-              result.kind === 'local' &&
-              classified.kind === 'external' &&
-              manifest.declaredDependencyNames.has(classified.packageName)
-            )
-              return { kind: 'collision', packageName: classified.packageName };
-            return result;
-          }
-        }
-        return { kind: 'unresolved' };
+          return { kind: 'collision', packageName: classified.packageName };
+        return result;
       },
     };
   };

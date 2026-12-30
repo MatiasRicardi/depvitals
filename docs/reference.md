@@ -305,6 +305,10 @@ The scanner checks exact selectors and supported top-level option shapes against
 
 The v5 `angular.builder` fact points to the original field, such as `/projects/shop/architect/build/builder`, with its decoded value. Only declared providers receive this credit. Ordinary imports in components, modules and tests retain independent source evidence. No builder or application code runs.
 
+For selectable build and test variants, declared module polyfills such as `zone.js/testing` get `angular.polyfill` evidence. Literal `styles` and `scripts` entries under `node_modules/<package>/` get `angular.asset` evidence. Objects support `input`, `bundleName` and `inject`. The pointer identifies the option that supplied the value, including named overrides. Paths under `node_modules` are read as strings only.
+
+Global stylesheets and direct TypeScript `@Component` metadata (`templateUrl`, `styleUrl`, `styleUrls`) can link to files within the package. Component selection follows local imports, re-exports and literal dynamic imports from each selected TypeScript project, including components outside its root file globs. The scanner skips line comments in SCSS, Sass and Less and recognizes leading quoted CSS `@import` statements for package stylesheets, including static media qualifiers, and explicit `node_modules` stylesheet links in HTML. Evidence pairs the original import or tag with its config field or component literal. The scanner follows one link, skips ignored paths, symlinks and nested packages, and does not evaluate templates or preprocessors. Unsupported and undeclared asset hints do not create missing dependencies.
+
 ### Next.js runtime usage
 
 A direct `next dev`, `next build` or `next start` command in the root package scripts and a page with a default export can establish use of declared `react` and `react-dom` packages. Examples include `app/products/[id]/page.tsx` and `src/pages/blog/[...slug].jsx`. The scanner selects `app` and `pages` independently. A router directory at the root takes precedence over its counterpart in `src`, even when the root directory is empty.
