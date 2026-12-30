@@ -301,3 +301,40 @@ it('distinguishes literal member names from modifiers and stops cyclic aliases',
     names('{{free}}', '<script setup lang="ts">type A=B;type B=A;defineProps<A>()</script>'),
   ).toEqual(['free']);
 });
+
+it('keeps control conditions visible alongside object methods named after keywords', () => {
+  expect(names('{{ items.map(item => { if (ready) { use(item) } }) }}')).toEqual([
+    'items',
+    'ready',
+    'use',
+  ]);
+  expect(names('{{ items.map(item => { while (check(item)) { use(item) } }) }}')).toEqual([
+    'items',
+    'check',
+    'use',
+  ]);
+  expect(names('<div :data="{ if(ready) { return ready + outer } }"/>')).toEqual(['outer']);
+});
+
+it.each([
+  'function\n named() {}',
+  'class\n Named {}',
+  'class Named\n extends Base {}',
+  'class extends\n Base {}',
+])('keeps later bindings after a multiline %s head', (head) => {
+  expect(
+    names(
+      '{{second}} {{outside}}',
+      '<script setup>const first = ' + head + ', second = 1\nfoo(), outside</script>',
+    ),
+  ).toEqual(['outside']);
+});
+
+it('distinguishes a multiline class body from a statement after a property access', () => {
+  expect(
+    names(
+      '{{second}} {{outside}}',
+      '<script setup>const first = class Named\n{}, second = obj.function\nfoo(), outside</script>',
+    ),
+  ).toEqual(['outside']);
+});

@@ -239,7 +239,13 @@ class Template implements VueTemplateVisitor {
       )
         return;
       if (t.kind !== 'punct') continue;
-      const method: boolean = t.value === ')' && text(tokens[i + 1]) === '{';
+      // Control heads also end in ') {'. Only object method signatures
+      // bind parameters here (class bodies are unsupported above).
+      const method: boolean =
+        t.value === ')' &&
+        t.matchingOpen !== undefined &&
+        tokens[t.matchingOpen]?.signatureContext?.isClassMember === false &&
+        text(tokens[i + 1]) === '{';
       if (!method && t.operator !== 'arrow') continue;
       const prev: Token | undefined = method ? t : tokens[i - 1];
       if (prev?.kind === 'identifier') {

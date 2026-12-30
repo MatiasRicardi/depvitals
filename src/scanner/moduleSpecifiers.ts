@@ -5197,9 +5197,22 @@ function moduleVariableMatches(
       isMemberExpressionEnd(previous) &&
       !(
         previous.kind === 'identifier' &&
-        ['as', 'satisfies', 'new', 'typeof', 'void', 'instanceof', 'in'].includes(previous.value)
+        !previous.propertyName &&
+        [
+          'as',
+          'satisfies',
+          'new',
+          'typeof',
+          'void',
+          'instanceof',
+          'in',
+          'function',
+          'class',
+          'extends',
+        ].includes(previous.value)
       ) &&
-      !(token.kind === 'identifier' && ['as', 'satisfies'].includes(token.value)) &&
+      !(token.kind === 'identifier' && ['as', 'satisfies', 'extends'].includes(token.value)) &&
+      !(token.kind === 'punct' && token.value === '{' && token.memberSeparator) &&
       !expressionContinues(
         source[token.offset] ?? '',
         token.kind === 'identifier' ? token.value : undefined,
