@@ -12,6 +12,7 @@ const builder = '@angular/build:application';
 const options = { tsConfig: 'app.json', browser: 'src/main.ts' };
 const build = { builder, options };
 const base = '/projects/shop/architect/build';
+let scratch: string;
 let root: string;
 async function put(file: string, data: unknown): Promise<void> {
   const path = join(root, file);
@@ -19,13 +20,14 @@ async function put(file: string, data: unknown): Promise<void> {
   await writeFile(path, typeof data === 'string' ? data : JSON.stringify(data));
 }
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'depvitals-angular-tools-'));
+  scratch = await mkdtemp(join(tmpdir(), 'depvitals-angular-tools-'));
+  root = join(scratch, 'projects', 'shop');
   await put('package.json', { dependencies });
   await put('src/main.ts', 'export {};');
   await put('app.json', { files: ['src/main.ts'] });
 });
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rm(scratch, { recursive: true, force: true });
 });
 async function workspace(
   architect: object = { build },
@@ -151,6 +153,27 @@ it('reports exact selected cache and output directories, preserving nested names
       unusedDependencies: ['rxjs', 'tslib'],
       missingDependencies: ['authored', 'nested-cache', 'nested-output'],
     },
+  });
+});
+it('scans a project beneath a linked parent with populated Vite cache and build output', async () => {
+  await workspace({ build: { builder, options: { ...options, outputPath: 'release' } } });
+  await put('src/main.ts', "import 'rxjs';");
+  await put('release/bundle.js', "import 'output-probe';");
+  const deps = '.angular/cache/20.3.0/shop/vite/deps';
+  await put(deps + '/package.json', { type: 'module' });
+  await put(deps + '/bundle.js', "import 'cache-probe';");
+  const alias = join(scratch, 'alias');
+  await symlink(dirname(root), alias, 'junction');
+  const cli = await runCli(['--typescript', 'off', '--format', 'json', '--diagnostics'], {
+    cwd: join(alias, 'shop'),
+    version: '0.9.0',
+  });
+  expect(cli.stderr).toBe('');
+  expect(cli.exitCode).toBe(1);
+  expect(JSON.parse(cli.stdout)).toMatchObject({
+    scope: { ignorePaths: ['.angular/cache', 'release'] },
+    diagnostics: { sourceFilesScanned: 1 },
+    findings: { unusedDependencies: ['tslib'], missingDependencies: [] },
   });
 });
 it('uses the configured cache instead of the default and retains existing ignores', async () => {

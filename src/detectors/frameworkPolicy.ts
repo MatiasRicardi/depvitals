@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { eligibleAngularTargets } from '../config/angularTargets.js';
 import type { FrameworkInputs } from '../config/frameworkInputs.js';
@@ -241,6 +241,9 @@ export async function frameworkPolicy(
   const policy = await nextPolicy(manifest, raw, original, inputs, graph, capture);
   const workspace = inputs.selected.find((i) => i.family === 'angular');
   if (!workspace || !graph.angular?.length || graph.skipped.length) return policy;
+  // A parent of the selected root may be an alias (e.g. /tmp on macOS).
+  // Keep canonical checks below the root without changing reported paths.
+  const root = await realpath(manifest.root);
   const inventory = new Map<string, boolean>();
   for (const { compiler } of graph.angular) {
     for (const key of ['main', 'browser']) {
@@ -253,7 +256,7 @@ export async function frameworkPolicy(
         matchesIgnoredPath(path, policy.ignorePaths)
       )
         continue;
-      inventory.set(path, await owned(manifest.root, path, false).catch(() => false));
+      inventory.set(path, await owned(root, path, false).catch(() => false));
     }
   }
   const targets = eligibleAngularTargets(graph, inventory);
@@ -283,9 +286,9 @@ export async function frameworkPolicy(
     )
       continue;
     try {
-      if (!(await owned(manifest.root, output, true))) continue;
+      if (!(await owned(root, output, true))) continue;
       const files = await outputFiles(
-        manifest.root,
+        root,
         output,
         policy.ignorePaths,
         graph,
@@ -297,7 +300,7 @@ export async function frameworkPolicy(
     }
   }
   const reachable = [...candidates.values()].some((files) => files.size)
-    ? await reachableInputs(manifest, graph, policy.ignorePaths, capture)
+    ? await reachableInputs({ ...manifest, root }, graph, policy.ignorePaths, capture)
     : new Set<string>();
   for (const [output, files] of candidates) {
     if (!matchesIgnoredPath(output, ignored) && ![...files].some((file) => reachable.has(file)))
