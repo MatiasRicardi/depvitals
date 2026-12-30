@@ -283,22 +283,28 @@ function provesFramework({ rule, origin: o, provider: p, selector: s, owner }) {
     }
     case 'angular.builder':
       return same() && s === o.value && angularBuilder(o) === owner;
-    case 'angular.aot':
+    case 'angular.aot': {
+      // The original v5 example placed the compiler config first.
+      const [builder, config] = option ? [p, o] : [o, p];
+      const target =
+        /^(\/projects\/[^/]+\/(?:architect|targets)\/build)\/(?:options|configurations\/[^/]+)\/tsConfig$/u.exec(
+          config.pointer,
+        );
       return (
-        o.file === 'angular.json' &&
-        option?.[1].endsWith('/build') &&
-        option[2] === 'tsConfig' &&
-        /\.json$/u.test(o.value) &&
-        !/[\\:?#]|\p{Cc}/u.test(o.value) &&
-        o.value
+        config.file === 'angular.json' &&
+        target &&
+        /\.json$/u.test(config.value) &&
+        !/[\\:?#]|\p{Cc}/u.test(config.value) &&
+        config.value
           .replace(/^\.\//u, '')
           .split('/')
           .every((part) => part && part !== '.' && part !== '..') &&
-        p.pointer === option[1] + '/builder' &&
-        !!angularBuilder(p) &&
+        builder.pointer === target[1] + '/builder' &&
+        !!angularBuilder(builder) &&
         ['@angular/compiler-cli', '@angular/compiler', 'typescript'].includes(s) &&
         s === owner
       );
+    }
     case 'angular.polyfill':
       if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.@+-]+)*$/u.test(s)) return false;
       return (

@@ -248,6 +248,41 @@ export function eligibleAngularTargets(
   );
 }
 
+// Angular CLI 20.3 application and browser builds default to AOT.
+// Compiler dependencies are justified by the build, never by a serve/test
+// target, a dependency of a plugin, or the presence of a root tsconfig.
+function aotEvidence(compiler: Variant, declared: ReadonlySet<string>): FrameworkEvidence[] {
+  const { pointer, options, selector } = compiler;
+  const ts = options['tsConfig'];
+  if (
+    !pointer.endsWith('/build') ||
+    options['aot'] === false ||
+    typeof ts !== 'string' ||
+    !ts.endsWith('.json') ||
+    /[\\:?#]|\p{Cc}/u.test(ts) ||
+    ts
+      .replace(/^\.\//u, '')
+      .split('/')
+      .some((part) => !part || part === '.' || part === '..')
+  )
+    return [];
+  const origin = { file: 'angular.json', pointer: pointer + '/builder', value: selector };
+  const provider = { file: 'angular.json', pointer: compiler.optionPointer('tsConfig'), value: ts };
+  const facts: FrameworkEvidence[] = [];
+  for (const owner of ['@angular/compiler', '@angular/compiler-cli', 'typescript']) {
+    if (declared.has(owner))
+      facts.push({
+        kind: 'framework',
+        rule: 'angular.aot',
+        owner,
+        origin,
+        provider,
+        selector: owner,
+      });
+  }
+  return facts;
+}
+
 export function angularBuilderEvidence(
   targets: readonly AngularSelection[],
   declared: ReadonlySet<string>,
@@ -271,6 +306,7 @@ export function angularBuilderEvidence(
   }
   for (const { compiler, server } of targets) {
     credit(compiler);
+    facts.push(...aotEvidence(compiler, declared));
     if (server) credit(server);
   }
   return facts;

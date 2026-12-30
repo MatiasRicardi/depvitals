@@ -458,3 +458,20 @@ it('checks Angular stylesheet owners and their source-relative links independent
   expect(verify(doc.replace('./view.css', './other.css'))).toBe(2);
   expect(verify(doc.replaceAll('bootstrap/site.css', 'other/site.css'))).toBe(2);
 });
+
+it('accepts Angular build-first AOT proof and rejects another target or a traversal', () => {
+  const doc = JSON.parse(fixture('scan-clean')) as {
+    packages: { evidence: FrameworkEvidence[] }[];
+  };
+  const fact = doc.packages.flatMap((row) => row.evidence).find((e) => e.rule === 'angular.aot');
+  if (!fact) throw new Error('missing AOT fixture');
+  [fact.origin, fact.provider] = [fact.provider, fact.origin];
+  const text = JSON.stringify(doc);
+  expect(verify(text)).toBe(0);
+  expect(
+    verify(text.replace('/architect/build/options/tsConfig', '/architect/test/options/tsConfig')),
+  ).toBe(2);
+  expect(
+    verify(text.replace('"value":"tsconfig.app.json"', '"value":"../tsconfig.app.json"')),
+  ).toBe(2);
+});

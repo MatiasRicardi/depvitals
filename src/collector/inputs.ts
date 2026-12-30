@@ -4,7 +4,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { nextPolicy } from '../detectors/nextProject.js';
+import { frameworkPolicy } from '../detectors/frameworkPolicy.js';
 import {
   prepareGraph,
   graphSnapshot,
@@ -193,7 +193,7 @@ export async function readTypeScriptInputs(
     ? await prepareGraph(manifest, originalPolicy, rootEntries, rootBytes, capture)
     : undefined;
   const policy = prepared
-    ? await nextPolicy(
+    ? await frameworkPolicy(
         manifest,
         rawManifest,
         originalPolicy,

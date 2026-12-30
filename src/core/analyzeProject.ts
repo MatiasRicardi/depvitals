@@ -79,6 +79,7 @@ import { createTypeScriptSourceResolver } from '../scanner/typescriptAliases.js'
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
 import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
+import { AnalysisError } from './analysisError.js';
 import type { ScanContext } from './scanContext.js';
 import {
   declarationGroupsFor,
@@ -183,33 +184,7 @@ export type AnalysisOptions = {
   readonly ignoreDependencies?: readonly string[] | undefined;
 };
 
-/**
- * Why the analysis could not complete.
- *
- * - `unreadable-source`: a discovered source file could not be read from disk.
- * - `invalid-source`: a discovered source file reached a lexical state from which the specifier
- *   extractor cannot safely continue (an unterminated string/comment/template/regex, or a malformed
- *   string escape).
- */
-export type AnalysisErrorCode = 'unreadable-source' | 'invalid-source';
-
-/**
- * Operational error for the dependency-analysis engine.
- *
- * The `code` lets callers (the CLI in a later step) render a clean message without matching on error
- * strings, and the preserved `cause` keeps the original filesystem or parsing failure. The affected
- * source-file path is always included in the message so an unreadable or invalid file is never
- * silently skipped.
- */
-export class AnalysisError extends Error {
-  readonly code: AnalysisErrorCode;
-
-  constructor(message: string, code: AnalysisErrorCode, cause?: unknown) {
-    super(message, cause === undefined ? undefined : { cause });
-    this.name = 'AnalysisError';
-    this.code = code;
-  }
-}
+export { AnalysisError, type AnalysisErrorCode } from './analysisError.js';
 
 /**
  * Analyze the single project rooted at `projectRoot` and return the structured unused/missing result.
@@ -925,11 +900,7 @@ async function readAndExtract(
     });
   } catch (error) {
     if (error instanceof ModuleSpecifierError || error instanceof VueScriptError) {
-      throw new AnalysisError(
-        `Source file ${file} could not be analyzed: ${messageOf(error)}`,
-        'invalid-source',
-        error,
-      );
+      throw AnalysisError.invalidSource(file, error);
     }
 
     throw error;
