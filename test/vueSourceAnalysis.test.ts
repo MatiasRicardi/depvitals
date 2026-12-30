@@ -596,6 +596,41 @@ it.each([
   );
 });
 
+it.each([
+  ['file', 'src/components/ElButton.vue', 'file', false],
+  ['nested directory', 'src/components/ui', 'junction', false],
+  ['component directory', 'src/components', 'junction', false],
+  ['unrelated file', 'src/components/Other.vue', 'file', true],
+] as const)(
+  'accounts for a skipped %s link without reading its target',
+  async (_, path, type, credited) => {
+    await project(componentProject, async (root, scratch) => {
+      const outside = join(scratch, 'outside');
+      await mkdir(outside);
+      const target = join(outside, 'ElButton.vue');
+      await writeFile(
+        target,
+        '<script>import "outside-missing"; const broken = \'unfinished</script>',
+      );
+      const link = join(root, path);
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(type === 'file' ? target : outside, link, type);
+
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings).toEqual({
+        unusedDependencies: credited ? ['unrelated'] : ['element-plus', 'unrelated'],
+        unusedDevDependencies: [],
+        missingDependencies: [],
+      });
+      const evidence = report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence;
+      if (credited) expect(evidence).toMatchObject([{ kind: 'framework', rule: 'vue.component' }]);
+      else expect(evidence).toEqual([]);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(credited ? 2 : 1);
+      expect(await readFile(target, 'utf8')).toContain('outside-missing');
+    });
+  },
+);
+
 it('bypasses excluded local buttons when component dirs is empty', async () => {
   await project(
     {

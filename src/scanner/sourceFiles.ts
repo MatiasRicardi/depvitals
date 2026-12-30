@@ -217,17 +217,19 @@ async function walk(
   )
     return;
   for (const entry of entries) {
-    // Never follow symlinks: this avoids cycles, duplicates and escaping the project tree.
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-
-    if (!relativeDirectory && entry.isDirectory()) options.onRootDirectory?.(entry.name);
-
     // Build the portable matching path from directory entries, preserving literal backslashes on
     // POSIX. Only traversal separators become '/', independently of the host's native separator.
     const relativePath =
       relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
+
+    // Never follow symlinks. Report their paths because a skipped link may shadow a local
+    // component. Non-Vue links may be directories, and their targets are never inspected.
+    if (entry.isSymbolicLink()) {
+      options.onSkippedPath?.(relativePath, !entry.name.endsWith('.vue'));
+      continue;
+    }
+
+    if (!relativeDirectory && entry.isDirectory()) options.onRootDirectory?.(entry.name);
     if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) {
       if (entry.isFile() || entry.isDirectory())
         options.onSkippedPath?.(relativePath, entry.isDirectory());
