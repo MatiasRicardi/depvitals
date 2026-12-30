@@ -1,7 +1,14 @@
-import { camel, lex, pascal, scriptBindings, text, type Locals } from './vueBindings.js';
+import {
+  callArguments,
+  camel,
+  lex,
+  pascal,
+  scriptBindings,
+  text,
+  type Locals,
+} from './vueBindings.js';
 import type { SourceEvidence } from '../core/evidence.js';
 import {
-  expressionTypeArgumentEnd,
   createSourcePositioner,
   indexClosingDelimiters,
   moduleVariables,
@@ -86,6 +93,7 @@ function aliases(value: string, offset: number, typescript: boolean): Pattern | 
         i = close.get(i) ?? i;
       }
     const reads: [number, number][] = [];
+    const bounds = new Map<number, number | null>();
     // Patterns can read values in computed keys and initializers. Leave
     // nested expressions to the ordinary expression walker.
     for (let i = 2; i < end; i++) {
@@ -97,8 +105,11 @@ function aliases(value: string, offset: number, typescript: boolean): Pattern | 
         i = last;
       } else if (t.operator === 'assignment') {
         let j = i + 1;
-        while (j < end && ![',', ']', '}'].includes(text(tokens[j]) ?? ''))
+        while (j < end && ![',', ']', '}'].includes(text(tokens[j]) ?? '')) {
+          if (typescript && tokens[j - 1]?.kind === 'identifier')
+            j = callArguments(tokens, j, source, bounds);
           j = (close.get(j) ?? j) + 1;
+        }
         reads.push([base + t.endOffset, base + (tokens[j]?.offset ?? t.endOffset)]);
         i = j - 1;
       }
@@ -286,9 +297,9 @@ class Template implements VueTemplateVisitor {
       if (t?.kind === 'punct') {
         const ch = t.syntheticBoundary ? (wrapped[t.offset] === '$' ? '{' : '}') : t.value;
         if (this.typescript && ch === '<' && tokens[i - 1]?.kind === 'identifier') {
-          const after = expressionTypeArgumentEnd(wrapped, t.offset, wrapped.length, bounds);
-          if (after !== undefined) {
-            while ((tokens[i + 1]?.offset ?? wrapped.length) < after) i++;
+          const args = callArguments(tokens, i, wrapped, bounds);
+          if (args !== i) {
+            i = args - 1;
             continue;
           }
         }

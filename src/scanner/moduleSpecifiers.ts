@@ -318,6 +318,7 @@ export type Token = {
       readonly value: string;
       readonly propertyName?: boolean;
       readonly typeOnly?: boolean;
+      readonly declarationKeyword?: boolean;
       readonly topLevel?: boolean;
       readonly evidenceReference?: 'import' | 'export' | 'process';
       readonly restrictedStatement?: 'jump' | 'debugger';
@@ -337,6 +338,7 @@ export type Token = {
       readonly offset: number;
       readonly endOffset: number;
       readonly memberSeparator?: boolean;
+      readonly typedBody?: boolean;
       readonly expressionEnd?: boolean;
       readonly syntheticBoundary?: boolean;
       readonly operator?: 'assignment' | 'arrow' | 'other';
@@ -748,6 +750,7 @@ function tokenize(
     memberAtToken = undefined;
     const ch = source[i];
     let typedArrowContext: FuncContext | undefined;
+    let typedBody = false;
     let inType = typeAnnotation !== undefined;
     let closedClassMemberBoundary = false;
     let closedExpressionBrace = false;
@@ -1435,6 +1438,7 @@ function tokenize(
         !annotation.typeOperandExpected
       ) {
         // A complete type was read, so this brace opens the runtime body.
+        typedBody = true;
         typeAnnotation = undefined;
         inType = false;
         lineTerminatorSinceLastToken = false;
@@ -1781,6 +1785,7 @@ function tokenize(
           annotationArgumentsEnd: undefined,
         });
       }
+      let declarationKeyword = false;
       const classPropertyName =
         value === 'class' &&
         (insideObjectLiteral() || insideClassBody()) &&
@@ -1795,13 +1800,14 @@ function tokenize(
         const isExportDefault =
           isIdentifier(tokens[tokens.length - 1], 'default') &&
           isIdentifier(tokens[tokens.length - 2], 'export');
+        declarationKeyword =
+          isExportDefault || (previousIdentifier !== 'extends' && !expressionPosition);
         pendingClassContexts.push({
           parenDepth,
           bracketDepth,
           braceDepth: braceContexts.length,
           frameDepth: frames.length,
-          isExpression:
-            !isExportDefault && (previousIdentifier === 'extends' || expressionPosition),
+          isExpression: !declarationKeyword,
         });
       }
       // Public and private member names preserve expression grammar even with keyword spellings.
@@ -1900,6 +1906,13 @@ function tokenize(
         const isAsync =
           previousIdentifier === 'async' && prevKind === 'identifier' && !tokenLineBreakBefore;
 
+        const isExpression = isAsync
+          ? asyncFunctionIsExpression
+          : !(
+              isIdentifier(tokens[tokens.length - 1], 'default') &&
+              isIdentifier(tokens[tokens.length - 2], 'export')
+            ) && expressionPosition;
+        declarationKeyword = !isExpression;
         pendingFunctionContexts.push({
           requireScope: {
             parent: requireScopes[requireScopes.length - 1],
@@ -1908,12 +1921,7 @@ function tokenize(
           },
           async: isAsync,
           generator: false,
-          isExpression: isAsync
-            ? asyncFunctionIsExpression
-            : !(
-                isIdentifier(tokens[tokens.length - 1], 'default') &&
-                isIdentifier(tokens[tokens.length - 2], 'export')
-              ) && expressionPosition,
+          isExpression,
           parenDepth,
           bracketDepth,
           braceDepth: braceContexts.length,
@@ -2011,6 +2019,7 @@ function tokenize(
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
         ...(inType ? { typeOnly: true } : {}),
+        ...(declarationKeyword ? { declarationKeyword: true } : {}),
         ...(atRoot && !isMemberName ? { topLevel: true } : {}),
         ...(evidenceReference === undefined ? {} : { evidenceReference }),
         ...(restrictedStatement === undefined ? {} : { restrictedStatement }),
@@ -2539,6 +2548,7 @@ function tokenize(
         ? { expressionEnd: true }
         : {}),
       ...equalsOperator,
+      ...(typedBody || typedArrowContext !== undefined ? { typedBody: true } : {}),
       ...(openingSignature === undefined ? {} : { signatureContext: openingSignature }),
       ...(matchingOpen !== undefined ? { matchingOpen } : {}),
       ...(closedClassMemberBoundary || opensClassMemberBoundary || (ch === ';' && insideClassBody())
@@ -3768,7 +3778,7 @@ function memberDeclarationHead(
         const modifier =
           MEMBER_MODIFIERS.has(token.value) ||
           (insideClassBody && ['accessor', 'declare', 'readonly'].includes(token.value));
-        if (modifier && startsMethodModifier) {
+        if (modifier && (startsMethodModifier || token.value === 'get' || token.value === 'set')) {
           index--;
           continue;
         }
@@ -5186,8 +5196,10 @@ function moduleVariableMatches(
   const delimiters = indexClosingDelimiters(tokens);
   const close = (index: number): number | undefined => delimiters.get(index);
   let declaration = false;
+  let annotation = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
+    if (token?.kind === 'punct' && token.operator === 'assignment') annotation = false;
     // A comma in a new expression statement cannot introduce another binding.
     const previous = tokens[i - 1];
     if (
@@ -5198,18 +5210,20 @@ function moduleVariableMatches(
       !(
         previous.kind === 'identifier' &&
         !previous.propertyName &&
-        [
-          'as',
-          'satisfies',
-          'new',
-          'typeof',
-          'void',
-          'instanceof',
-          'in',
-          'function',
-          'class',
-          'extends',
-        ].includes(previous.value)
+        ((annotation &&
+          (TYPE_OPERAND_KEYWORDS.has(previous.value) || previous.value === 'unique')) ||
+          [
+            'as',
+            'satisfies',
+            'new',
+            'typeof',
+            'void',
+            'instanceof',
+            'in',
+            'function',
+            'class',
+            'extends',
+          ].includes(previous.value))
       ) &&
       !(token.kind === 'identifier' && ['as', 'satisfies', 'extends'].includes(token.value)) &&
       !(token.kind === 'punct' && token.value === '{' && token.memberSeparator) &&
@@ -5252,6 +5266,7 @@ function moduleVariableMatches(
     }
     const start = i + 1;
     const end = close(start) ?? start;
+    annotation = isPunct(tokens[end + 1], ':');
     if (bindingMatches(tokens, start, end + 1, close, (t) => matches(t.value))) return true;
     i = end;
   }

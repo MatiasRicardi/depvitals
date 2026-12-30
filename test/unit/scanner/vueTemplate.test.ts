@@ -338,3 +338,85 @@ it('distinguishes a multiline class body from a statement after a property acces
     ),
   ).toEqual(['outside']);
 });
+
+it('binds multiline object accessors without hiding conditions', () => {
+  expect(
+    names('<div :data="{ set\nvalue(arg) { use(arg) }, get\nother(){return source} }"/>'),
+  ).toEqual(['use', 'source']);
+});
+
+it.each(['keyof\nShape', 'readonly\nstring[]', 'unique\nsymbol'])(
+  'continues variable annotations after %s',
+  (type) => {
+    expect(
+      names(
+        '{{second}} {{outside}}',
+        '<script setup lang="ts">let first: ' + type + ', second=1\nfoo(), outside</script>',
+      ),
+    ).toEqual(['outside']);
+  },
+);
+
+it.each([
+  'data(): { x: number } { return { x: 1 } }',
+  'setup(): State { return { x } }',
+  'setup: (): {x: number} => ({ x: 1 })',
+  'data: function(): State { return {x:1} }',
+  'async setup(): Promise<{x:number}> { return {x:1} }',
+])('exposes only runtime return keys from %s', (option) => {
+  expect(
+    names(
+      '{{x}} {{other}}',
+      '<script lang="ts">export default {' + option + ', unrelated(){return {other}}}</script>',
+    ),
+  ).toEqual(['other']);
+});
+
+it('keeps named expressions private while exposing actual declarations', () => {
+  const script =
+    '<script setup>const fn = function inside(){}; const cls = class Inside {}; const task = async function hidden(){}; function visible(){} class Local{} </script>';
+  expect(
+    names('{{inside}} <Inside/> {{Inside}} {{hidden}} {{visible}} <Local/> {{fn}} {{cls}}', script),
+  ).toEqual(['inside', 'Inside', 'Inside', 'hidden']);
+});
+
+it.each([
+  "defineModel('title')",
+  "defineModel<string>('title', {required:true})",
+  'defineModel()',
+  'defineModel<string>(opts)',
+  'defineModel<number>({default:0})',
+])('exposes the prop declared by %s', (call) => {
+  expect(
+    names(
+      '{{title}} {{modelValue}} {{other}}',
+      '<script setup lang="ts">const model=' + call + '</script>',
+    ),
+  ).toEqual([call.includes('title') ? 'modelValue' : 'title', 'other']);
+});
+
+it('keeps generic calls intact in parameter and slot defaults', () => {
+  expect(
+    names(
+      '{{xs.map((x = get<A,B>(fallback)) => x)}}<div v-slot="{ value = get<A,B>(other) }">{{value}}</div>',
+      '<script setup lang="ts">const local=1</script>',
+    ),
+  ).toEqual(['xs', 'get', 'fallback', 'get', 'other']);
+});
+
+it('keeps a runtime identifier named readonly separate from type operators', () => {
+  expect(
+    names(
+      '{{outside}}',
+      '<script setup lang="ts">const first: string = readonly\nfoo(), outside</script>',
+    ),
+  ).toEqual(['outside']);
+});
+it('does not register keys from an annotation or nested callback', () => {
+  expect(
+    names(
+      '{{local}} {{typeOnly}} {{nested}}',
+      '<script lang="ts">export default {setup: (): {local: number; typeOnly?: string} => {const f=()=>{return {nested}};return {local:1}}}</script>',
+    ),
+  ).toEqual(['typeOnly', 'nested']);
+});

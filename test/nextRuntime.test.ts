@@ -323,6 +323,7 @@ it.each(['next.config.js', 'next.config.mjs', 'next.config.ts'])(
   },
 );
 it.each([
+  'interface Home {} let first: keyof\nShape, Home = () => null; export default Home;',
   'interface Home {} const other = 0, Home = () => null; export default Home;',
   'type Home = {}; const other = fn(1,2), Home = () => null; export { Home as default };',
   'interface Home {} const other=\n fn(1,2), Home=()=>null; export default Home;',
