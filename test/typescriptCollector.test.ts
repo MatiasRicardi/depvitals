@@ -1668,3 +1668,51 @@ it.each(['default', 'json'] as const)(
   },
   30000,
 );
+
+it('retains Angular JSON glob inputs in the compiler fingerprint', async () => {
+  await project(async (root) => {
+    await installCompiler(root);
+    await write(
+      root,
+      'angular.json',
+      JSON.stringify({
+        version: 1,
+        projects: {
+          shop: {
+            projectType: 'application',
+            root: '',
+            sourceRoot: 'src',
+            architect: {
+              build: {
+                builder: '@angular/build:application',
+                options: {
+                  tsConfig: 'tsconfig.json',
+                  browser: 'src/main.ts',
+                  outputPath: 'release',
+                  deleteOutputPath: false,
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+    await write(
+      root,
+      'tsconfig.json',
+      JSON.stringify({
+        compilerOptions: { module: 'Node16', resolveJsonModule: true },
+        files: ['src/main.ts'],
+        include: ['**/*.json'],
+      }),
+    );
+    await write(root, 'src/main.ts', "import data from '../release/data.json'; console.log(data);");
+    await write(root, 'release/data.json', '{"value":1}');
+    const { text } = await collectGraphEvidence(root);
+    const context = await createScanContext(root, {
+      memory: Buffer.from(text),
+      artifactVersion: 2,
+    });
+    expect(context.config.ignorePaths).toEqual([]);
+  });
+}, 30000);

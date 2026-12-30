@@ -271,3 +271,69 @@ it('keeps an overridden output in scope and prunes only the selected replacement
   expect(result.config.ignorePaths).toEqual(['current']);
   expect(result.findings.missingDependencies).toEqual(['actual']);
 });
+
+it.each(['cache', 'real package', 'other path', 'other manifest', 'build', 'shared path'])(
+  'checks Vite optimizer boundaries in %s',
+  async (mode) => {
+    const outputPath =
+      mode === 'shared path' ? '.angular/cache' : mode === 'build' ? 'release' : 'site';
+    const dir = mode === 'build' ? 'release' : '.angular/cache';
+    const deps = dir + '/20.3.0/shop/' + (mode === 'other path' ? 'lib' : 'vite') + '/deps';
+    await workspace({ build: { builder, options: { ...options, outputPath } } });
+    await put(
+      deps + '/package.json',
+      mode === 'real package' ? { type: 'module', name: 'child' } : { type: 'module' },
+    );
+    if (mode === 'other manifest') await put(dir + '/child/package.json', {});
+    await put(deps + '/bundle.js', "import 'rxjs'; import 'probe';");
+    const result = await scan();
+    expect(result.config.ignorePaths).toEqual(mode === 'cache' ? [dir] : []);
+    if (mode === 'cache') {
+      expect(result.findings.missingDependencies).toEqual([]);
+      expect(result.findings.unusedDependencies).toContain('rxjs');
+    }
+  },
+);
+
+const component =
+  "import {Component} from '@angular/core'; @Component({styleUrl:'../release/theme.scss'}) class App {}";
+const entrySources = {
+  helper: "import '../release/helper';",
+  style: component,
+  template: component.replace(
+    "styleUrl:'../release/theme.scss'",
+    "templateUrl:'../release/view.html'",
+  ),
+  transitive: "import './barrel';",
+  unreachable: 'export {};',
+  missing: component.replace('theme.scss', 'absent.scss'),
+};
+it.each(Object.entries(entrySources))(
+  'protects reachable Angular inputs in a build directory (%s)',
+  async (mode, source) => {
+    await put('package.json', {
+      dependencies: { ...dependencies, bootstrap: '1', '@angular/core': '1' },
+    });
+    await workspace({
+      build: { builder, options: { ...options, outputPath: 'release', deleteOutputPath: false } },
+    });
+    await put('src/main.ts', source);
+    await put('src/barrel.ts', "import './main'; import './view';");
+    await put('src/view.ts', component);
+    if (mode === 'helper') await put('release/helper.ts', "import 'rxjs';");
+    else if (mode === 'template')
+      await put(
+        'release/view.html',
+        '<link rel="stylesheet" href="node_modules/bootstrap/site.css">',
+      );
+    else await put('release/theme.scss', '@import "bootstrap/site.css";');
+    const result = await scan();
+    const excluded = mode === 'unreachable' || mode === 'missing';
+    expect(result.config.ignorePaths).toEqual(excluded ? ['release'] : []);
+    if (excluded) expect(result.findings.unusedDependencies).toContain('bootstrap');
+    else
+      expect(result.findings.unusedDependencies).not.toContain(
+        mode === 'helper' ? 'rxjs' : 'bootstrap',
+      );
+  },
+);

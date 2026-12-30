@@ -95,7 +95,8 @@ function decoratesClass(tokens: readonly Token[], start: number): boolean {
   return token(tokens[i]) === 'class';
 }
 
-function links(tokens: readonly Token[]): Token[] {
+export function componentLinks(tokens: readonly Token[], source: string): Token[] {
+  if (!source.includes('Component') || !source.includes('@angular/core')) return [];
   const names = new Set<string>();
   for (let i = 0; i < tokens.length; i++) {
     const keyword = tokens[i];
@@ -129,7 +130,12 @@ function links(tokens: readonly Token[]): Token[] {
   const result: Token[] = [];
   function accept(part: Token[], pattern: RegExp): void {
     const first = part[0];
-    if (part.length === 1 && first?.kind === 'string' && pattern.test(first.value))
+    if (
+      part.length === 1 &&
+      first?.kind === 'string' &&
+      pattern.test(first.value) &&
+      source.slice(first.offset + 1, first.endOffset - 1) === first.value
+    )
       result.push(first);
   }
   let depth = 0;
@@ -362,12 +368,11 @@ export class AngularAssets {
   inspector(file: string): ((tokens: readonly Token[], source: string) => void) | undefined {
     if (!file.endsWith('.ts') || file.endsWith('.d.ts') || !this.inventory.get(file)) return;
     return (tokens, source) => {
-      if (!source.includes('Component') || !source.includes('@angular/core')) return;
+      const assets = componentLinks(tokens, source);
+      if (!assets.length) return;
       const position = createSourcePositioner(source);
-      for (const t of links(tokens)) {
-        if (t.kind !== 'string' || source.slice(t.offset + 1, t.endOffset - 1) !== t.value)
-          continue;
-        if (!style.test(t.value) && !template.test(t.value)) continue;
+      for (const t of assets) {
+        if (t.kind !== 'string') continue;
         this.link(posix.dirname(file), t.value, {
           file,
           position: position(t.offset),

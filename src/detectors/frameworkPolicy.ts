@@ -7,7 +7,22 @@ import type { ProjectConfig } from '../config/readProjectConfig.js';
 import { membership } from '../config/typescriptMembership.js';
 import type { TypeScriptGraph } from '../config/typescriptGraph.js';
 import type { ProjectManifest, ProjectManifestData } from '../scanner/projectManifest.js';
-import { isSupportedFile, sourceDiscoveryDefaults } from '../scanner/sourceFiles.js';
+import {
+  discoverSourceFiles,
+  isSupportedFile,
+  isTypeScriptSource,
+  isTypeScriptDeclaration,
+  sourceDiscoveryDefaults,
+} from '../scanner/sourceFiles.js';
+import { readConfigFile } from '../config/readConfigFile.js';
+import { evidencePath } from '../core/evidence.js';
+import {
+  collectModuleSpecifiers,
+  hasJsxTagHint,
+  type ModuleSpecifierOccurrence,
+} from '../scanner/moduleSpecifiers.js';
+import { projectImportResolver } from '../scanner/typescriptAliases.js';
+import { componentLinks } from './angularAssets.js';
 import { nextPolicy, overlaps, protectedOutput } from './nextProject.js';
 
 type Data = Readonly<Record<string, unknown>>;
@@ -68,32 +83,52 @@ async function owned(root: string, path: string, directory: boolean): Promise<bo
   return true;
 }
 
-// An output cannot swallow a nested package or an independent compiler project.
-async function separateTree(
+// A package boundary or compiler root vetoes exclusion. Otherwise keep the
+// exact files that local imports and component metadata could still reach.
+async function outputFiles(
   root: string,
   path: string,
   ignore: readonly string[],
   graph: TypeScriptGraph,
-): Promise<boolean> {
+  optimizerCache: boolean,
+): Promise<Set<string> | undefined> {
+  const files = new Set<string>();
   const pending = [path];
   while (pending.length) {
     const dir = pending.pop();
     if (!dir) break;
     for (const entry of await readdir(join(root, dir), { withFileTypes: true })) {
-      if (['package.json', 'tsconfig.json', 'jsconfig.json'].includes(entry.name)) return true;
+      if (entry.name === 'package.json') {
+        // Vite marks prebundled modules as ESM. No other package boundary is disposable.
+        if (
+          !optimizerCache ||
+          !entry.isFile() ||
+          !/^\.angular\/cache\/\d+\.\d+\.\d+\/[^/]+\/vite\/deps$/u.test(dir)
+        )
+          return;
+        const marker = await readConfigFile(join(root, dir, entry.name), {
+          canonical: true,
+          maxBytes: 256,
+        });
+        if (!/^\s*\{\s*"type"\s*:\s*"module"\s*\}\s*$/u.test(marker.toString('utf8'))) return;
+        continue;
+      }
+      if (entry.name === 'tsconfig.json' || entry.name === 'jsconfig.json') return;
       const child = dir + '/' + entry.name;
       if (matchesIgnoredPath(child, ignore)) continue;
       if (entry.isDirectory() && !excluded.has(entry.name)) pending.push(child);
+      if (!entry.isFile()) continue;
+      if (isSupportedFile(child) || /\.(?:json|css|scss|sass|less|html?)$/u.test(child))
+        files.add(child);
       // TypeScript can select authored sources through an implicit include.
       if (
-        entry.isFile() &&
-        isSupportedFile(child) &&
+        (isSupportedFile(child) || child.endsWith('.json')) &&
         graph.projects.some((project) => membership(project, child))
       )
-        return true;
+        return;
     }
   }
-  return false;
+  return files;
 }
 
 function authoredPaths(document: Data, graph: TypeScriptGraph): string[] {
@@ -140,6 +175,60 @@ function authoredPaths(document: Data, graph: TypeScriptGraph): string[] {
   return paths;
 }
 
+// A files list describes roots only. Follow local edges before pruning outputs,
+// including components reached through barrels. Never tokenize unreferenced bundles.
+async function reachableInputs(
+  manifest: ProjectManifest,
+  graph: TypeScriptGraph,
+  ignore: readonly string[],
+  capture?: (file: string, bytes: Buffer) => void,
+): Promise<Set<string>> {
+  const files = new Map<string, boolean>();
+  for (const absolute of await discoverSourceFiles(manifest.root, {
+    ignorePaths: ignore,
+    stopAtPackage: true,
+  })) {
+    files.set(evidencePath(manifest.root, absolute), true);
+  }
+  const reachable = new Set<string>();
+  const imports = new Map<string, readonly ModuleSpecifierOccurrence[]>();
+  for (const project of graph.projects) {
+    const resolve = projectImportResolver(project, manifest, files);
+    const pending = new Set<string>();
+    for (const file of files.keys()) if (membership(project, file)) pending.add(file);
+    for (const file of pending) {
+      reachable.add(file);
+      if (file.endsWith('.vue') || isTypeScriptDeclaration(file)) continue;
+      let edges = imports.get(file);
+      if (!edges) {
+        const bytes = await readConfigFile(join(manifest.root, file), { canonical: true });
+        capture?.(file, bytes);
+        const source = bytes.toString('utf8');
+        edges = collectModuleSpecifiers(source, {
+          typescript: isTypeScriptSource(file),
+          jsx: /\.[jt]sx$/u.test(file) || (/\.[cm]?js$/u.test(file) && hasJsxTagHint(source)),
+          module: 'detect',
+          inspectTokens(tokens) {
+            if (!file.endsWith('.ts')) return;
+            for (const link of componentLinks(tokens, source)) {
+              if (link.kind === 'string')
+                reachable.add(posix.join(posix.dirname(file), link.value));
+            }
+          },
+        });
+        imports.set(file, edges);
+      }
+      for (const { specifier, kind } of edges) {
+        const target = resolve(file, specifier, kind);
+        if (target) pending.add(target);
+        if (project.options['resolveJsonModule'] === true && /^\.{1,2}\/.*\.json$/u.test(specifier))
+          reachable.add(posix.join(posix.dirname(file), specifier));
+      }
+    }
+  }
+  return reachable;
+}
+
 // Static scans and compiler snapshots must see the same generated directories.
 export async function frameworkPolicy(
   manifest: ProjectManifest,
@@ -171,16 +260,21 @@ export async function frameworkPolicy(
   if (!targets.length) return policy;
   const outputs = new Set<string>();
   const cache = cachePath(workspace.document);
-  if (cache) outputs.add(cache);
+
   for (const { compiler } of targets) {
     if (!compiler.pointer.endsWith('/build')) continue;
     const value = outputBase(compiler.options['outputPath']);
-    if (typeof value === 'string') outputs.add(value);
+    if (typeof value === 'string') outputs.add(posix.normalize(value).replace(/\/$/u, ''));
   }
+  const optimizerCache =
+    cache !== undefined &&
+    posix.normalize(cache).replace(/\/$/u, '') === '.angular/cache' &&
+    ![...outputs].some((output) => overlaps(output, '.angular/cache'));
+  if (cache) outputs.add(posix.normalize(cache).replace(/\/$/u, ''));
   const paths = authoredPaths(workspace.document, graph);
   const ignored = [...policy.ignorePaths];
-  for (const value of [...outputs].sort()) {
-    const output = posix.normalize(value).replace(/\/$/u, '');
+  const candidates = new Map<string, Set<string>>();
+  for (const output of [...outputs].sort()) {
     if (
       !output ||
       matchesIgnoredPath(output, ignored) ||
@@ -189,14 +283,25 @@ export async function frameworkPolicy(
     )
       continue;
     try {
-      if (
-        (await owned(manifest.root, output, true)) &&
-        !(await separateTree(manifest.root, output, policy.ignorePaths, graph))
-      )
-        ignored.push(output);
+      if (!(await owned(manifest.root, output, true))) continue;
+      const files = await outputFiles(
+        manifest.root,
+        output,
+        policy.ignorePaths,
+        graph,
+        optimizerCache && output === '.angular/cache',
+      );
+      if (files) candidates.set(output, files);
     } catch {
       // If directory identity cannot be established, keep authored inputs visible.
     }
+  }
+  const reachable = [...candidates.values()].some((files) => files.size)
+    ? await reachableInputs(manifest, graph, policy.ignorePaths, capture)
+    : new Set<string>();
+  for (const [output, files] of candidates) {
+    if (!matchesIgnoredPath(output, ignored) && ![...files].some((file) => reachable.has(file)))
+      ignored.push(output);
   }
   return ignored.length === policy.ignorePaths.length
     ? policy
