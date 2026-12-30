@@ -229,7 +229,8 @@ async function walk(
     const relativePath =
       relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
     if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) {
-      options.onSkippedPath?.(relativePath, entry.isDirectory());
+      if (entry.isFile() || entry.isDirectory())
+        options.onSkippedPath?.(relativePath, entry.isDirectory());
       continue;
     }
 
