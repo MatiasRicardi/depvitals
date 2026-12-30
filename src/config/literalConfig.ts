@@ -19,6 +19,10 @@ const forbiddenBindings = new Set(
    typeof var void while with yield`.split(/\s+/u),
 );
 
+export function isLiteralBinding(name: string): boolean {
+  return /^[A-Za-z_$][\w$]*$/u.test(name) && !forbiddenBindings.has(name);
+}
+
 function checkBinding(name: string): void {
   if (forbiddenBindings.has(name)) throw new InputError('invalid');
 }
@@ -45,10 +49,12 @@ export function readLiteralConfig(
   document: Record<string, unknown>;
   calls: readonly PluginCall[];
   offsets: ReadonlyMap<string, number>;
+  keyOffsets: ReadonlyMap<string, number>;
 } {
   const imports = new Map<string, Binding>();
   const calls: PluginCall[] = [];
   const offsets = new Map<string, number>();
+  const keyOffsets = new Map<string, number>();
   const word = /[a-zA-Z_$][\w$]*/y;
   const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
   // Limit expanded provenance too. A long ancestor key may occur in many pointers.
@@ -159,11 +165,14 @@ export function readLiteralConfig(
     expect('{');
     const entries = new Map<string, unknown>();
     while (!take('}')) {
+      const keyOffset = cursor;
       const key = quoted() ? string() : match(word);
       if (entries.has(key)) throw new InputError('ambiguous');
       if (key === '__proto__') throw new InputError('unsafe');
       expect(':');
-      entries.set(key, value([...path, key], depth + 1));
+      const parts = [...path, key];
+      entries.set(key, value(parts, depth + 1));
+      keyOffsets.set(jsonPointer(...parts), keyOffset);
       if (!take(',')) {
         expect('}');
         break;
@@ -307,5 +316,5 @@ export function readLiteralConfig(
   }
   take(';');
   if (cursor !== source.length) throw new InputError('unsupported');
-  return { document, calls: calls.sort((a, b) => a.offset - b.offset), offsets };
+  return { document, calls: calls.sort((a, b) => a.offset - b.offset), offsets, keyOffsets };
 }

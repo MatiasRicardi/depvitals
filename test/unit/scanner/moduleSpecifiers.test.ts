@@ -6,6 +6,7 @@ import {
   ModuleSpecifierError,
   readCommonJsObject,
   extractModuleSpecifiers,
+  collectFreeValueReferences,
 } from '../../../src/scanner/moduleSpecifiers.js';
 
 /**
@@ -2859,5 +2860,30 @@ describe('literal decoding in source and configuration', () => {
     for (const value of ['env', '/dynamic/', '() => true'])
       expect(readCommonJsObject('module.exports={enabled:' + value + '}')).toBeUndefined();
     expect(readCommonJsObject("'prefix' + module.exports")).toBeUndefined();
+  });
+});
+
+describe('free value references for verified auto-imports', () => {
+  const names = new Set(['ref', 'useRouter']);
+  it.each([
+    'const X = class ref { f(){return ref} }; ref()',
+    'const X = class ref extends ref {}; ref()',
+    'const X = function ref<T>() { return ref() }; ref()',
+    'const X = function \\u0072ef() { return ref() }; ref()',
+    'flag ? ref => ref : ref()',
+    'for (const ref of values) { ref() } ref()',
+  ])('keeps the read after the shadowed region in %s', (source) => {
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.lastIndexOf('ref()') },
+    ]);
+  });
+
+  it.each([
+    'let x: ref; const a: useRouter = value;',
+    'class Example implements ref { constructor(x:useRouter) {} }',
+    'import ref = NS.r; ref();',
+    'const x = <ref>value; const y = visit<useRouter>(x);',
+  ])('ignores bindings or type-only positions in %s', (source) => {
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([]);
   });
 });

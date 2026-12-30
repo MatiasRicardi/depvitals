@@ -298,13 +298,22 @@ export function createSourcePositioner(
 
 type StringToken = Extract<Token, { kind: 'string' }>;
 
+type LexicalName = { readonly value: string; readonly offset: number };
+
 type RequireScope = {
   readonly parent: RequireScope | undefined;
   readonly bindings: { start: number; end: number }[];
   inParameters: boolean;
+  readonly name?: LexicalName;
 };
 
+type VariableBinding = { kind: 'const' | 'let' | 'var' };
+
 export type Token = {
+  readonly variableBinding?: VariableBinding;
+  readonly className?: LexicalName;
+  readonly lexicalBrace?: 'block' | 'function' | 'class' | 'static-block';
+  readonly nonValueName?: boolean;
   readonly signatureContext?: FuncContext;
   readonly requireScope?: RequireScope;
   readonly parameterFrame?: number;
@@ -371,6 +380,7 @@ type LexicalDepth = {
 };
 
 type VariableStatement = LexicalDepth & {
+  readonly binding?: VariableBinding;
   bindingStart: number;
   // Undefined before the first probe, null once this binding cannot end as a type reference.
   annotationArgumentsEnd: number | null | undefined;
@@ -470,6 +480,8 @@ type ClassContext = LexicalDepth & {
 
 type PendingClassContext = LexicalDepth & {
   readonly isExpression: boolean;
+  readonly name?: LexicalName;
+  implementsClause?: boolean;
 };
 
 // A brace owns its closing action. In particular an initializer's object/function cannot close
@@ -519,6 +531,8 @@ function tokenize(
   collectEvidenceReferences = false,
   docs?: OffsetModuleSpecifierOccurrence[],
   openings?: number[],
+  trackBindings = false,
+  inspectComment?: (start: number, end: number) => void,
 ): readonly Token[] {
   const tokens: Token[] = [];
   const typeArgumentBounds = new Map<number, number | null>();
@@ -553,12 +567,21 @@ function tokenize(
   let htmlCloseCommentAllowed = true;
   let moduleDeclarationStart: number | undefined;
   let moduleDeclarationSource: number | undefined;
+  let variableBinding: VariableBinding | undefined;
   const emit = (token: Token): void => {
-    const significant = tokenLineBreakBefore ? { ...token, lineBreakBefore: true } : token;
+    const scope = requireScopes[requireScopes.length - 1];
+    const significant =
+      !tokenLineBreakBefore && variableBinding === undefined && !(trackBindings && scope)
+        ? token
+        : {
+            ...token,
+            ...(tokenLineBreakBefore ? { lineBreakBefore: true } : {}),
+            ...(variableBinding ? { variableBinding } : {}),
+            ...(trackBindings && scope ? { requireScope: scope } : {}),
+          };
     if (memberAtToken !== undefined) {
       advanceMember(memberAtToken, significant, tokens[tokens.length - 1]);
     }
-    const scope = requireScopes[requireScopes.length - 1];
     tokens.push(
       scope?.inParameters === true
         ? {
@@ -748,9 +771,11 @@ function tokenize(
 
   while (i < n) {
     memberAtToken = undefined;
+    variableBinding = undefined;
     const ch = source[i];
     let typedArrowContext: FuncContext | undefined;
     let typedBody = false;
+    let className: LexicalName | undefined;
     let inType = typeAnnotation !== undefined;
     let closedClassMemberBoundary = false;
     let closedExpressionBrace = false;
@@ -938,7 +963,7 @@ function tokenize(
     }
 
     if (isWhitespace(ch) || (ch === '/' && (source[i + 1] === '/' || source[i + 1] === '*'))) {
-      const trivia = readTrivia(source, i, n, docs);
+      const trivia = readTrivia(source, i, n, docs, inspectComment, inspectComment);
       i = trivia.end;
       lineTerminatorSinceLastToken ||= trivia.lineBreak;
       htmlCloseCommentAllowed ||= trivia.lineBreak;
@@ -1108,6 +1133,8 @@ function tokenize(
         }
       }
     }
+    if (variable?.binding && atLexicalDepth(variable) && variable.bindingStart === tokens.length)
+      variableBinding = variable.binding;
     const expressionOwner = expressionFunctionContexts[expressionFunctionContexts.length - 1];
     if (
       typeAnnotation === undefined &&
@@ -1777,6 +1804,13 @@ function tokenize(
         isVariableBindingStart(source, nextSignificant)
       ) {
         variableStatements.push({
+          ...(trackBindings
+            ? {
+                binding: {
+                  kind: value,
+                },
+              }
+            : {}),
           parenDepth,
           bracketDepth,
           braceDepth: braceContexts.length,
@@ -1802,7 +1836,12 @@ function tokenize(
           isIdentifier(tokens[tokens.length - 2], 'export');
         declarationKeyword =
           isExportDefault || (previousIdentifier !== 'extends' && !expressionPosition);
+        const name =
+          trackBindings && !declarationKeyword
+            ? readLexicalName(source, nextSignificant, 'extends')
+            : undefined;
         pendingClassContexts.push({
+          ...(name ? { name } : {}),
           parenDepth,
           bracketDepth,
           braceDepth: braceContexts.length,
@@ -1913,8 +1952,18 @@ function tokenize(
               isIdentifier(tokens[tokens.length - 2], 'export')
             ) && expressionPosition;
         declarationKeyword = !isExpression;
+        const name =
+          trackBindings && isExpression
+            ? readLexicalName(
+                source,
+                source[nextSignificant] === '*'
+                  ? skipTrivia(source, nextSignificant + 1, n)
+                  : nextSignificant,
+              )
+            : undefined;
         pendingFunctionContexts.push({
           requireScope: {
+            ...(name ? { name } : {}),
             parent: requireScopes[requireScopes.length - 1],
             bindings: [],
             inParameters: true,
@@ -2008,17 +2057,38 @@ function tokenize(
           }
         }
       }
+      const pendingClass = trackBindings && typescript ? pendingClassContexts.at(-1) : undefined;
+      if (pendingClass && value === 'implements' && !isMemberName && atLexicalDepth(pendingClass))
+        pendingClass.implementsClause = true;
+      const nonValueName =
+        trackBindings &&
+        !inType &&
+        !isMemberName &&
+        ((atMethodContainer() &&
+          ([':', '(', '=', '<', '?', '!'].includes(source[nextSignificant] ?? '') ||
+            (insideClassBody() && [';', '}', ''].includes(source[nextSignificant] ?? ''))) &&
+          memberDeclarationHead(
+            tokens,
+            tokens.length,
+            insideClassBody(),
+            currentClass()?.member?.start,
+            tokenLineBreakBefore,
+          ) !== undefined) ||
+          (source[nextSignificant] === ':' &&
+            (conditional === undefined || !atLexicalDepth(conditional)) &&
+            atVariableStatementStart(frame)));
       emit({
         kind: 'identifier',
         value,
         offset: start,
+        ...(nonValueName ? { nonValueName: true } : {}),
         ...(singleArrowContext === undefined ? {} : { signatureContext: singleArrowContext }),
         endOffset: i,
         ...(value === 'require' && requireScopes.length > 0
           ? { requireScope: requireScopes[requireScopes.length - 1] }
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
-        ...(inType ? { typeOnly: true } : {}),
+        ...(inType || pendingClass?.implementsClause ? { typeOnly: true } : {}),
         ...(declarationKeyword ? { declarationKeyword: true } : {}),
         ...(atRoot && !isMemberName ? { topLevel: true } : {}),
         ...(evidenceReference === undefined ? {} : { evidenceReference }),
@@ -2227,6 +2297,7 @@ function tokenize(
             })
           : undefined;
       const isClassBody = classExpression !== undefined;
+      className = classExpression?.name;
       opensClassMemberBoundary = isClassBody;
       const isStaticBlock =
         !isObject &&
@@ -2533,6 +2604,7 @@ function tokenize(
     }
 
     const previousToken = tokens[tokens.length - 1];
+    const brace = trackBindings && !inType && ch === '{' ? braceContexts.at(-1)?.role : undefined;
     const openingSignature =
       ch === '(' ? parameterContexts[parameterContexts.length - 1]?.signature?.context : undefined;
     emit({
@@ -2548,6 +2620,8 @@ function tokenize(
         ? { expressionEnd: true }
         : {}),
       ...equalsOperator,
+      ...(brace && brace !== 'object' ? { lexicalBrace: brace } : {}),
+      ...(className ? { className } : {}),
       ...(typedBody || typedArrowContext !== undefined ? { typedBody: true } : {}),
       ...(openingSignature === undefined ? {} : { signatureContext: openingSignature }),
       ...(matchingOpen !== undefined ? { matchingOpen } : {}),
@@ -3445,6 +3519,7 @@ export function readTrivia(
   n: number,
   docs?: OffsetModuleSpecifierOccurrence[],
   onBlockComment?: (start: number, end: number) => void,
+  onLineComment?: (start: number, end: number) => void,
 ): { end: number; lineBreak: boolean } {
   let i = start;
   let lineBreak = false;
@@ -3457,10 +3532,12 @@ export function readTrivia(
     }
 
     if (source[i] === '/' && source[i + 1] === '/') {
+      const start = i;
       i += 2;
       while (i < n && !isLineTerminator(source[i])) {
         i++;
       }
+      onLineComment?.(start, i);
       continue;
     }
 
@@ -3839,6 +3916,13 @@ function classifyEquals(
     return { operator: 'other', operatorEndOffset: end };
   }
   return { operator: 'assignment', operatorEndOffset: offset + 1 };
+}
+
+function readLexicalName(source: string, offset: number, except?: string): LexicalName | undefined {
+  if (!isIdentifierStartAt(source, offset) && !isUnicodeEscapeStart(source, offset))
+    return undefined;
+  const { value } = readIdentifier(source, offset);
+  return value !== except ? { value, offset } : undefined;
 }
 
 function readIdentifier(source: string, start: number): { value: string; end: number } {
@@ -5029,7 +5113,11 @@ function scanImportSource(
  * Each property lookalike fails locally. Named clauses accept only specifiers, never arbitrary
  * brace contents, so failed candidates cannot repeatedly search an unrelated suffix.
  */
-function importSourceIndex(tokens: readonly Token[], importIndex: number): number | undefined {
+function importSourceIndex(
+  tokens: readonly Token[],
+  importIndex: number,
+  onBinding?: (index: number) => void,
+): number | undefined {
   let index = importIndex + 1;
   if (
     isIdentifier(tokens[index], 'type') &&
@@ -5043,11 +5131,12 @@ function importSourceIndex(tokens: readonly Token[], importIndex: number): numbe
   }
 
   if (tokens[index]?.kind === 'identifier') {
-    index++;
+    const binding = index++;
     // Preserve the historical synthetic default-alias form supported by this scanner.
     if (isIdentifier(tokens[index], 'as') && tokens[index + 1]?.kind === 'identifier') {
+      onBinding?.(index + 1);
       index += 2;
-    }
+    } else onBinding?.(binding);
     if (isPunct(tokens[index], ',')) {
       index++;
     } else {
@@ -5059,6 +5148,7 @@ function importSourceIndex(tokens: readonly Token[], importIndex: number): numbe
     if (!isIdentifier(tokens[index + 1], 'as') || tokens[index + 2]?.kind !== 'identifier') {
       return undefined;
     }
+    onBinding?.(index + 2);
     index += 3;
   } else if (isPunct(tokens[index], '{')) {
     index++;
@@ -5075,6 +5165,7 @@ function importSourceIndex(tokens: readonly Token[], importIndex: number): numbe
       ) {
         index++;
       }
+      const binding = index;
       const imported = tokens[index];
       if (imported?.kind !== 'identifier' && imported?.kind !== 'string') {
         return undefined;
@@ -5084,10 +5175,11 @@ function importSourceIndex(tokens: readonly Token[], importIndex: number): numbe
         if (tokens[index + 1]?.kind !== 'identifier') {
           return undefined;
         }
+        onBinding?.(index + 1);
         index += 2;
       } else if (imported.kind === 'string') {
         return undefined;
-      }
+      } else onBinding?.(binding);
       if (!isPunct(tokens[index], ',')) {
         break;
       }
@@ -5271,6 +5363,266 @@ function moduleVariableMatches(
     i = end;
   }
   return false;
+}
+
+/** Return only actual TypeScript comments, with string, template and JSX text left intact. */
+export function collectTypeScriptComments(source: string, jsx: boolean): readonly string[] {
+  const comments: string[] = [];
+  tokenize(source, jsx, true, true, false, false, undefined, undefined, false, (start, end) => {
+    comments.push(source.slice(start, end));
+  });
+  return comments;
+}
+
+type ValueReference = { readonly selector: string; readonly offset: number };
+type ValueScope = {
+  readonly parent?: ValueScope;
+  readonly end: number;
+  readonly bindings: Set<string>;
+  readonly variableScope?: boolean;
+};
+
+/** Match candidate value reads using the same lexical and signature boundaries as imports. */
+export function collectFreeValueReferences(
+  source: string,
+  names: ReadonlySet<string>,
+  typescript: boolean,
+  jsx: boolean,
+): {
+  readonly references: readonly ValueReference[];
+  readonly bindings: ReadonlySet<string>;
+  readonly imports: ReadonlySet<string>;
+} {
+  const tokens = tokenize(source, jsx, typescript, true, false, true, undefined, undefined, true);
+  const closing = indexClosingDelimiters(tokens);
+  const close = (index: number): number | undefined => closing.get(index);
+  const root: ValueScope = { end: tokens.length, bindings: new Set<string>(), variableScope: true };
+  let scope = root;
+  const declarations = new Set<number>();
+  const imports = new Set<string>();
+  const parameters = new Map<RequireScope, Set<string>>();
+  const references: { token: Extract<Token, { kind: 'identifier' }>; scope: ValueScope }[] = [];
+  const typeArguments = new Map<number, number | null>();
+  const namedClasses = new Map<number, number>();
+  for (const [i, token] of tokens.entries()) {
+    if (!token.className || !names.has(token.className.value)) continue;
+    const end = close(i);
+    if (end !== undefined) namedClasses.set(token.className.offset, end);
+  }
+
+  function enter(end: number, variableScope = false): void {
+    scope = { parent: scope, end, variableScope, bindings: new Set() };
+  }
+  function binding(token: Token | undefined, owner: ValueScope = scope): void {
+    if (token?.kind !== 'identifier' || !names.has(token.value)) return;
+    declarations.add(token.offset);
+    owner.bindings.add(token.value);
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    while (i >= scope.end && scope.parent) scope = scope.parent;
+    const token = tokens[i];
+    if (!token) break;
+    if (typescript && isPunct(token, '<')) {
+      const previous = tokens[i - 1];
+      const argumentsEnd =
+        previous?.kind === 'identifier' || isPunct(previous, ')') || isPunct(previous, ']')
+          ? expressionTypeArgumentEnd(source, token.offset, source.length, typeArguments, true)
+          : !jsx && (!previous || ['(', '=', ',', ';'].some((ch) => isPunct(previous, ch)))
+            ? typeArgumentListEnd(source, token.offset, source.length, typeArguments)
+            : undefined;
+      if (argumentsEnd !== undefined) {
+        while ((tokens[i + 1]?.offset ?? source.length) < argumentsEnd) i++;
+        continue;
+      }
+    }
+    if (token.variableBinding) {
+      let owner = scope;
+      if (token.variableBinding.kind === 'var')
+        while (owner.parent && !owner.variableScope) owner = owner.parent;
+      bindingMatches(tokens, i, (close(i) ?? i) + 1, close, (name) => {
+        binding(name, owner);
+        return false;
+      });
+    }
+    if (token.lexicalBrace && isPunct(token, '{')) {
+      const end = close(i);
+      if (end !== undefined) {
+        enter(end, token.lexicalBrace === 'function' || token.lexicalBrace === 'static-block');
+        const head = tokens[i - 1];
+        if (
+          head?.kind === 'punct' &&
+          head.matchingOpen !== undefined &&
+          isIdentifier(tokens[head.matchingOpen - 1], 'catch')
+        )
+          bindingMatches(tokens, head.matchingOpen + 1, i - 1, close, (name) => {
+            binding(name);
+            return false;
+          });
+      }
+    }
+    const signature = token.signatureContext?.requireScope;
+    if (signature && !parameters.has(signature)) {
+      const bindings = new Set<string>();
+      for (const { start, end } of signature.bindings)
+        bindingMatches(tokens, start, end, close, (name) => {
+          if (names.has(name.value)) {
+            declarations.add(name.offset);
+            bindings.add(name.value);
+          }
+          return false;
+        });
+      parameters.set(signature, bindings);
+      if (signature.name && names.has(signature.name.value)) {
+        declarations.add(signature.name.offset);
+        bindings.add(signature.name.value);
+      }
+    }
+    if (token.kind !== 'identifier' || token.propertyName || token.typeOnly) continue;
+    if (token.evidenceReference === 'import') {
+      const bindings: number[] = [];
+      const end = importSourceIndex(tokens, i, (index) => bindings.push(index));
+      if (end !== undefined) {
+        for (const index of bindings) {
+          const local = tokens[index];
+          binding(local);
+          if (local?.kind === 'identifier' && names.has(local.value)) imports.add(local.value);
+        }
+        i = end;
+      } else if (!isPunct(tokens[i + 1], '(') && !isPunct(tokens[i + 1], '.')) {
+        const local = i + (isIdentifier(tokens[i + 1], 'type') ? 2 : 1);
+        if (isPunct(tokens[local + 1], '=')) binding(tokens[local]);
+        while (tokens[i + 1] && !tokens[i + 1]?.lineBreakBefore && !isPunct(tokens[i + 1], ';'))
+          i++;
+      }
+      continue;
+    }
+    if (token.evidenceReference === 'export') {
+      const from = exportSourceIndex(tokens, i);
+      const start = i + (isIdentifier(tokens[i + 1], 'type') ? 2 : 1);
+      const end = from ?? (isPunct(tokens[start], '{') ? close(start) : undefined);
+      if (end !== undefined) i = end;
+      continue;
+    }
+    if (token.value === 'for') {
+      const head = i + (isIdentifier(tokens[i + 1], 'await') ? 2 : 1);
+      const end = isPunct(tokens[head], '(') ? close(head) : undefined;
+      // An unbraced loop's statement can be ambiguous. Its lexical bindings
+      // conservatively prevent credit in the enclosing block.
+      const body = end !== undefined && isPunct(tokens[end + 1], '{') ? close(end + 1) : undefined;
+      if (body !== undefined) enter(body);
+    }
+    if (!token.nonValueName && (token.value === 'function' || token.value === 'class')) {
+      const name = tokens[i + (isPunct(tokens[i + 1], '*') ? 2 : 1)];
+      if (token.declarationKeyword) binding(name);
+      else if (token.value === 'class' && name) {
+        const end = namedClasses.get(name.offset);
+        if (end !== undefined) {
+          enter(end);
+          binding(name);
+        }
+      }
+    }
+    if (typescript && !token.nonValueName) {
+      const name = tokens[i + 1];
+      if (
+        name?.kind === 'identifier' &&
+        token.value === 'type' &&
+        (isPunct(tokens[i + 2], '=') || isPunct(tokens[i + 2], '<'))
+      )
+        declarations.add(name.offset);
+      if (
+        name?.kind === 'identifier' &&
+        ['interface', 'enum', 'namespace', 'module'].includes(token.value)
+      ) {
+        let body = i + 2;
+        while (tokens[body] && !isPunct(tokens[body], '{') && !isPunct(tokens[body], ';')) {
+          const next = tokens[body];
+          if (
+            next?.lineBreakBefore &&
+            next.kind === 'identifier' &&
+            ['const', 'let', 'var', 'import', 'export', 'function'].includes(next.value)
+          )
+            break;
+          body++;
+        }
+        const end = isPunct(tokens[body], '{') ? close(body) : undefined;
+        if (end !== undefined) {
+          if (token.value !== 'interface') binding(name);
+          i = end;
+          continue;
+        }
+      }
+      // Ambient declarations provide a binding even though they emit no value.
+      if (
+        token.value === 'declare' &&
+        name?.kind === 'identifier' &&
+        ['const', 'let', 'var', 'function', 'class'].includes(name.value)
+      )
+        binding(tokens[i + 2]);
+    }
+    const previous = tokens[i - 1];
+    if (
+      names.has(token.value) &&
+      !token.nonValueName &&
+      !(
+        previous?.kind === 'identifier' &&
+        previous.restrictedStatement === 'jump' &&
+        !token.lineBreakBefore
+      )
+    )
+      references.push({ token, scope });
+  }
+
+  // Resolve only the configured names. Cache each visited name in each scope so
+  // deep nesting and repeated reads do not repeatedly walk their ancestors.
+  const lexical = new Map<ValueScope, Map<string, boolean>>();
+  const signatures = new Map<RequireScope, Map<string, boolean>>();
+  function shadowed<Scope extends { readonly parent?: Scope | undefined }>(
+    current: Scope | undefined,
+    name: string,
+    cache: Map<Scope, Map<string, boolean>>,
+    hasBinding: (scope: Scope) => boolean,
+  ): boolean {
+    const path: Scope[] = [];
+    let found = false;
+    while (current) {
+      const known = cache.get(current)?.get(name);
+      if (known !== undefined || hasBinding(current)) {
+        found = known ?? true;
+        break;
+      }
+      path.push(current);
+      current = current.parent;
+    }
+    for (const entry of path) {
+      let resolved = cache.get(entry);
+      if (!resolved) {
+        resolved = new Map<string, boolean>();
+        cache.set(entry, resolved);
+      }
+      resolved.set(name, found);
+    }
+    return found;
+  }
+  const free: ValueReference[] = [];
+  for (const { token, scope } of references) {
+    const { value, offset, endOffset, requireScope } = token;
+    if (
+      declarations.has(offset) ||
+      source.slice(offset, endOffset) !== value ||
+      shadowed(scope, value, lexical, (context) => context.bindings.has(value)) ||
+      shadowed(
+        requireScope,
+        value,
+        signatures,
+        (context) => parameters.get(context)?.has(value) === true,
+      )
+    )
+      continue;
+    free.push({ selector: value, offset });
+  }
+  return { references: free, bindings: root.bindings, imports };
 }
 
 /** Inspect binding targets only, skipping property keys, types and initializer expressions. */
