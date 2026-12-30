@@ -317,6 +317,7 @@ export type Token = {
       readonly kind: 'identifier';
       readonly value: string;
       readonly propertyName?: boolean;
+      readonly typeOnly?: boolean;
       readonly topLevel?: boolean;
       readonly evidenceReference?: 'import' | 'export' | 'process';
       readonly restrictedStatement?: 'jump' | 'debugger';
@@ -2009,6 +2010,7 @@ function tokenize(
           ? { requireScope: requireScopes[requireScopes.length - 1] }
           : {}),
         ...(isMemberName ? { propertyName: true } : {}),
+        ...(inType ? { typeOnly: true } : {}),
         ...(atRoot && !isMemberName ? { topLevel: true } : {}),
         ...(evidenceReference === undefined ? {} : { evidenceReference }),
         ...(restrictedStatement === undefined ? {} : { restrictedStatement }),
@@ -2953,7 +2955,7 @@ function typeArgumentListEnd(
 }
 
 /** Skip a balanced type-argument list only when its suffix can continue an expression. */
-function expressionTypeArgumentEnd(
+export function expressionTypeArgumentEnd(
   source: string,
   open: number,
   n: number,
@@ -5186,6 +5188,24 @@ function moduleVariableMatches(
   let declaration = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
+    // A comma in a new expression statement cannot introduce another binding.
+    const previous = tokens[i - 1];
+    if (
+      declaration &&
+      token?.lineBreakBefore &&
+      previous &&
+      isMemberExpressionEnd(previous) &&
+      !(
+        previous.kind === 'identifier' &&
+        ['as', 'satisfies', 'new', 'typeof', 'void', 'instanceof', 'in'].includes(previous.value)
+      ) &&
+      !(token.kind === 'identifier' && ['as', 'satisfies'].includes(token.value)) &&
+      !expressionContinues(
+        source[token.offset] ?? '',
+        token.kind === 'identifier' ? token.value : undefined,
+      )
+    )
+      declaration = false;
     // Commas in generic calls and type annotations are not declarator separators.
     if (
       declaration &&

@@ -182,3 +182,122 @@ it('keeps the same scope visible after closing a v-pre region and nested slots',
     ),
   ).toEqual(['refs', 'ref']);
 });
+
+it('only exposes module locals alongside script setup', () => {
+  const script = "<script>import {ElButton} from 'ui'; const helper=1; export default {}</script>";
+  const template = '<ElButton/>{{helper}}';
+  expect(names(template, script)).toEqual(['ElButton', 'helper']);
+  expect(names(template, script + '<script setup>const x=1</script>')).toEqual([]);
+});
+it('ends declarations at implicit statement boundaries', () => {
+  expect(
+    names(
+      '{{local}} {{NotLocal}} {{second}}',
+      '<script setup>const local = 1\nfoo(), NotLocal\nconst first =\nfoo(),\nsecond=2</script>',
+    ),
+  ).toEqual(['NotLocal']);
+});
+it('keeps callback scopes inside conditional branches and across template strings', () => {
+  expect(names('{{ flag ? ref => ref : ref() }} {{ flag ? x => ok ? x : x : x }}')).toEqual([
+    'flag',
+    'ref',
+    'flag',
+    'ok',
+    'x',
+  ]);
+  expect(names('{{ items.map(ref => `${ref} ${outer}`) }}')).toEqual(['items', 'outer']);
+});
+it('reads binding keys and defaults at original offsets', () => {
+  const source =
+    '<template><Panel v-slot="{[key]: item = fallback}">{{item}} {{items.map((item = makeItem()) => item)}}<b v-for="({id = init}, i) in rows">{{id+i}}</b></Panel></template>';
+  const entries = collect(source);
+  expect(entries.map((x) => x.name)).toEqual([
+    'Panel',
+    'key',
+    'fallback',
+    'items',
+    'makeItem',
+    'init',
+    'rows',
+  ]);
+  for (const x of entries) expect(source.slice(x.start, x.end)).toBe(x.name);
+});
+it('keeps empty pattern scopes transparent', () => {
+  expect(
+    names(
+      '<Panel v-slot="{}"><Other/></Panel><b v-for="[] in rows">{{free}}</b>{{xs.map(({})=>free)}}',
+    ),
+  ).toEqual(['Panel', 'Other', 'rows', 'free', 'xs', 'free']);
+});
+it('scopes object method names and parameters', () => {
+  expect(
+    names(
+      '<Widget :config="{ format(value) { return value } }" :data="{foo(arg){return arg + outer}}"/>',
+    ),
+  ).toEqual(['Widget', 'outer']);
+});
+it('skips TS assertions and generic arguments, retaining value arguments', () => {
+  expect(
+    names(
+      '{{ (foo as Bar).x }} {{fn<Type>(arg)}} {{run&lt;Other&gt;(val)}}',
+      '<script setup lang="ts">const foo=1</script>',
+    ),
+  ).toEqual(['fn', 'arg', 'run', 'val']);
+});
+it('retains normalized names alongside their exact source spellings', () => {
+  const source = '<template><div :text-content/>{{ \\u0072ef() }}</template>';
+  expect(collect(source).map((x) => [x.name, x.selector, source.slice(x.start, x.end)])).toEqual([
+    ['textContent', 'text-content', 'text-content'],
+    ['ref', '\\u0072ef', '\\u0072ef'],
+  ]);
+  expect(names('<div :text-content/>', '<script setup>const textContent=1</script>')).toEqual([]);
+});
+it.each([
+  'methods:{async save(){}}',
+  'async setup(){return {save}}',
+  'data:function(){return {save:1}}',
+  'data:()=>({save:1})',
+  'setup:async ()=>{return {save}}',
+  "inject:['save']",
+  "inject:{save:'remote'}",
+])('exposes %s', (opt) => {
+  expect(names('{{save}} {{remote}}', '<script>export default {' + opt + '}</script>')).toEqual([
+    'remote',
+  ]);
+});
+it.each([
+  'defineProps<{readonly msg:string}>()',
+  'const props=withDefaults(defineProps<{msg?:string}>(),{msg:"hi"})',
+  'interface Props {msg:string}; defineProps<Props>()',
+  'type Props={msg:string}; type Alias=Props;defineProps<Alias>()',
+])('resolves fields of %s', (setup) => {
+  expect(names('{{msg}} {{other}}', '<script setup lang="ts">' + setup + '</script>')).toEqual([
+    'other',
+  ]);
+});
+it('normalizes declared props', () => {
+  expect(
+    names('{{fooBar}} {{other}}', "<script>export default {props:['foo-bar']}</script>"),
+  ).toEqual(['other']);
+});
+
+it('preserves method parameters through statements and typed callback arguments', () => {
+  expect(names('<div :data="{format(arg){use(arg);return arg + outer}}"/>')).toEqual([
+    'use',
+    'outer',
+  ]);
+  expect(
+    names('{{xs.map((x: Foo)=>x+bar)}}', '<script setup lang="ts">const n=1</script>'),
+  ).toEqual(['xs', 'bar']);
+});
+it('distinguishes literal member names from modifiers and stops cyclic aliases', () => {
+  expect(
+    names(
+      '{{async}} {{readonly}} {{free}}',
+      '<script setup lang="ts">defineProps<{async:string;readonly:string}>()</script>',
+    ),
+  ).toEqual(['free']);
+  expect(
+    names('{{free}}', '<script setup lang="ts">type A=B;type B=A;defineProps<A>()</script>'),
+  ).toEqual(['free']);
+});
