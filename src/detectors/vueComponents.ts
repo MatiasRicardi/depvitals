@@ -25,10 +25,19 @@ function localButton(file: string): boolean {
   return pascal((name === 'index' ? parts.pop() : name) ?? '') === 'ElButton';
 }
 
+// Exclusions do not change the plugin's directory search. A skipped directory
+// in its default search tree may contain a local component with the same name.
+export function skippedVueComponentMayShadow(path: string, isDirectory: boolean): boolean {
+  return isDirectory
+    ? path === 'src' || path === 'src/components' || path.startsWith('src/components/')
+    : localButton(path);
+}
+
 export function vueComponentProvider(
   manifest: ProjectManifest,
   inputs: FrameworkInputs,
   files: readonly string[],
+  skippedLocalButton: boolean,
 ): FrameworkProof | undefined {
   const vite = inputs.selected.find((input) => input.family === 'vite');
   if (
@@ -46,7 +55,10 @@ export function vueComponentProvider(
   if (Object.keys(options).some((key) => !['resolvers', 'dirs', 'dts'].includes(key))) return;
   const dirs = options['dirs'];
   if (dirs !== undefined && (!Array.isArray(dirs) || dirs.length)) return;
-  if (dirs === undefined && files.some((file) => localButton(evidencePath(manifest.root, file))))
+  if (
+    dirs === undefined &&
+    (skippedLocalButton || files.some((file) => localButton(evidencePath(manifest.root, file))))
+  )
     return;
   const dts = options['dts'];
   if (dts !== undefined && typeof dts !== 'boolean' && dts !== 'components.d.ts') return;

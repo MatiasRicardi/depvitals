@@ -85,6 +85,7 @@ export type SourceDiscoveryOptions = {
   readonly descend?: (relativeDirectory: string) => boolean;
   readonly stopAtPackage?: boolean;
   readonly onRootDirectory?: (name: string) => void;
+  readonly onSkippedPath?: (relativePath: string, isDirectory: boolean) => void;
   readonly ignorePaths?: readonly string[] | undefined;
 };
 
@@ -227,7 +228,10 @@ async function walk(
     // POSIX. Only traversal separators become '/', independently of the host's native separator.
     const relativePath =
       relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
-    if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) continue;
+    if (matchesIgnoredPath(relativePath, options.ignorePaths ?? [])) {
+      options.onSkippedPath?.(relativePath, entry.isDirectory());
+      continue;
+    }
 
     const fullPath = join(directory, entry.name);
 
@@ -237,6 +241,7 @@ async function walk(
         (options.descend && !options.descend(relativePath))
       ) {
         // Prune before descending so trees like `node_modules` are never enumerated.
+        if (IGNORED_DIRECTORY_NAMES.has(entry.name)) options.onSkippedPath?.(relativePath, true);
         continue;
       }
 

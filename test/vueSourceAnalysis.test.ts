@@ -536,6 +536,89 @@ it.each([
     expect(result.packages[0]).toMatchObject({ status: 'unused', evidence: [] });
   });
 });
+it.each([
+  ['file', 'src/components/ElButton.vue', 'src/components/ElButton.vue'],
+  ['parent directory', 'src/components', 'src/components/ElButton.vue'],
+  [
+    'nested index',
+    'src/components/ui/el-button/index.vue',
+    'src/components/ui/el-button/index.vue',
+  ],
+  ['nested directory', 'src/components/ui', 'src/components/ui/el-button/index.vue'],
+  ['source directory', 'src', 'src/components/ElButton.vue'],
+])('withholds resolver credit for an excluded local button (%s)', async (_, ignored, file) => {
+  await project(
+    {
+      ...componentProject,
+      [file]: '<script>import "hidden-missing"; const broken = \'unfinished</script>',
+      'depvitals.config.json': JSON.stringify({ ignorePaths: [ignored] }),
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings).toEqual({
+        unusedDependencies: ['element-plus', 'unrelated'],
+        unusedDevDependencies: [],
+        missingDependencies: [],
+      });
+      expect(report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence).toEqual([]);
+      expect(report.packages.some((pkg) => pkg.name === 'hidden-missing')).toBe(false);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(1);
+    },
+  );
+});
+
+it.each([
+  ['unrelated file', 'src/components/Other.vue', 'src/components/Other.vue', 2],
+  ['nonexistent button', 'src/components/ElButton.vue', 'src/components/Other.vue', 2],
+  ['unrelated directory', 'src/components-other', 'src/components-other/ElButton.vue', 2],
+])('keeps resolver credit for %s', async (_, ignored, file, count) => {
+  await project(
+    {
+      ...componentProject,
+      [file]:
+        file === 'src/components/Other.vue' && ignored !== file
+          ? '<template><button/></template>'
+          : '<script>import "hidden-missing"; const broken = \'unfinished</script>',
+      'depvitals.config.json': JSON.stringify({ ignorePaths: [ignored] }),
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings).toEqual({
+        unusedDependencies: ['unrelated'],
+        unusedDevDependencies: [],
+        missingDependencies: [],
+      });
+      expect(report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence).toMatchObject([
+        { kind: 'framework', rule: 'vue.component' },
+      ]);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(count);
+    },
+  );
+});
+
+it('bypasses excluded local buttons when component dirs is empty', async () => {
+  await project(
+    {
+      ...componentProject,
+      'vite.config.ts': componentConfig.replace('resolvers:', 'dirs:[],resolvers:'),
+      'src/components/ElButton.vue':
+        '<script>import "hidden-missing"; const broken = \'unfinished</script>',
+      'depvitals.config.json': '{"ignorePaths":["src/components"]}',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings).toEqual({
+        unusedDependencies: ['unrelated'],
+        unusedDevDependencies: [],
+        missingDependencies: [],
+      });
+      expect(report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence).toMatchObject([
+        { kind: 'framework', rule: 'vue.component' },
+      ]);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(2);
+    },
+  );
+});
 it('preserves authored declaration imports even in components.d.ts', async () => {
   await project(
     {

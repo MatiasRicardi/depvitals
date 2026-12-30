@@ -57,6 +57,7 @@ import {
 } from '../scanner/projectManifest.js';
 import {
   vueComponentProvider,
+  skippedVueComponentMayShadow,
   vueComponentEvidence,
   generatedVueComponents,
 } from '../detectors/vueComponents.js';
@@ -442,9 +443,13 @@ async function collectUsage(
   const legacy = new LegacyTooling(manifest.declaredDependencyNames);
   const isData = (file: string): boolean => isHtmlFile(file) || /\.ya?ml$/u.test(file);
   const next = inputs ? nextRoutes(manifest, inputs) : undefined;
+  let skippedLocalButton = false;
   const sourceFiles = await discoverSourceFiles(manifest.root, {
     includeToolInputs: true,
     onRootDirectory: (name) => next?.rootDirectory(name),
+    onSkippedPath: (path, isDirectory) => {
+      if (inputs && skippedVueComponentMayShadow(path, isDirectory)) skippedLocalButton = true;
+    },
     ignorePaths,
   });
 
@@ -459,7 +464,8 @@ async function collectUsage(
     ],
   ]);
 
-  const provider = inputs && vueComponentProvider(manifest, inputs, sourceFiles);
+  const provider =
+    inputs && vueComponentProvider(manifest, inputs, sourceFiles, skippedLocalButton);
   const generated = new Set<string>();
   const plugin = inputs?.selected.find((input) => input.family === 'vite')?.reactPlugin;
   let angular: FrameworkEvidence[] = [];
