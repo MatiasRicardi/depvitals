@@ -989,7 +989,17 @@ function collectVueModuleSpecifiers(
     },
     template,
   );
-  const attributed = template && inspectTemplate?.(template.finish(spans));
+  // The components plugin skips JavaScript and JSX modules containing this marker.
+  // Explicit imports and styles remain evidence regardless of the transform.
+  const componentsDisabled =
+    template &&
+    spans.some(
+      ({ start, end, language }) =>
+        language !== 'ts' &&
+        language !== 'tsx' &&
+        source.slice(start, end).includes('/* unplugin-vue-components disabled */'),
+    );
+  const attributed = template && !componentsDisabled && inspectTemplate?.(template.finish(spans));
   if (spans.length === 0) return external.length || attributed ? external : undefined;
 
   const positionAt = createSourcePositioner(source);

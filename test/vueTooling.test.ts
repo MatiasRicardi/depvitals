@@ -236,3 +236,53 @@ it.each(['!', '?', '()=>'])(
     });
   },
 );
+
+const componentProject = {
+  'package.json': JSON.stringify({
+    dependencies: { 'element-plus': '2.10.4' },
+    devDependencies: { '@vitejs/plugin-vue': '5.2.4', 'unplugin-vue-components': '28.7.0' },
+  }),
+  'vite.config.ts': `import vue from '@vitejs/plugin-vue'
+import C from 'unplugin-vue-components/vite'
+import {ElementPlusResolver as R} from 'unplugin-vue-components/resolvers'
+export default {plugins:[vue(),C({resolvers:[R({importStyle:false})]})]}`,
+};
+
+it.each(['', ' setup'])(
+  'skips component autoimports for a marked JavaScript script%s',
+  async (setup) => {
+    const files = {
+      ...componentProject,
+      'App.vue': `<script${setup}>
+/* unplugin-vue-components disabled */
+import 'missing-ui';
+import './theme.scss';
+</script><template><ElButton/></template>`,
+    };
+    expect(await scan(files)).toMatchObject({
+      findings: {
+        unusedDependencies: ['element-plus'],
+        missingDependencies: ['missing-ui'],
+      },
+    });
+    expect(await scan(files, ['--explain', 'element-plus'])).toMatchObject({
+      packages: [{ evidence: [] }],
+    });
+  },
+);
+
+it.each([
+  [
+    'TypeScript',
+    '<script setup lang="ts">/* unplugin-vue-components disabled */</script><template><ElButton/></template>',
+  ],
+  [
+    'outside the script',
+    '<!-- /* unplugin-vue-components disabled */ --><script setup>const value = 1</script><template><ElButton/></template>',
+  ],
+])('retains component autoimports for %s', async (_case, source) => {
+  const files = { ...componentProject, 'App.vue': source };
+  expect(await scan(files, ['--explain', 'element-plus'])).toMatchObject({
+    packages: [{ evidence: [{ kind: 'framework', rule: 'vue.component' }] }],
+  });
+});
