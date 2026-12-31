@@ -309,7 +309,7 @@ type RequireScope = {
   readonly name?: LexicalName;
 };
 
-type VariableBinding = { kind: 'const' | 'let' | 'var' };
+type VariableBinding = { kind: 'const' | 'let' | 'var'; exported: boolean };
 
 export type Token = {
   readonly variableBinding?: VariableBinding;
@@ -1909,6 +1909,7 @@ function tokenize(
             ? {
                 binding: {
                   kind: value,
+                  exported: isIdentifier(preceding, 'export'),
                 },
               }
             : {}),
@@ -5825,11 +5826,24 @@ function valueStatementLineBreak(
 }
 
 type ValueReference = { readonly selector: string; readonly offset: number };
+type NamespaceMembers = {
+  readonly bindings: Set<string>;
+  readonly children: Map<string, NamespaceMembers>;
+};
+type ValueNamespace = {
+  readonly owner: ValueScope;
+  readonly name: string;
+  readonly exports: Set<string>;
+  exported?: boolean;
+  emits?: boolean;
+  members?: NamespaceMembers;
+};
 type ValueScope = {
   readonly parent?: ValueScope;
   readonly end: number;
   readonly bindings: Set<string>;
   readonly enumMembers?: ReadonlySet<string>;
+  readonly namespace?: ValueNamespace;
   readonly variableScope?: boolean;
 };
 
@@ -5839,6 +5853,7 @@ export function collectFreeValueReferences(
   names: ReadonlySet<string>,
   typescript: boolean,
   jsx: boolean,
+  mergeNamespaceExports = true,
 ): {
   readonly references: readonly ValueReference[];
   readonly bindings: ReadonlySet<string>;
@@ -5853,6 +5868,9 @@ export function collectFreeValueReferences(
   const imports = new Set<string>();
   const parameters = new Map<RequireScope, Set<string>>();
   const enumsByScope = new Map<ValueScope, Map<string, Set<string>>>();
+  const namespacesByScope = new Map<ValueScope, Map<string, ValueNamespace>>();
+  const namespaces: ValueNamespace[] = [];
+  const functionBodies = new Set<RequireScope>();
   const references: { token: Extract<Token, { kind: 'identifier' }>; scope: ValueScope }[] = [];
   const typeArguments = new Map<number, number | null>();
   const typeArgumentsEnd = (index: number): number | undefined =>
@@ -5860,6 +5878,8 @@ export function collectFreeValueReferences(
   const namedClasses = new Map<number, number>();
   const statementEnds = new Map<number, number | null>();
   for (const [i, token] of tokens.entries()) {
+    if (mergeNamespaceExports && token.lexicalBrace === 'function' && token.requireScope)
+      functionBodies.add(token.requireScope);
     if (!token.className || !names.has(token.className.value)) continue;
     const end = close(i);
     if (end !== undefined) namedClasses.set(token.className.offset, end);
@@ -5868,10 +5888,44 @@ export function collectFreeValueReferences(
   function enter(end: number, variableScope = false): void {
     scope = { parent: scope, end, variableScope, bindings: new Set() };
   }
+  function enterNamespace(name: Token | undefined, end: number, exported: boolean): void {
+    binding(name);
+    if (!mergeNamespaceExports || name?.kind !== 'identifier') {
+      enter(end, true);
+      return;
+    }
+    let children = namespacesByScope.get(scope);
+    if (!children) {
+      children = new Map();
+      namespacesByScope.set(scope, children);
+    }
+    let namespace = children.get(name.value);
+    if (!namespace) {
+      namespace = { owner: scope, name: name.value, exports: new Set() };
+      namespaces.push(namespace);
+      children.set(name.value, namespace);
+    }
+    if (exported) namespace.exported = true;
+    scope = { parent: scope, end, namespace, variableScope: true, bindings: new Set() };
+  }
   function binding(token: Token | undefined, bindings: Set<string> = scope.bindings): void {
     if (token?.kind !== 'identifier' || !names.has(token.value)) return;
     declarations.add(token.offset);
     bindings.add(token.value);
+  }
+  function namespaceBinding(token: Token | undefined, exported: boolean): void {
+    if (!scope.namespace) return;
+    scope.namespace.emits = true;
+    if (exported) binding(token, scope.namespace.exports);
+  }
+  function functionHasBody(start: number): boolean {
+    if (isPunct(tokens[start], '<')) {
+      const end = typeArgumentsEnd(start);
+      if (end === undefined) return false;
+      while ((tokens[start]?.offset ?? source.length) < end) start++;
+    }
+    const signature = tokens[start]?.signatureContext?.requireScope;
+    return signature !== undefined && functionBodies.has(signature);
   }
 
   for (let i = 0; i < tokens.length; i++) {
@@ -5891,6 +5945,7 @@ export function collectFreeValueReferences(
         while (owner.parent && !owner.variableScope) owner = owner.parent;
       bindingMatches(tokens, i, (close(i) ?? i) + 1, close, (name) => {
         binding(name, owner.bindings);
+        namespaceBinding(name, token.variableBinding?.exported === true);
         return false;
       });
     }
@@ -5928,7 +5983,12 @@ export function collectFreeValueReferences(
       }
     }
     if (token.kind !== 'identifier' || token.propertyName || token.typeOnly) continue;
-    if (token.evidenceReference === 'import') {
+    const previous = tokens[i - 1];
+    const exported = isIdentifier(previous, 'export');
+    if (
+      token.evidenceReference === 'import' ||
+      (typescript && exported && token.value === 'import')
+    ) {
       const bindings: number[] = [];
       const end = importSourceIndex(tokens, i, (index) => bindings.push(index));
       if (end !== undefined) {
@@ -5939,8 +5999,12 @@ export function collectFreeValueReferences(
         }
         i = end;
       } else if (!isPunct(tokens[i + 1], '(') && !isPunct(tokens[i + 1], '.')) {
-        const local = i + (isIdentifier(tokens[i + 1], 'type') ? 2 : 1);
-        if (isPunct(tokens[local + 1], '=')) binding(tokens[local]);
+        const typeOnly = isIdentifier(tokens[i + 1], 'type') && !isPunct(tokens[i + 2], '=');
+        const local = i + (typeOnly ? 2 : 1);
+        if (isPunct(tokens[local + 1], '=') && !typeOnly) {
+          binding(tokens[local]);
+          if (exported) namespaceBinding(tokens[local], true);
+        }
         while (tokens[i + 1] && !tokens[i + 1]?.lineBreakBefore && !isPunct(tokens[i + 1], ';'))
           i++;
       }
@@ -5972,9 +6036,28 @@ export function collectFreeValueReferences(
       }
     }
     if (!token.nonValueName && (token.value === 'function' || token.value === 'class')) {
-      const name = tokens[i + (isPunct(tokens[i + 1], '*') ? 2 : 1)];
-      if (token.declarationKeyword) binding(name);
-      else if (token.value === 'class' && name) {
+      const nameIndex = i + (isPunct(tokens[i + 1], '*') ? 2 : 1);
+      const name = tokens[nameIndex];
+      if (token.declarationKeyword) {
+        binding(name);
+        if (scope.namespace) {
+          const modifier = isIdentifier(tokens[i - 2], 'export');
+          const ambient = isIdentifier(previous, 'declare') && !token.lineBreakBefore;
+          if (
+            (ambient && modifier) ||
+            (!ambient && (token.value === 'class' || functionHasBody(nameIndex + 1)))
+          ) {
+            namespaceBinding(
+              name,
+              exported ||
+                (modifier &&
+                  (ambient ||
+                    isIdentifier(previous, 'abstract') ||
+                    (isIdentifier(previous, 'async') && !token.lineBreakBefore))),
+            );
+          }
+        }
+      } else if (token.value === 'class' && name) {
         const end = namedClasses.get(name.offset);
         if (end !== undefined) {
           enter(end);
@@ -5994,8 +6077,14 @@ export function collectFreeValueReferences(
       if (declaration !== undefined) {
         const end = close(declaration.body);
         if (end !== undefined) {
-          if (name?.kind === 'identifier' && token.value !== 'global') binding(name);
           if (token.value === 'enum' && name?.kind === 'identifier') {
+            binding(name);
+            const beforeEnum = i - (isIdentifier(previous, 'const') ? 2 : 1);
+            const exportedEnum = isIdentifier(
+              tokens[beforeEnum - (declaration.ambient ? 1 : 0)],
+              'export',
+            );
+            if (!declaration.ambient || exportedEnum) namespaceBinding(name, exportedEnum);
             let enums = enumsByScope.get(scope);
             if (!enums) {
               enums = new Map();
@@ -6031,8 +6120,11 @@ export function collectFreeValueReferences(
             if (!declaration.ambient)
               scope = { parent: scope, end, bindings: new Set(), enumMembers: members };
           } else if (!declaration.ambient) {
-            enter(end, true);
-            for (let part = i + 3; part < declaration.body; part += 2) binding(tokens[part]);
+            enterNamespace(name, end, exported);
+            for (let part = i + 3; part < declaration.body; part += 2)
+              enterNamespace(tokens[part], end, true);
+          } else if (token.value !== 'global') {
+            binding(name);
           }
           i = declaration.ambient ? end : declaration.body;
           continue;
@@ -6043,10 +6135,12 @@ export function collectFreeValueReferences(
         token.value === 'declare' &&
         name?.kind === 'identifier' &&
         ['const', 'let', 'var', 'function', 'class'].includes(name.value)
-      )
+      ) {
         binding(tokens[i + 2]);
+        if (exported && ['const', 'let', 'var'].includes(name.value))
+          namespaceBinding(tokens[i + 2], true);
+      }
     }
-    const previous = tokens[i - 1];
     if (
       names.has(token.value) &&
       !token.nonValueName &&
@@ -6057,6 +6151,27 @@ export function collectFreeValueReferences(
       )
     )
       references.push({ token, scope });
+  }
+
+  // A nested namespace is a value export when it emits at runtime. Walk
+  // children first, then share their exported names across merged parents.
+  for (let i = namespaces.length - 1; i >= 0; i--) {
+    const namespace = namespaces[i];
+    const parent = namespace?.owner.namespace;
+    if (namespace?.emits && parent) {
+      parent.emits = true;
+      if (namespace.exported && names.has(namespace.name)) parent.exports.add(namespace.name);
+    }
+  }
+  for (const namespace of namespaces) {
+    const parent = namespace.exported ? namespace.owner.namespace?.members : undefined;
+    let members = parent?.children.get(namespace.name);
+    if (!members) {
+      members = { bindings: new Set(), children: new Map() };
+      parent?.children.set(namespace.name, members);
+    }
+    namespace.members = members;
+    for (const name of namespace.exports) members.bindings.add(name);
   }
 
   // Resolve only the configured names. Cache each visited name in each scope so
@@ -6100,7 +6215,10 @@ export function collectFreeValueReferences(
         scope,
         value,
         lexical,
-        (context) => context.bindings.has(value) || context.enumMembers?.has(value) === true,
+        (context) =>
+          context.bindings.has(value) ||
+          context.enumMembers?.has(value) === true ||
+          context.namespace?.members?.bindings.has(value) === true,
       ) ||
       shadowed(
         requireScope,

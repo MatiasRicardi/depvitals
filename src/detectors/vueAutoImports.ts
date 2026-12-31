@@ -21,6 +21,8 @@ type VueAutoImports = {
   template: boolean;
   sfc: boolean;
   configFile: string;
+  oxc: boolean;
+  sfcOxc: boolean;
 };
 const verified = new Map([
   ['vue', 'ref'],
@@ -115,15 +117,16 @@ export function vueAutoImports(
     'esbuild' in vite.document
   )
     return undefined;
-  const versions = [
+  const groups = [
     manifest.dependencies,
     manifest.devDependencies,
     manifest.optionalDependencies,
     manifest.peerDependencies,
-  ]
-    .map((group) => group['unplugin-auto-import'])
-    .filter((version) => version !== undefined);
-  if (!versions.length || versions.some((version) => version !== '19.3.0')) return undefined;
+  ];
+  const versions = (name: string): string[] =>
+    groups.map((group) => group[name]).filter((version) => version !== undefined);
+  const autoImport = versions('unplugin-auto-import');
+  if (!autoImport.length || autoImport.some((version) => version !== '19.3.0')) return undefined;
   // File filters, resolvers and directory scans can change or replace the
   // selected binding. Keep this proof within the default transform.
   const { options } = config;
@@ -138,7 +141,20 @@ export function vueAutoImports(
   if (!bindings?.size) return undefined;
   const vueCalls = vite.calls.filter((call) => call.specifier === '@vitejs/plugin-vue');
   const sfc = vueCalls.length === 1 && Object.keys(vueCalls[0]?.options ?? {}).length === 0;
-  return { bindings, template: sfc && template === true, sfc, configFile: vite.file };
+  // Only the known default Oxc path can credit names that esbuild would qualify.
+  const viteVersions = versions('vite');
+  const oxc =
+    !('oxc' in vite.document) &&
+    viteVersions.length > 0 &&
+    viteVersions.every((version) => /^[~^]?8(?:\.(?:0|[1-9]\d*)){0,2}$/u.test(version.trim()));
+  const pluginVersions = versions('@vitejs/plugin-vue');
+  // Vue's SFC plugin selects its own TypeScript transform. Version 6.0.8
+  // selects Oxc when Vite supplies it.
+  const sfcOxc =
+    oxc &&
+    pluginVersions.length > 0 &&
+    pluginVersions.every((version) => /^[~^]?6\.0\.8$/u.test(version.trim()));
+  return { bindings, template: sfc && template === true, sfc, configFile: vite.file, oxc, sfcOxc };
 }
 
 export function vueApiEvidence(
@@ -228,6 +244,7 @@ export function vueApiScriptEvidence(
   source: string,
   bindings: VueAutoImports['bindings'],
   spans?: readonly VueScriptSpan[],
+  options: { oxc?: boolean; vueJsx?: boolean } = {},
 ): FrameworkEvidence[] {
   const parts =
     spans ??
@@ -245,7 +262,7 @@ export function vueApiScriptEvidence(
             : 'js',
       },
     ] satisfies readonly VueScriptSpan[]);
-  const names = new Set([...bindings.keys()].filter((name) => !spans || !vueMacros.has(name)));
+  const names = new Set(bindings.keys());
   if (!names.size || ![...names].some((name) => source.includes(name))) return [];
   const found: { offset: number; selector: string }[] = [];
   try {
@@ -257,6 +274,7 @@ export function vueApiScriptEvidence(
         names,
         language === 'ts' || language === 'tsx',
         language === 'jsx' || language === 'tsx',
+        !options.oxc || (language === 'tsx' && options.vueJsx === true),
       ),
     }));
     const normal = scripts.find((script) => script.kind === 'normal');
@@ -266,7 +284,8 @@ export function vueApiScriptEvidence(
       // that function, while Vue hoists its explicit imports to module scope.
       const outer = kind === 'setup' ? normal?.bindings : setup?.imports;
       for (const { offset, selector } of references)
-        if (!outer?.has(selector)) found.push({ offset: start + offset, selector });
+        if (!(spans && kind === 'setup' && vueMacros.has(selector)) && !outer?.has(selector))
+          found.push({ offset: start + offset, selector });
     }
   } catch (error) {
     // The scoped API probe is optional. Ordinary import analysis owns source errors.

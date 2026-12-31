@@ -1341,6 +1341,53 @@ it('replays TypeScript marker erasure, decimal comparisons, loop scopes and emit
   );
 });
 
+it.each([
+  ['6.3.5', '5.2.4', '', []],
+  ['^7.0.0', '5.2.4', '', []],
+  ['8', '6.0.8', '', ['App.ts', 'App.vue']],
+  ['~8.3.2', '5.2.4', '', ['App.ts']],
+  ['^8.3.2', '^6.0.8', '', ['App.ts', 'App.vue']],
+  ['8.3.2', '~6.0.8', '', ['App.ts', 'App.vue']],
+  ['^7 || ^8', '6.0.8', '', []],
+  ['8.3.2', '6.0.8', 'oxc:false,', []],
+] as const)(
+  'resolves merged TypeScript namespaces with Vite %s and Vue plugin %s',
+  async (vite, vuePlugin, options, expected) => {
+    const script = [
+      'namespace N { export const ref = makeRef; }',
+      'namespace N { export const x = ref(0); }',
+      'namespace Other { export const y = useRouter(); }',
+    ].join('\n');
+    await project(
+      {
+        'package.json': JSON.stringify({
+          dependencies: apiVersions,
+          devDependencies: {
+            ...componentTools,
+            '@vitejs/plugin-vue': vuePlugin,
+            'unplugin-auto-import': '19.3.0',
+            vite,
+          },
+        }),
+        'vite.config.ts': apiConfig.replace('plugins:', options + 'plugins:'),
+        'App.ts': script,
+        'App.vue': `<script lang="ts">${script}\nexport default {};</script>`,
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(report.findings.unusedDependencies.includes('vue')).toBe(expected.length === 0);
+        expect(apiFacts(report)).toMatchObject([
+          ...expected.map((file) => ({ owner: 'vue', origin: { file, selector: 'ref' } })),
+          ...['App.ts', 'App.vue'].map((file) => ({
+            owner: 'vue-router',
+            origin: { file, selector: 'useRouter' },
+          })),
+        ]);
+      },
+    );
+  },
+);
+
 it('keeps escaped TSX strings raw when the selected Vue JSX plugin performs preprocessing', async () => {
   await project(
     {

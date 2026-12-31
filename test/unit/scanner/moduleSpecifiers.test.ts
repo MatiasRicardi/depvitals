@@ -3023,6 +3023,76 @@ describe('free value references for verified auto-imports', () => {
     );
   });
 
+  it.each([
+    'export const other = 1, ref = value;',
+    'export const { local: ref } = value;',
+    'export let ref = value;',
+    'export var ref = value;',
+    'export function ref<T>(value: T) { return value; }',
+    'export async function ref() {}',
+    'export class ref {}',
+    'export const enum ref { First }',
+    'export import ref = Other.ref;',
+    'export declare const ref: (value: number) => number;',
+    'export namespace ref { export const item = 1; }',
+  ])('selects the merged namespace binding for %s only with esbuild', (declaration) => {
+    const source = [
+      'namespace N { export const first = ref(1); }',
+      `namespace N { ${declaration} }`,
+      'namespace N { export const second = ref(2); }',
+      'ref(3);',
+    ].join('\n');
+    const read = (text: string): { selector: string; offset: number } => ({
+      selector: 'ref',
+      offset: source.indexOf(text),
+    });
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      read('ref(3)'),
+    ]);
+    expect(collectFreeValueReferences(source, names, true, false, false).references).toEqual([
+      read('ref(1)'),
+      read('ref(2)'),
+      read('ref(3)'),
+    ]);
+  });
+
+  it.each([
+    'const ref = value;',
+    'export type ref = unknown;',
+    'export interface ref {}',
+    'export function ref(value: number): number;',
+    'export import type ref = Other.ref;',
+    'export namespace ref { export type T = number; }',
+  ])('keeps a free read in a separate namespace body with %s', (declaration) => {
+    const source = `namespace N { ${declaration} } namespace N { const x = ref(0); }`;
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref(0)') },
+    ]);
+  });
+
+  it('shares exported nested namespace paths across their bodies and retains lexical boundaries', () => {
+    const source = [
+      'namespace N.Inner { export const ref = value; }',
+      'namespace N { export namespace Inner { export const a = ref(1); } }',
+      'namespace N { namespace Inner { export const b = ref(2); } }',
+      'namespace N { export namespace Sibling { export const c = ref(3); } }',
+      'namespace Other { export namespace Inner { export const d = ref(4); } }',
+      'namespace Other { namespace Local { export const ref = value; } }',
+      'namespace Other { namespace Local { export const e = ref(5); } }',
+      'ref(6);',
+    ].join('\n');
+    const read = (text: string): { selector: string; offset: number } => ({
+      selector: 'ref',
+      offset: source.indexOf(text),
+    });
+    const free = ['ref(2)', 'ref(3)', 'ref(4)', 'ref(5)', 'ref(6)'].map(read);
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual(free);
+    expect(collectFreeValueReferences(source, names, true, false, false).references).toEqual([
+      read('ref(1)'),
+      ...free,
+    ]);
+  });
+
   it('ignores ambient declarations and erased type positions in emitted declarations', () => {
     const source = [
       'interface Shape<T extends { value: typeof ref }> { field: typeof useRouter }',

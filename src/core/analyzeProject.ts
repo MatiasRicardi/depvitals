@@ -582,7 +582,10 @@ async function collectUsage(
           /\.[jt]sx?$/u.test(relativeFile) &&
           !relativeFile.endsWith('.d.ts'))
         ? (source: string, spans?: readonly VueScriptSpan[]): void => {
-            for (const fact of vueApiScriptEvidence(relativeFile, source, apis.bindings, spans))
+            for (const fact of vueApiScriptEvidence(relativeFile, source, apis.bindings, spans, {
+              oxc: isVue ? apis.sfcOxc : apis.oxc,
+              vueJsx: !!vueJsx,
+            }))
               add(fact.owner, fact);
           }
         : undefined;

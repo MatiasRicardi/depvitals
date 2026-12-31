@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { vueApisDisabled } from '../../../src/detectors/vueAutoImports.js';
+import { vueApisDisabled, vueApiScriptEvidence } from '../../../src/detectors/vueAutoImports.js';
+import { collectVueScriptSpans } from '../../../src/scanner/vueScriptSpans.js';
 
 describe('Vue API disable markers after TypeScript preprocessing', () => {
   it.each([
@@ -66,5 +67,53 @@ ref(0);`,
     expect(vueApisDisabled(String.raw`const x = "\x40imports-disable"; ref(0);`, 'js')).toBe(false);
     expect(vueApisDisabled('/* @imports-disable */ ref(0);', 'js')).toBe(true);
     expect(vueApisDisabled('/*! @unimport-disable */ ref(0);', 'ts')).toBe(true);
+  });
+});
+
+describe('Vue API script macro aliases', () => {
+  const bindings = new Map(
+    ['defineProps', 'ref'].map((name) => [
+      name,
+      {
+        owner: 'vue',
+        exported: 'ref',
+        proof: { file: 'vite.config.ts', pointer: '/imports/0/vue', value: 'ref' },
+      },
+    ]),
+  );
+
+  function selectors(source: string, sfc = true): string[] {
+    const spans = sfc ? collectVueScriptSpans(source) : undefined;
+    return vueApiScriptEvidence(sfc ? 'App.vue' : 'app.ts', source, bindings, spans).map((fact) =>
+      'selector' in fact.origin ? fact.origin.selector : '',
+    );
+  }
+
+  it('recognizes a macro-named alias in a normal script', () => {
+    expect(selectors('<script>defineProps(1); ref(2)</script>')).toEqual(['defineProps', 'ref']);
+  });
+
+  it('excludes macro-named aliases in setup', () => {
+    expect(selectors('<script setup>defineProps(1); ref(2)</script>')).toEqual(['ref']);
+  });
+
+  it('keeps normal and setup references distinct in a mixed SFC', () => {
+    expect(
+      selectors(
+        '<script>defineProps(1); ref(2)</script><script setup>defineProps(3); ref(4)</script>',
+      ),
+    ).toEqual(['defineProps', 'ref', 'ref']);
+  });
+
+  it('honors hoisted setup imports when shadowing a normal script alias', () => {
+    expect(
+      selectors(
+        '<script>defineProps(1); ref(2)</script><script setup>import { ref as defineProps } from "vue"; defineProps(3)</script>',
+      ),
+    ).toEqual(['ref']);
+  });
+
+  it('recognizes macro-named aliases in ordinary TypeScript', () => {
+    expect(selectors('defineProps(1); ref(2)', false)).toEqual(['defineProps', 'ref']);
   });
 });
