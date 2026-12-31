@@ -187,6 +187,23 @@ type TypeScriptReference =
   | { readonly reference: 'import' | 'export-from' | 'import-equals'; readonly specifier: string }
   | { readonly reference: 'process'; readonly specifier: 'process' };
 
+/**
+ * Check the original spelling of a compiler-attested identifier, including JSX tag members.
+ * The producer establishes the occurrence's role and binding with the verified checker.
+ */
+export function matchesTypeScriptIdentifier(source: string, offset: number, name: string): boolean {
+  const previousUnit = source.charCodeAt(offset - 1);
+  const previous = offset - (previousUnit >= 0xdc00 && previousUnit <= 0xdfff ? 2 : 1);
+  const end = offset + name.length;
+  return (
+    source.startsWith(name, offset) &&
+    !isIdentifierPartAt(source, previous) &&
+    isIdentifierStartAt(source, offset) &&
+    !isIdentifierPartAt(source, end) &&
+    !isUnicodeEscapeStart(source, end)
+  );
+}
+
 /** Match evidence to lexical source occurrences. Provider and symbol binding are compiler attestations. */
 export function collectTypeScriptReferences(
   source: string,

@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import { compileFunction } from 'node:vm';
 
@@ -10,6 +10,8 @@ import type * as TypeScript from 'typescript';
 
 import {
   compilerConfigName,
+  isInside,
+  localPackage,
   jsonDiskPath,
   readCompilerConfig,
   sha256,
@@ -48,47 +50,10 @@ export type CompilerIdentity = {
   readonly entrySha256: string;
 };
 
-type LocalPackage = {
-  readonly root: string;
-  readonly manifest: Readonly<Record<string, unknown>>;
-};
-
-export function isInside(parent: string, path: string): boolean {
-  const child = relative(parent, path);
-  return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
-}
-
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-/** Resolve only npm's flat layout or a package's real location in the local pnpm virtual store. */
-export function localPackage(project: string, name: string): LocalPackage | undefined {
-  const modules = join(project, 'node_modules');
-  try {
-    if (!lstatSync(modules).isDirectory()) return undefined;
-    const root = realpathSync(join(modules, name));
-    const parts = relative(modules, root).split(sep);
-    const nameParts = name.split('/');
-    const flat = relative(join(modules, name), root) === '';
-    const pnpm =
-      parts.length === 3 + nameParts.length &&
-      parts[0] === '.pnpm' &&
-      parts[2] === 'node_modules' &&
-      parts.slice(3).join('/') === name;
-    if (!isInside(modules, root) || (!flat && !pnpm) || !lstatSync(root).isDirectory()) {
-      return undefined;
-    }
-
-    const path = join(root, 'package.json');
-    if (!lstatSync(path).isFile()) return undefined;
-    const manifest = object(JSON.parse(readFileSync(path, 'utf8')) as unknown);
-    return manifest?.['name'] === name ? { root, manifest } : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function loadCompiler(

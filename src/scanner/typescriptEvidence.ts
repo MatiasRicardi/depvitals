@@ -8,6 +8,7 @@ import {
   InvalidEvidenceData,
   parseGraphEvidence,
   type GraphEvidence,
+  type GraphSpan,
   parseTypeScriptEvidence,
   type TypeScriptEvidence,
   typeScriptEvidenceByteLimit,
@@ -15,6 +16,7 @@ import {
 import {
   isFileSystemError,
   jsonDiskPath,
+  localPackage,
   readTypeScriptInputs,
   sha256,
   TypeScriptInputError,
@@ -24,6 +26,7 @@ import { evidencePath, type TypeScriptClaim } from '../core/evidence.js';
 import {
   collectTypeScriptReferences,
   createSourcePositioner,
+  matchesTypeScriptIdentifier,
   ModuleSpecifierError,
 } from './moduleSpecifiers.js';
 import { ProjectManifestError } from './projectManifest.js';
@@ -113,23 +116,24 @@ export async function readBoundTypeScriptEvidence(
       if (claims === undefined) byFile.set(claim.file, [claim]);
       else claims.push(claim);
     }
+    const spansByFile = new Map<string, GraphSpan[]>();
+    if (artifact.artifactVersion === 2) {
+      for (const span of artifact.spans) {
+        const known = spansByFile.get(span.file);
+        if (known) known.push(span);
+        else spansByFile.set(span.file, [span]);
+      }
+    }
     let bindingFailure: InvalidEvidenceData | undefined;
     const inputs = await readTypeScriptInputs(
       projectRoot,
       (file, bytes, packageType) => {
         const claims = byFile.get(file);
-        if (claims !== undefined) {
+        const spans = spansByFile.get(file);
+        if (claims !== undefined || spans !== undefined) {
           if (bindingFailure === undefined) {
             try {
-              bindReferences(
-                file,
-                bytes,
-                packageType,
-                claims,
-                file.endsWith('.vue') &&
-                  artifact.artifactVersion === 2 &&
-                  artifact.spans.some((span) => span.file === file && span.language === 'tsx'),
-              );
+              bindReferences(file, bytes, packageType, claims ?? [], spans);
             } catch (cause) {
               if (
                 !(cause instanceof InvalidEvidenceData) &&
@@ -163,16 +167,27 @@ export async function readBoundTypeScriptEvidence(
         JSON.stringify(artifact.spans) !== JSON.stringify(graph.spans)
       )
         throw new InvalidEvidenceData('graph or span inventory mismatch');
+      const providers = new Map<string, string>();
+      const declarations = new Set<string>();
       for (const claim of artifact.claims) {
         if (graph.selected.get(claim.file) !== claim.project)
           throw new InvalidEvidenceData('incorrect claim project');
-        const provider = await realpath(resolve(inputs.project, 'node_modules', claim.owner));
+        let provider = providers.get(claim.owner);
+        if (provider === undefined) {
+          provider = localPackage(inputs.project, claim.owner)?.root;
+          if (provider === undefined)
+            throw new InvalidEvidenceData('invalid declaration owner ' + claim.owner);
+          providers.set(claim.owner, provider);
+        }
         const path = resolve(provider, claim.declaration);
+        if (declarations.has(path)) continue;
         if (
+          claim.declaration.split('/').includes('node_modules') ||
           !inputs.fileDigests.has(path) ||
-          !evidencePath(inputs.project, path).startsWith('node_modules/')
+          relative(path, await realpath(path)) !== ''
         )
-          throw new InvalidEvidenceData('missing declaration input');
+          throw new InvalidEvidenceData('missing or unowned declaration input');
+        declarations.add(path);
       }
     }
     if (bindingFailure !== undefined) throw bindingFailure;
@@ -303,20 +318,37 @@ function bindReferences(
   bytes: Buffer,
   packageType: string | undefined,
   claims: readonly TypeScriptClaim[],
-  tsx = false,
+  spans?: readonly GraphSpan[],
 ): void {
   const source = decodeText(bytes);
   const module =
     file.endsWith('.vue') ||
     file.endsWith('.mts') ||
     (!file.endsWith('.cts') && packageType === 'module');
-  const references = collectTypeScriptReferences(source, tsx || file.endsWith('.tsx'), module);
+  // Parse each original Vue block on its own. Comments, quotes and other
+  // lexical state cannot extend into another block through masked markup.
+  const vueBlocks = spans?.map(({ start, end, language }) => ({
+    start,
+    end,
+    references: collectTypeScriptReferences(source.slice(start, end), language === 'tsx', true),
+  }));
+  const standalone = vueBlocks
+    ? undefined
+    : collectTypeScriptReferences(source, file.endsWith('.tsx'), module);
   const positionAt = createSourcePositioner(source);
   for (const { reference, specifier, position } of claims) {
-    const found = references.get(position.offset);
+    const block = vueBlocks?.find(
+      ({ start, end }) => position.offset >= start && position.offset < end,
+    );
+    const found = block
+      ? block.references.get(position.offset - block.start)
+      : standalone?.get(position.offset);
     const matches =
       reference === 'symbol'
-        ? source.startsWith(specifier, position.offset)
+        ? block
+          ? position.offset + specifier.length <= block.end &&
+            matchesTypeScriptIdentifier(source, position.offset, specifier)
+          : standalone !== undefined && source.startsWith(specifier, position.offset)
         : found?.reference === reference && found.specifier === specifier;
     if (!matches) {
       throw new InvalidEvidenceData(
