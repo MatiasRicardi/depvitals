@@ -1,10 +1,16 @@
 /** Data-only input selection and fingerprinting shared by the collector and artifact reader. */
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { constants, open, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { graphSnapshot, declarationInventory, type GraphSnapshot } from './graphInputs.js';
+import { frameworkPolicy } from '../detectors/frameworkPolicy.js';
+import {
+  prepareGraph,
+  graphSnapshot,
+  declarationInventory,
+  type GraphSnapshot,
+} from './graphInputs.js';
 import { matchesIgnoredPath } from '../config/ignorePaths.js';
 import { InputError } from '../config/inputError.js';
 import { readConfigFile } from '../config/readConfigFile.js';
@@ -31,6 +37,50 @@ import {
   isTypeScriptEvidenceOutput,
   typeScriptEvidenceByteLimit,
 } from './artifact.js';
+
+type LocalPackage = {
+  readonly root: string;
+  readonly manifest: Readonly<Record<string, unknown>>;
+};
+
+export function isInside(parent: string, path: string): boolean {
+  const child = relative(parent, path);
+  return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
+/** Resolve only npm's flat layout or a package's real location in the local pnpm virtual store. */
+export function localPackage(project: string, name: string): LocalPackage | undefined {
+  const modules = join(project, 'node_modules');
+  try {
+    if (!lstatSync(modules).isDirectory()) return undefined;
+    const root = realpathSync(join(modules, name));
+    const parts = relative(modules, root).split(sep);
+    const nameParts = name.split('/');
+    const flat = relative(join(modules, name), root) === '';
+    const pnpm =
+      parts.length === 3 + nameParts.length &&
+      parts[0] === '.pnpm' &&
+      parts[2] === 'node_modules' &&
+      parts.slice(3).join('/') === name;
+    if (!isInside(modules, root) || (!flat && !pnpm) || !lstatSync(root).isDirectory()) {
+      return undefined;
+    }
+
+    const path = join(root, 'package.json');
+    if (!lstatSync(path).isFile()) return undefined;
+    const manifest = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    if (
+      typeof manifest !== 'object' ||
+      manifest === null ||
+      !('name' in manifest) ||
+      manifest.name !== name
+    )
+      return undefined;
+    return { root, manifest };
+  } catch {
+    return undefined;
+  }
+}
 
 export const compilerConfigName = 'tsconfig.json';
 
@@ -168,11 +218,34 @@ export async function readTypeScriptInputs(
   }
 
   const { manifest, raw: rawManifest } = await loadProjectManifestData(project, captureText);
-  const { config: policy, rootEntries } = await readProjectConfigSnapshot(project, captureText);
+  const { config: originalPolicy, rootEntries } = await readProjectConfigSnapshot(
+    project,
+    captureText,
+  );
   const rootBytes =
     graphMode && !rootEntries.includes(compilerConfigName)
       ? Buffer.from('{}')
       : await readCompilerConfig(project);
+  function capture(file: string, bytes: Buffer): void {
+    const path = join(project, file);
+    const digest = sha256(bytes);
+    if (fileDigests.has(path) && fileDigests.get(path) !== digest)
+      throw new TypeScriptInputError('Input changed: ' + file);
+    fileDigests.set(path, digest);
+  }
+  const prepared = graphMode
+    ? await prepareGraph(manifest, originalPolicy, rootEntries, rootBytes, capture)
+    : undefined;
+  const policy = prepared
+    ? await frameworkPolicy(
+        manifest,
+        rawManifest,
+        originalPolicy,
+        prepared.inputs,
+        prepared.graph,
+        capture,
+      )
+    : originalPolicy;
   let configBytes = rootBytes;
   let typesFile = compilerConfigName;
   if (rootEntries.includes(compilerConfigName))
@@ -251,7 +324,7 @@ export async function readTypeScriptInputs(
     if (!owned && !coverJavaScript) continue;
     coveredSources.push(file);
     const bytes = await readRegularFile(file);
-    fileDigests.set(file, sha256(bytes));
+    capture(evidencePath(project, file), bytes);
     if (graphMode && owned) {
       const name = evidencePath(project, file);
       ownedFiles.add(name);
@@ -263,28 +336,13 @@ export async function readTypeScriptInputs(
     }
   }
 
-  const graph = graphMode
-    ? await graphSnapshot(
-        manifest,
-        policy,
-        rootEntries,
-        rootBytes,
-        ownedFiles,
-        components,
-        async (name) => {
-          const file = jsonDiskPath(join(project, name));
-          return jsonInputs.has(file) && (await belongsToRoot(dirname(file)))
-            ? evidencePath(project, file)
-            : undefined;
-        },
-        (name, bytes) => {
-          const path = join(project, name);
-          const digest = sha256(bytes);
-          if (fileDigests.has(path) && fileDigests.get(path) !== digest)
-            throw new TypeScriptInputError('Config changed: ' + name);
-          fileDigests.set(path, digest);
-        },
-      )
+  const graph = prepared
+    ? await graphSnapshot(project, prepared, ownedFiles, components, async (name) => {
+        const file = jsonDiskPath(join(project, name));
+        return jsonInputs.has(file) && (await belongsToRoot(dirname(file)))
+          ? evidencePath(project, file)
+          : undefined;
+      })
     : undefined;
   if (graph) {
     for (const component of graph.virtual.values())
@@ -292,22 +350,12 @@ export async function readTypeScriptInputs(
     await declarationInventory(project, async (path, link) => {
       fileDigests.set(path, sha256(link ?? (await readRegularFile(path))));
     });
-    const installation = await realpath(join(project, 'node_modules', 'typescript'));
-    const entry = join(installation, 'lib', 'typescript.js');
-    const metadata = join(installation, 'package.json');
+    const installation = localPackage(project, 'typescript');
+    if (!installation) throw new InvalidEvidenceData('Unsupported compiler installation');
+    const entry = join(installation.root, 'lib', 'typescript.js');
     if (
-      !fileDigests.has(metadata) ||
-      !evidencePath(project, installation).startsWith('node_modules/')
-    )
-      throw new InvalidEvidenceData('Unsupported compiler installation');
-    const compiler = JSON.parse((await readRegularFile(metadata)).toString('utf8')) as unknown;
-    if (
-      !compiler ||
-      typeof compiler !== 'object' ||
-      !('version' in compiler) ||
-      compiler.version !== graphCompiler.version ||
-      !('name' in compiler) ||
-      compiler.name !== 'typescript' ||
+      !fileDigests.has(join(installation.root, 'package.json')) ||
+      installation.manifest['version'] !== graphCompiler.version ||
       sha256(await readRegularFile(entry)) !== graphCompiler.entrySha256
     )
       throw new InvalidEvidenceData('Unverified graph compiler identity');

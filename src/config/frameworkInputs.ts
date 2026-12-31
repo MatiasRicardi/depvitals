@@ -1,5 +1,7 @@
 import { join } from 'node:path';
-import { compareStrings, jsonPointer } from '../core/evidence.js';
+import { createSourcePositioner } from '../scanner/moduleSpecifiers.js';
+import { isExactPackageRoot } from './ignoreDependencies.js';
+import { compareStrings, jsonPointer, type FrameworkProof } from '../core/evidence.js';
 import type { ProjectManifest } from '../scanner/projectManifest.js';
 import { matchesIgnoredPath } from './ignorePaths.js';
 import { InputError } from './inputError.js';
@@ -11,7 +13,21 @@ import { readFrameworkJson, ROOT_TSCONFIG_FILENAME } from './readRootTsconfig.js
 const limit = 1024 * 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 type Family = 'vite' | 'next' | 'angular' | 'typescript';
+export type ViteReactPlugin = {
+  swc: boolean;
+  classic: boolean;
+  importSource: string | undefined;
+  proof: FrameworkProof;
+};
+export type VueAutoImportConfig = {
+  options: PluginCall['options'];
+  proofs: ReadonlyMap<string, FrameworkProof>;
+};
 type Selected = {
+  vueAutoImport?: VueAutoImportConfig;
+  pageExtensions?: readonly string[];
+  reactPlugin?: ViteReactPlugin;
+  componentResolver?: FrameworkProof;
   family: Family;
   file: string;
   document: Readonly<Record<string, unknown>>;
@@ -23,10 +39,25 @@ type Selected = {
 type Skipped = { file: string; reason: InputError['reason'] };
 
 export type FrameworkInputs = {
+  readonly excludedNextConfig?: boolean;
   readonly root: string;
   readonly selected: readonly Selected[];
   readonly skipped: readonly Skipped[];
 };
+
+// Custom roots and filters change which Vue subrequests Vite transforms.
+// A literal call in another option (or a package declaration) is not a plugin.
+export function vueJsxEnabled(inputs: FrameworkInputs): boolean {
+  const vite = inputs.selected.find((input) => input.family === 'vite');
+  if (!vite || 'root' in vite.document) return false;
+  return vite.calls.some(
+    (call) =>
+      call.specifier === '@vitejs/plugin-vue-jsx' &&
+      /^\/plugins\/\d+$/u.test(call.pointer) &&
+      !('include' in call.options) &&
+      !('exclude' in call.options),
+  );
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InputError('invalid');
@@ -104,12 +135,120 @@ export function validateCompilerOptions(doc: Record<string, unknown>): void {
   }
 }
 
+function reactPlugin(
+  file: string,
+  source: string,
+  parsed: ReturnType<typeof readLiteralConfig>,
+  active: readonly PluginCall[],
+): ViteReactPlugin | undefined {
+  const plugin = active.find(
+    (call) =>
+      call.specifier === '@vitejs/plugin-react' || call.specifier === '@vitejs/plugin-react-swc',
+  );
+  if (!plugin) return undefined;
+  // Competing transforms disable React attribution only. The collector still
+  // needs the selected Vue JSX call to bind TSX spans in single-file components.
+  if (active.some((call) => call.specifier === '@vitejs/plugin-vue-jsx')) return undefined;
+  // Only infer the default transform for the known application root and option set.
+  if (
+    'esbuild' in parsed.document ||
+    'root' in parsed.document ||
+    Object.keys(plugin.options).some((key) => key !== 'jsxRuntime' && key !== 'jsxImportSource')
+  )
+    throw new InputError('unsupported');
+  const runtime = plugin.options['jsxRuntime'];
+  const importSource = plugin.options['jsxImportSource'];
+  if (runtime !== undefined && runtime !== 'classic' && runtime !== 'automatic')
+    throw new InputError('invalid');
+  const swc = plugin.specifier === '@vitejs/plugin-react-swc';
+  if (runtime !== undefined && swc) throw new InputError('unsupported');
+  if (
+    importSource !== undefined &&
+    (typeof importSource !== 'string' || !isExactPackageRoot(importSource))
+  )
+    throw new InputError('invalid');
+  const offset =
+    importSource === undefined
+      ? plugin.offset
+      : parsed.offsets.get(plugin.pointer + '/jsxImportSource');
+  if (offset === undefined) throw new InputError('invalid');
+  return {
+    swc,
+    classic: runtime === 'classic',
+    importSource,
+    proof: {
+      file,
+      position: createSourcePositioner(source)(offset),
+      selector: importSource ?? plugin.specifier,
+    },
+  };
+}
+
+function vueAutoImport(
+  file: string,
+  source: string,
+  parsed: ReturnType<typeof readLiteralConfig>,
+  active: readonly PluginCall[],
+): VueAutoImportConfig | undefined {
+  const calls = active.filter((call) => call.specifier === 'unplugin-auto-import/vite');
+  const call = calls[0];
+  if (!call || calls.length !== 1) return undefined;
+  const prefix = call.pointer + '/imports';
+  const offsets: { pointer: string; offset: number; selector: string }[] = [];
+  function record(entry: unknown, pointer: string): void {
+    if (typeof entry === 'string') {
+      const offset = parsed.offsets.get(prefix + pointer);
+      if (offset !== undefined) offsets.push({ pointer, offset, selector: entry });
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      for (const key of Object.keys(entry)) {
+        const path = pointer + jsonPointer(key);
+        const offset = parsed.keyOffsets.get(prefix + path);
+        if (offset !== undefined) offsets.push({ pointer: path, offset, selector: key });
+      }
+    }
+  }
+  const imports = call.options['imports'];
+  if (Array.isArray(imports))
+    imports.forEach((entry: unknown, i) => {
+      record(entry, '/' + String(i));
+    });
+  else record(imports, '');
+  const position = createSourcePositioner(source);
+  const proofs = new Map<string, FrameworkProof>();
+  for (const { pointer, offset, selector } of offsets.sort((a, b) => a.offset - b.offset))
+    proofs.set(pointer, { file, position: position(offset), selector });
+  return { options: call.options, proofs };
+}
+
 function parse(family: Family, file: string, bytes: Buffer): Selected {
   if (bytes.length > limit) throw new InputError('limit');
   const source = decoder.decode(bytes);
   if (family === 'vite' || family === 'next') {
-    const parsed = readLiteralConfig(source, family === 'vite');
+    const parsed = readLiteralConfig(source, family === 'vite', file === 'next.config.ts');
     if (family === 'next' && 'distDir' in parsed.document) relative(parsed.document['distDir']);
+    if (family === 'next' && 'pageExtensions' in parsed.document) {
+      const list: unknown = parsed.document['pageExtensions'];
+      if (!Array.isArray(list) || !list.length || list.length > 32)
+        throw new InputError('unsupported');
+      const pageExtensions: string[] = [];
+      for (const suffix of list as unknown[]) {
+        if (
+          typeof suffix !== 'string' ||
+          suffix.length > 80 ||
+          !/^(?:[A-Za-z0-9_-]+\.)*[jt]sx?$/u.test(suffix)
+        )
+          throw new InputError('unsupported');
+        if (
+          pageExtensions.some(
+            (other) =>
+              other === suffix || other.endsWith('.' + suffix) || suffix.endsWith('.' + other),
+          )
+        )
+          throw new InputError('ambiguous');
+        pageExtensions.push(suffix);
+      }
+      return { family, file, ...parsed, pageExtensions, targets: new Map() };
+    }
     if (family === 'vite' && 'plugins' in parsed.document) {
       const list = parsed.document['plugins'];
       if (!Array.isArray(list)) throw new InputError('invalid');
@@ -121,9 +260,42 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
       for (const call of active) {
         const key =
           call.specifier === '@vitejs/plugin-react-swc' ? '@vitejs/plugin-react' : call.specifier;
+        // Competing API auto-import calls invalidate this proof alone.
+        if (key === 'unplugin-auto-import/vite') continue;
         if (selectors.has(key)) throw new InputError('ambiguous');
         selectors.add(key);
       }
+      const plugin = reactPlugin(file, source, parsed, active);
+      const autoImport = vueAutoImport(file, source, parsed, active);
+      const components = active.find((call) => call.specifier === 'unplugin-vue-components/vite');
+      const resolver =
+        components &&
+        parsed.calls.find(
+          (call) =>
+            call.pointer === components.pointer + '/resolvers/0' &&
+            call.specifier === 'unplugin-vue-components/resolvers' &&
+            call.imported === 'ElementPlusResolver',
+        );
+      const componentResolver =
+        resolver &&
+        Object.keys(resolver.options).every(
+          (key) => key === 'importStyle' && resolver.options[key] === false,
+        )
+          ? {
+              file,
+              position: createSourcePositioner(source)(resolver.offset),
+              selector: resolver.imported,
+            }
+          : undefined;
+      return {
+        family,
+        file,
+        ...parsed,
+        ...(plugin ? { reactPlugin: plugin } : {}),
+        ...(autoImport ? { vueAutoImport: autoImport } : {}),
+        ...(componentResolver ? { componentResolver } : {}),
+        targets: new Map(),
+      };
     }
     return { family, file, ...parsed, targets: new Map() };
   }
@@ -175,5 +347,13 @@ export async function selectFrameworkInputs(
     }
   }
   skipped.sort((a, b) => compareStrings(a.file, b.file));
-  return { root: manifest.root, selected, skipped };
+  const excludedNextConfig = candidates.next.some(
+    (file) => entries.includes(file) && matchesIgnoredPath(file, policy.ignorePaths),
+  );
+  return {
+    root: manifest.root,
+    selected,
+    skipped,
+    ...(excludedNextConfig ? { excludedNextConfig: true } : {}),
+  };
 }

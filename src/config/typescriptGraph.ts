@@ -3,6 +3,7 @@ import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { compareStrings } from '../core/evidence.js';
 import { sourceDiscoveryDefaults } from '../scanner/sourceFiles.js';
 import { type FrameworkInputs, validateCompilerOptions } from './frameworkInputs.js';
+import { angularSelections, type AngularSelection } from './angularTargets.js';
 import { matchesIgnoredPath } from './ignorePaths.js';
 import { InputError } from './inputError.js';
 import { readConfigFile } from './readConfigFile.js';
@@ -26,6 +27,7 @@ export type TypeScriptProject = {
 export type TypeScriptGraph = {
   readonly configs: ReadonlyMap<string, TypeScriptProject>;
   readonly projects: readonly TypeScriptProject[];
+  readonly angular?: readonly AngularSelection[];
   readonly skipped: readonly Issue[];
 };
 
@@ -166,6 +168,8 @@ export async function readTypeScriptGraph(
   // A shallow first visit must not bypass the depth bound on a later path.
   const heights = new Map<string, number>();
   const referenceHeights = new Map<string, number>();
+  const angular: AngularSelection[] = [];
+  const checked = new Map<string, boolean>();
   const skipped: Issue[] = [];
   let current = root?.file ?? 'angular.json';
   let canonicalRoot: string | undefined;
@@ -296,40 +300,56 @@ export async function readTypeScriptGraph(
     projects.add(file);
   }
 
+  function skipVariant(error: unknown): void {
+    if (error instanceof InputError && error.reason === 'limit') throw error;
+    skipped.push({ file: current, reason: error instanceof InputError ? error.reason : 'invalid' });
+  }
+
   try {
     if (root) await visit(root.file, 1);
     for (const input of inputs.selected) {
       if (input.family !== 'angular') continue;
       for (const [pointer, target] of input.targets) {
         current = input.file;
-        const builder = target['builder'];
-        if (typeof builder !== 'string') continue;
-        const build =
-          pointer.endsWith('/build') &&
-          [
-            '@angular/build:application',
-            '@angular-devkit/build-angular:application',
-            '@angular-devkit/build-angular:browser',
-          ].includes(builder);
-        const test =
-          pointer.endsWith('/test') &&
-          ['@angular/build:karma', '@angular-devkit/build-angular:karma'].includes(builder);
-        if (!build && !test) continue;
+        if (pointer.endsWith('/serve')) continue;
         const id = pointer.split('/')[2]?.replaceAll('~1', '/').replaceAll('~0', '~');
         if (!id) throw new InputError('invalid');
+        const selections = angularSelections(input.targets, pointer, target, id);
+        if (!selections.length) continue;
         const project = object(object(input.document['projects'])[id]);
-        await directory(local('.', String(project['root']) || '.'));
-        if (typeof project['sourceRoot'] === 'string')
-          await directory(local('.', project['sourceRoot'] || '.'));
-        const variants =
-          target['configurations'] === undefined
-            ? []
-            : Object.values(object(target['configurations']));
-        if (target['options'] !== undefined) variants.push(target['options']);
-        for (const variant of variants) {
-          const tsConfig = object(variant)['tsConfig'];
-          if (typeof tsConfig === 'string')
+        try {
+          await directory(local('.', String(project['root']) || '.'));
+          if (typeof project['sourceRoot'] === 'string')
+            await directory(local('.', project['sourceRoot'] || '.'));
+        } catch (error) {
+          skipVariant(error);
+          continue;
+        }
+        for (const selection of selections) {
+          const tsConfig = selection.compiler.options['tsConfig'];
+          if (typeof tsConfig !== 'string') continue;
+          if (checked.has(tsConfig)) {
+            if (checked.get(tsConfig) && selection.compiler.validBuilderOptions)
+              angular.push(selection);
+            continue;
+          }
+          const before = new Set(projects);
+          const previousConfigs = new Map(configs);
+          try {
             await visit(await resolveConfig(local('.', tsConfig), false), 1);
+            checked.set(tsConfig, true);
+            if (selection.compiler.validBuilderOptions) angular.push(selection);
+          } catch (error) {
+            // A failed reference tree must not leave partial projects or
+            // recursion markers in the next independently selectable variant.
+            for (const file of projects) if (!before.has(file)) projects.delete(file);
+            checked.set(tsConfig, false);
+            configs.clear();
+            for (const [file, config] of previousConfigs) configs.set(file, config);
+            visiting.clear();
+            resolving.clear();
+            skipVariant(error);
+          }
         }
       }
     }
@@ -339,6 +359,7 @@ export async function readTypeScriptGraph(
   }
   return {
     configs,
+    ...(angular.length ? { angular } : {}),
     projects: [...configs.values()]
       .filter((p) => projects.has(p.file))
       .sort((a, b) => compareStrings(a.file, b.file)),

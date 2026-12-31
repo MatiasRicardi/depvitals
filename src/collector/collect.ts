@@ -1,9 +1,10 @@
 /** Compiler-backed declaration attribution for the isolated command. */
+import { jsonIncludes } from '../config/typescriptMembership.js';
 import { realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { basename, dirname, join, posix } from 'node:path';
 
-import type { Identifier, Node, SourceFile, Symbol } from 'typescript';
+import type { Diagnostic, Identifier, Node, SourceFile, Symbol } from 'typescript';
 
 import {
   compareTypeScriptClaims,
@@ -14,7 +15,6 @@ import {
 import {
   loadCompiler,
   failDiagnostic,
-  localPackage,
   openCompilerProgram,
   type CompilerIdentity,
 } from './compiler.js';
@@ -26,7 +26,12 @@ import {
   typeScriptEvidenceClaimLimit,
   typeScriptEvidenceTextLimit,
 } from './artifact.js';
-import { compilerConfigName, readTypeScriptInputs, type TypeScriptInputs } from './inputs.js';
+import {
+  compilerConfigName,
+  localPackage,
+  readTypeScriptInputs,
+  type TypeScriptInputs,
+} from './inputs.js';
 
 export type { TypeScriptClaim } from '../core/evidence.js';
 
@@ -126,6 +131,7 @@ function collectClaims(
   inputs: TypeScriptInputs,
   output: string | undefined,
   automatic: boolean,
+  checkReference?: (file: string, start: number, end: number) => void,
 ): TypeScriptClaim[] {
   const { project, manifest, sources } = inputs;
   if (output !== undefined && program.getSourceFile(output) !== undefined) {
@@ -245,6 +251,7 @@ function collectClaims(
       }
       if (reference === 'process') attributedProcess.add(literal);
       const offset = literal.getStart(source);
+      checkReference?.(path, offset, literal.end);
       const { line, character } = source.getLineAndCharacterOfPosition(offset);
       for (const declaration of declarations.paths) {
         claims.push({
@@ -333,10 +340,7 @@ export async function collectGraphEvidence(
     );
     // The graph owns script membership. Let the scoped compiler host also
     // check JSON globs against ignored inputs and the future output path.
-    const include =
-      options['resolveJsonModule'] === true
-        ? config.include?.filter((pattern) => pattern.endsWith('.json'))
-        : undefined;
+    const include = jsonIncludes(config);
     const current = {
       ...inputs,
       sources,
@@ -376,7 +380,14 @@ export async function collectGraphEvidence(
             name,
             virtual.text.slice(span.start, span.end),
             compiler.api.ScriptTarget.Latest,
-          );
+          ) as SourceFile & { readonly parseDiagnostics: readonly Diagnostic[] };
+          // The pinned parser reports fragment errors even when the combined
+          // source happens to close the first block's comment in the second.
+          try {
+            failDiagnostic(compiler.api, fragment.parseDiagnostics);
+          } catch (cause) {
+            throw new Error('Invalid Vue script block in ' + virtual.file, { cause });
+          }
           statements += fragment.statements.length;
         }
         if (statements !== source.statements.length)
@@ -392,7 +403,19 @@ export async function collectGraphEvidence(
           throw new Error('Vue statement crosses script blocks in ' + virtual.file);
       }
     }
-    for (const claim of collectClaims(opened, current, output, automatic)) {
+    const collected = collectClaims(opened, current, output, automatic, (file, start, end) => {
+      const virtual = graph.virtual.get(file);
+      if (
+        virtual &&
+        !virtual.indices.some((i) => {
+          const span = graph.spans[i];
+          return span && start >= span.start && end <= span.end;
+        })
+      ) {
+        throw new Error('Unbound Vue reference in ' + virtual.file);
+      }
+    });
+    for (const claim of collected) {
       const virtual = graph.virtual.get(join(project, claim.file));
       const index = virtual?.indices.find((i) => {
         const span = graph.spans[i];

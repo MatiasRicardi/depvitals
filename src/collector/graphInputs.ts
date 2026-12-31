@@ -1,7 +1,7 @@
 /** Data-only graph snapshot shared by the worker and the saved artifact reader. */
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join, relative, sep, isAbsolute } from 'node:path';
-import { selectFrameworkInputs } from '../config/frameworkInputs.js';
+import { selectFrameworkInputs, vueJsxEnabled } from '../config/frameworkInputs.js';
 import { readTypeScriptGraph, type TypeScriptProject } from '../config/typescriptGraph.js';
 import { sourceProjects } from '../config/typescriptMembership.js';
 import { compareStrings, evidencePath } from '../core/evidence.js';
@@ -28,17 +28,13 @@ function mask(source: string): string {
   return source.replace(/[^\r\n\u2028\u2029]/g, ' ');
 }
 
-export async function graphSnapshot(
+export async function prepareGraph(
   manifest: ProjectManifest,
   policy: ProjectConfig,
   entries: readonly string[],
   rootBytes: Buffer,
-  owned: Set<string>,
-  components: Map<string, Buffer>,
-  ownedJsonPath: (name: string) => Promise<string | undefined>,
   capture: (file: string, bytes: Buffer) => void,
-): Promise<GraphSnapshot> {
-  const root = manifest.root;
+): Promise<Pick<GraphSnapshot, 'inputs' | 'graph'>> {
   const inputs = await selectFrameworkInputs(
     manifest,
     policy,
@@ -46,15 +42,18 @@ export async function graphSnapshot(
     { bytes: rootBytes },
     capture,
   );
-  const vueJsx = inputs.selected.some(
-    (input) =>
-      input.family === 'vite' &&
-      input.calls.some(
-        (call) =>
-          call.specifier === '@vitejs/plugin-vue-jsx' && /^\/plugins\/\d+$/u.test(call.pointer),
-      ),
-  );
   const graph = await readTypeScriptGraph(inputs, entries, policy.ignorePaths, capture);
+  return { inputs, graph };
+}
+
+export async function graphSnapshot(
+  root: string,
+  { inputs, graph }: Pick<GraphSnapshot, 'inputs' | 'graph'>,
+  owned: Set<string>,
+  components: Map<string, Buffer>,
+  ownedJsonPath: (name: string) => Promise<string | undefined>,
+): Promise<GraphSnapshot> {
+  const vueJsx = vueJsxEnabled(inputs);
   const primary =
     inputs.selected.find((input) => input.family === 'typescript')?.file ?? graph.projects[0]?.file;
   if (
@@ -104,7 +103,7 @@ export async function graphSnapshot(
     if (component) {
       const source = decodeText(component);
       const blocks = collectVueScriptSpans(source, undefined, vueJsx).filter(
-        (block) => block.language !== 'js',
+        (block) => block.language === 'ts' || block.language === 'tsx',
       );
       if (!blocks.length) continue;
       const name = join(root, file + '.' + (blocks[0]?.language ?? 'ts'));
@@ -119,7 +118,7 @@ export async function graphSnapshot(
       let text = '';
       const indices: number[] = [];
       for (const { language, start, end } of blocks) {
-        if (language === 'js') continue;
+        if (language !== 'ts' && language !== 'tsx') continue;
         text += mask(source.slice(cursor, start)) + source.slice(start, end);
         cursor = end;
         indices.push(spans.length);

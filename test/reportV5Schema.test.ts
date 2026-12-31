@@ -176,6 +176,8 @@ describe('standalone v5 verifier', () => {
     ['scan-clean', '/compilerOptions/jsx', '/compilerOptions/~2'],
     ['scan-clean', 'src/App.tsx', 'node_modules/App.tsx'],
     ['scan-clean', '"vue-script-src"', '"vue-script-src-invalid"'],
+    ['scan-clean', '"specifier": "widget"', '"specifier": "widget/%2e%2e/main"'],
+    ['scan-clean', '"specifier": "widget"', '"specifier": "widget/a&amp;b"'],
     ['typescript-zero', '"artifactVersion": 2', '"artifactVersion": 1'],
     ['typescript-zero', '"mode": "typescript"', '"mode": "static"'],
     ['typescript-zero', '5.9.3', '5.9.4'],
@@ -192,6 +194,53 @@ describe('standalone v5 verifier', () => {
       .replace('"offset": 160', '"offset": 100')
       .replace('"column": 161', '"column": 101');
     expect(verify(changed)).toBe(2);
+  });
+  it.each([
+    ['next  build', 0],
+    [' next\tbuild', 0],
+    ['next build&& echo done', 0],
+    ['"next" build', 0],
+    ['next build;echo done', 0],
+    ['next build other', 2],
+    ['next dev', 2],
+    ['wrapper next build', 2],
+    ['next buildtools', 2],
+  ] as const)('validates Next script %s against its selector', (command, status) => {
+    const doc = fixture('scan-clean').replace(
+      '"value": "next build"',
+      '"value": ' + JSON.stringify(command),
+    );
+    expect(verify(doc)).toBe(status);
+  });
+  it.each([
+    ['next build --port 3000', 2],
+    ['next build --hostname=localhost', 2],
+    ['next build --profile --no-lint', 0],
+    ['next dev --port abc', 2],
+    ['next dev --port=abc', 2],
+    ['next dev -p 8080 --hostname=localhost', 0],
+    ['next dev --keepAliveTimeout 200', 2],
+    ['next dev --profile', 2],
+    ['next dev --experimental-https', 0],
+    ['next start --keepAliveTimeout abc', 2],
+    ['next start --keepAliveTimeout=abc', 2],
+    ['next start --port=3000 --keepAliveTimeout 1500', 0],
+    ['next start --experimental-https', 2],
+    ['next start -H ::1', 0],
+    ['next dev --webpack', 2],
+  ] as const)('validates Next options for %s', (command, status) => {
+    const selector = command.split(' ').slice(0, 2).join(' ');
+    const doc = fixture('scan-clean')
+      .replace('"value": "next build"', '"value": ' + JSON.stringify(command))
+      .replace('"selector": "next build"', '"selector": ' + JSON.stringify(selector));
+    expect(verify(doc)).toBe(status);
+  });
+  it('checks compound Next page suffixes without admitting arbitrary filenames', () => {
+    const clean = fixture('scan-clean');
+    for (const suffix of ['view.tsx', 'web.page.jsx'])
+      expect(verify(clean.replace('app/page.tsx', 'app/page.' + suffix))).toBe(0);
+    for (const path of ['app/helper.view.tsx', 'app/page./bad.tsx', 'app/page..tsx'])
+      expect(verify(clean.replace('app/page.tsx', path))).toBe(2);
   });
   it('allows Next and JSX to share an opening token but rejects competing origins', () => {
     const doc = JSON.parse(fixture('scan-clean')) as {
@@ -312,6 +361,7 @@ describe('standalone v5 verifier', () => {
     const page = fixture('scan-clean').replace('app/page.tsx', 'pages/docs/[...slug].tsx');
     expect(verify(page)).toBe(0);
     expect(verify(page.replace('pages/docs/', 'pages/api/'))).toBe(2);
+    expect(verify(fixture('scan-clean').replace('app/page.tsx', 'app/_draft/page.tsx'))).toBe(2);
   });
   it('rejects two independently plausible runtimes for one JSX site', () => {
     const doc = JSON.parse(fixture('scan-clean')) as {
@@ -363,4 +413,67 @@ describe('standalone v5 verifier', () => {
     expect(verify(Buffer.from([255]))).toBe(2);
     for (const version of [3, 4]) expect(verify(fixture('scan-clean', version))).toBe(2);
   });
+});
+
+it('checks Angular stylesheet owners and their source-relative links independently', async () => {
+  const root = join(dir, 'angular-assets');
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({ dependencies: { bootstrap: '1', '@angular/core': '1' } }),
+  );
+  writeFileSync(
+    join(root, 'angular.json'),
+    JSON.stringify({
+      version: 1,
+      projects: {
+        app: {
+          root: '',
+          projectType: 'application',
+          architect: {
+            build: {
+              builder: '@angular/build:application',
+              options: { tsConfig: 'app.json', styles: ['src/view.css'] },
+            },
+          },
+        },
+      },
+    }),
+  );
+  writeFileSync(join(root, 'app.json'), '{}');
+  writeFileSync(
+    join(root, 'src/main.ts'),
+    "import {Component} from '@angular/core'; @Component({styleUrl:'./view.css'}) class App {}",
+  );
+  writeFileSync(join(root, 'src/view.css'), '@import "bootstrap/site.css";');
+  const result = await analyzeProjectDetailed(await createScanContext(root));
+  const doc = JSON.stringify(
+    createJsonReportV5(
+      { mode: 'explain', result: projectPackageExplanation(result, 'bootstrap') },
+      '0.9.0',
+    ),
+  );
+  expect(doc).toContain('angular.asset');
+  expect(verify(doc)).toBe(0);
+  expect(verify(doc.replace('./view.css', './view.css/.'))).toBe(2);
+  expect(verify(doc.replace('"value":"src/view.css"', '"value":"src/view.css/."'))).toBe(2);
+  expect(verify(doc.replace('./view.css', './other.css'))).toBe(2);
+  expect(verify(doc.replaceAll('bootstrap/site.css', 'other/site.css'))).toBe(2);
+});
+
+it('accepts Angular build-first AOT proof and rejects another target or a traversal', () => {
+  const doc = JSON.parse(fixture('scan-clean')) as {
+    packages: { evidence: FrameworkEvidence[] }[];
+  };
+  const fact = doc.packages.flatMap((row) => row.evidence).find((e) => e.rule === 'angular.aot');
+  if (!fact) throw new Error('missing AOT fixture');
+  [fact.origin, fact.provider] = [fact.provider, fact.origin];
+  const text = JSON.stringify(doc);
+  expect(verify(text)).toBe(0);
+  expect(
+    verify(text.replace('/architect/build/options/tsConfig', '/architect/test/options/tsConfig')),
+  ).toBe(2);
+  expect(
+    verify(text.replace('"value":"tsconfig.app.json"', '"value":"../tsconfig.app.json"')),
+  ).toBe(2);
 });

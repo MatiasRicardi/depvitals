@@ -283,11 +283,53 @@ Exclusions narrow the scope of a clean report. Removing the only source usage ca
 
 Supported extensions are `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` and lowercase `.vue`. This includes declaration files such as `.d.ts`. Literal static imports, side-effect imports, `import type`, `export ... from`, dynamic `import('package')` and CommonJS `require('package')` supply evidence. JavaScript template literal expressions and expressions in supported JSX source are scanned. Comments, ordinary strings, template literal text, JSX text in supported JSX source, and regex text stay inert.
 
-An opening JSX tag or fragment in a root-owned `.tsx`, `.jsx`, `.js`, `.mjs` or `.cjs` file can prove use of a declared runtime package. The selected TypeScript project must include the file. With `react-jsx`, the default selector is `react/jsx-runtime`. With `react-jsxdev`, it is `react/jsx-dev-runtime`. A package name in `jsxImportSource` changes the provider. For example, `/** @jsxImportSource preact */` at the top of a file overrides that setting for the file.
+An opening JSX tag or fragment in a root-owned `.tsx`, `.jsx`, `.js`, `.mjs` or `.cjs` file can prove use of a declared runtime package. For TypeScript-based inference, the selected project must include the file. With `react-jsx`, the default selector is `react/jsx-runtime`. With `react-jsxdev`, it is `react/jsx-dev-runtime`. A package name in `jsxImportSource` changes the provider. For example, `/** @jsxImportSource preact */` at the top of a file overrides that setting for the file.
 
 Leading block comments can switch between `@jsxRuntime classic` and `@jsxRuntime automatic`. Classic output, preserved JSX, conflicting project settings and unsupported directives give no implicit credit. A v5 `react.jsx` fact records the opening angle and the configuration field or directive responsible for the provider. Explicit imports keep their own source evidence. An undeclared implicit provider alone never creates a missing finding.
 
-Lowercase `.vue` components contribute source evidence from top-level inline `<script>` and `<script setup>` blocks with absent, `js` or `ts` language. Each component with an eligible nonempty block counts once. Evidence locations refer to the original component text. Inline JSX and TSX in Vue components are outside the supported syntax. More than one top-level `<template>` block causes an operational error.
+In a Vite application, a literal call to the default import of `@vitejs/plugin-react` or `@vitejs/plugin-react-swc` in the root configuration's `plugins` array can also prove automatic runtime use in root-owned `.jsx` and `.tsx` files. The evidence points to the call or its literal `jsxImportSource`. Importing the plugin alone contributes only ordinary source evidence. The React plugin also supports `jsxRuntime` set to `automatic` or `classic`.
+
+The scanner checks one `vite.config.js`, `.mjs`, `.ts` or `.mts` file without executing it. Dynamic plugin lists, competing JSX plugins, custom roots, explicit esbuild settings and other plugin options disable this Vite inference. The React plugin can inherit the project's import source. SWC defaults to `react` even when the project specifies a different provider. Conflicting import sources need a per-file override to identify the provider. A competing Vue JSX plugin remains available for Vue SFC analysis.
+
+### Angular CLI builder usage
+
+DepVitals reads a root `angular.json` workspace (version 1) as data. It considers application projects with one `architect` or `targets` map. Project directories, source roots and compiler configs must be contained in the selected package. Ignored paths, symlinks and child packages cannot supply ownership.
+
+| Target  | `@angular/build` | `@angular-devkit/build-angular` |
+| ------- | ---------------- | ------------------------------- |
+| `build` | `application`    | `application`, `browser`        |
+| `serve` | `dev-server`     | `dev-server`                    |
+| `test`  | `karma`          | `karma`                         |
+
+The scanner checks exact selectors and supported top-level option shapes against the Angular CLI 20.3.0 matrix. Build and test targets need a selected `tsConfig`. For supported selectors, an unknown option or unsupported option type prevents builder credit while the selected compiler config can still resolve local aliases. Named configurations replace whole option values. Comma-separated defaults and build references apply overrides from left to right. A broken compiler path in one variant does not suppress builder evidence for other valid variants. A serve target must reference a selectable build of the same project through `buildTarget`, for example `shop:build:development`. The scanner considers all selectable variants and records each literal builder once.
+
+The v5 `angular.builder` fact points to the original field, such as `/projects/shop/architect/build/builder`, with its decoded value. Only declared providers receive this credit. Ordinary imports in components, modules and tests retain independent source evidence. No builder or application code runs.
+
+For selectable build and test variants, declared module polyfills such as `zone.js/testing` get `angular.polyfill` evidence. Literal `styles` and `scripts` entries under `node_modules/<package>/` get `angular.asset` evidence. Objects support `input`, `bundleName` and `inject`. The pointer identifies the option that supplied the value, including named overrides. Paths under `node_modules` are read as strings only.
+
+Global stylesheets and direct TypeScript `@Component` metadata (`templateUrl`, `styleUrl`, `styleUrls`) can link to files within the package. Component selection follows local imports, re-exports and literal dynamic imports from each selected TypeScript project, including components outside its root file globs. The scanner skips line comments in SCSS, Sass and Less and recognizes leading quoted CSS `@import` statements for package stylesheets, including static media qualifiers, and explicit `node_modules` stylesheet links in HTML. Evidence pairs the original import or tag with its config field or component literal. The scanner follows one link, skips ignored paths, symlinks and nested packages, and does not evaluate templates or preprocessors. Unsupported and undeclared asset hints do not create missing dependencies.
+
+Eligible application and browser builds with ahead-of-time compilation (`aot`, enabled by default) credit declared `@angular/compiler-cli`, `@angular/compiler` and `typescript`. The `angular.aot` origin is the build selector and its provider identifies the effective `tsConfig` field. Test and serve targets alone do not establish this usage. Packages such as `tslib` and `rxjs` need independent evidence.
+
+For verified Angular CLI targets, existing generated directories appear in the report's effective `scope.ignorePaths`. DepVitals considers the workspace's `.angular/cache` or its configured `cli.cache.path` unless caching is disabled, and the selected build's `outputPath` or `outputPath.base`. The static scan and compiler collector use the same directories. The scanner preserves nested namesakes, linked paths, package boundaries and paths that overlap known authored inputs. Built-in exclusions such as `dist` still apply.
+
+### Next.js runtime usage
+
+A direct `next dev`, `next build` or `next start` command in the root package scripts and a page with a default export can establish use of declared `react` and `react-dom` packages. Examples include `app/products/[id]/page.tsx` and `src/pages/blog/[...slug].jsx`. The scanner selects `app` and `pages` independently. A router directory at the root takes precedence over its counterpart in `src`, even when the root directory is empty.
+
+The v5 `next.runtime` fact points to the first JSX opening or the default export token and to the selected package script. The scanner chooses the first eligible script by key. It keeps direct imports and JSX transform evidence separate. Layouts, private App Router folders, API handlers, reserved Pages Router entries, excluded files and nested packages cannot establish UI usage alone. A handler exporting an HTTP method can establish Next identity without adding React evidence. Excluded, conflicting or dynamic Next configuration and wrapped commands disable implicit runtime evidence. Pages that map to the same route are excluded. Type-only local bindings do not establish a page.
+
+#### Next.js configuration and generated files
+
+DepVitals reads one root `next.config.js`, `next.config.mjs` or `next.config.ts` as data. The reader accepts literal objects, a constant exported by default and a TypeScript annotation or `satisfies` bound to an imported `NextConfig` from `next`. The default import of `@next/bundle-analyzer` may wrap a literal object as `analyze({ enabled: true })({ ... })` with literal boolean `enabled` and `openAnalyzer` options. It never runs a configuration or plugin. Explicit imports in Next and PostCSS files keep ordinary source evidence. Plugin names in arbitrary option keys alone do not imply usage.
+
+A literal `pageExtensions` array replaces the default extensions. For example, `['view.tsx', 'view.ts']` selects `pages/index.view.tsx` and `app/page.view.tsx` in their respective layouts and leaves `pages/helper.ts` as ordinary source. The scanner accepts up to 32 distinct, non-overlapping suffixes ending in `js`, `jsx`, `ts` or `tsx`. Invalid or unsupported lists disable implicit route inference. Static route recognition does not guarantee a successful Next build.
+
+The default `.next` exclusion remains in effect. With a direct command and a verified page or handler, a literal `distDir` such as `artifacts/site` can add that exact root-relative directory to `scope.ignorePaths`. The scanner and TypeScript collector share this selection. Nested namesakes remain visible. Paths crossing links, package boundaries, known source roots, explicit compiler inputs and package entry points are protected. The scanner checks default and explicit compiler includes even when Next build manifests are present. JSON inputs require `resolveJsonModule` and a matching JSON include. In a mixed output tree, recognized Next bundles and generated type guards can appear individually in `scope.ignorePaths`. A `types` directory alone does not identify generated code. The normal root TypeScript or JavaScript configuration and project references govern aliases. Declarations such as `next-env.d.ts` remain compiler inputs when included.
+
+### Other source syntax
+
+Lowercase `.vue` components contribute source evidence from eligible top-level scripts. Each component with an eligible nonempty inline script or a literal package script source counts once. Evidence locations refer to the original component text. More than one top-level `<template>` block causes an operational error.
 
 Literal `require` and dynamic `import` calls accept an optional trailing comma. Dynamic imports also accept a literal specifier followed by balanced object-literal options, for example `import('package', { with: { type: 'json' } })`, including legacy `assert` objects, quoted keys, nested objects, trivia and an optional comma after the options. Option values are not evaluated or used as package hints, and recognizing the specifier does not validate runtime attributes or module exports. Non-object options (variables, calls or arrays), wrapped/continued object expressions and additional arguments remain unsupported for the outer import. Independently supported imports/requires inside their expressions are still scanned. `require` remains limited to one literal argument.
 
@@ -319,15 +361,57 @@ and runtime alias setup are outside this rule.
 
 ### Vue single-file components
 
-DepVitals reads top-level inline `<script>` and `<script setup>` blocks with absent, `js` or
-`ts` language. A pair of eligible nonempty blocks must use matching language attributes.
-External `src` blocks contribute no direct evidence. Standalone files are scanned through
-ordinary discovery. Templates, custom blocks and unsupported script languages supply
-no dependency evidence. In 0.8.5, root-owned Vue style blocks with content or an external
+DepVitals reads inline `<script>` and `<script setup>` blocks with absent, `js` or
+`ts` language. A pair of nonempty blocks must use matching language attributes.
+For root-owned components, a direct call to the imported `@vitejs/plugin-vue-jsx`
+in the selected Vite plugins array enables `jsx` and `tsx`. Custom roots and
+custom include or exclude filters are outside this rule. In compiler mode,
+the component must belong to a selected TypeScript project for this extension.
+Only TypeScript and TSX script bodies provide virtual compiler spans.
+
+A quoted package request such as `<script src="@demo/widget/main.js"/>` records
+a direct `vue-script-src` reference at the opening quote. An undeclared package
+can produce a missing dependency. Relative targets follow ordinary file
+discovery and count once even if several components reference them. The scanner
+does not follow symlinks or resolve remote URLs, queries, fragments or escapes.
+Combining a supported script source with inline code or setup is an error.
+
+Custom blocks and unsupported script languages supply no dependency evidence.
+Root-owned Vue style blocks with content or an external
 source can credit a declared preprocessor when Vite is declared. Literal stylesheet
 imports also count, except for raw and URL requests. SCSS and Sass select a single
 declared `sass` or `sass-embedded` implementation. Less selects `less` and Stylus
 (`styl` or `stylus`) selects `stylus`. Ambiguous Sass declarations receive no hint.
+
+An unbound `ElButton` or `el-button` template tag can credit declared
+Element Plus through the verified `unplugin-vue-components` 28.7.0
+resolver. API auto-imports use a separate rule.
+
+A selected literal Vite configuration can use the default import from
+`unplugin-auto-import/vite` with an exact `unplugin-auto-import` 19.3.0
+manifest declaration. The supported presets and explicit mappings credit
+unshadowed references to `ref` from Vue, `useRouter` from Vue Router and
+`defineStore` from Pinia. An explicit mapping such as
+`imports: [{ vue: [['ref', 'box']] }]` uses the alias `box` in source. The
+default standalone transform covers `.js`, `.ts`, `.jsx` and `.tsx`. Vue
+script blocks and template expressions require the selected default Vue plugin
+with empty options. A call such as `vue({customElement: true})` disables both
+SFC paths even when `vueTemplate: true` is set. Standalone files remain eligible.
+The literal `vueTemplate: true` option also enables eligible unbound template
+expressions. Each fact carries the original identifier and the literal
+provider location. It can credit only a declared package.
+
+Top-level Vite `root`, `resolve` or `esbuild` settings disable API attribution
+for all files, including standalone files. Custom roots, filters, resolvers and
+ambiguous mappings do not establish API usage. A preset outside the supported
+list disables all API inference, even when mixed with supported presets, because
+competing names cannot be verified. Providers used only through APIs outside the
+allowlist, such as `computed()` or `useRoute()`, may therefore be reported unused.
+The `@unimport-disable` and `@imports-disable` markers suppress
+API inference when they survive the transform. Ordinary TypeScript comments
+are removed before the API transform. Recognized generated API declaration files do not credit a
+provider by themselves, including when API inference cannot run. Authored type and value imports keep their usual
+dependency semantics.
 
 For the verified PrimeVue 3.25.0 integration, an exact manifest pin and an application
 import of `primevue/chart` credit declared `chart.js`. This static rule models the

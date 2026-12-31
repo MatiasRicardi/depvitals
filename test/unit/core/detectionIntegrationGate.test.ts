@@ -509,6 +509,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
     // v0.8.4 confines the compiler worker and its process launcher to collector/.
     // Step 213 adds bounded framework readers and their input rejection reasons.
     // Step 219 attributes JSX openings to declared runtime providers without loading a compiler.
+    // Step 221 joins Next route exports to root script commands.
     expect(modules).toEqual([
       'cli/entry.ts',
       'cli/index.ts',
@@ -528,6 +529,7 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'collector/index.ts',
       'collector/inputs.ts',
       'collector/launch.ts',
+      'config/angularTargets.ts',
       'config/frameworkInputs.ts',
       'config/ignoreDependencies.ts',
       'config/ignorePaths.ts',
@@ -539,15 +541,22 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'config/readRootTsconfig.ts',
       'config/typescriptGraph.ts',
       'config/typescriptMembership.ts',
+      'core/analysisError.ts',
       'core/analyzeProject.ts',
       'core/evidence.ts',
       'core/scanContext.ts',
+      'detectors/angularAssets.ts',
       'detectors/eslintManifestConfig.ts',
       'detectors/eslintRcJsonConfig.ts',
+      'detectors/frameworkPolicy.ts',
       'detectors/jestManifestConfig.ts',
       'detectors/jsxRuntime.ts',
       'detectors/legacyTooling.ts',
+      'detectors/nextProject.ts',
+      'detectors/nextRuntime.ts',
       'detectors/typescriptConfig.ts',
+      'detectors/vueAutoImports.ts',
+      'detectors/vueComponents.ts',
       'index.ts',
       'reporters/jsonReporter.ts',
       'reporters/terminalReporter.ts',
@@ -559,7 +568,9 @@ describe('Step 62: the static analysis modules use no network or execution primi
       'scanner/typescriptAliases.ts',
       'scanner/typescriptEvidence.ts',
       'scanner/typescriptEvidenceError.ts',
+      'scanner/vueBindings.ts',
       'scanner/vueScriptSpans.ts',
+      'scanner/vueTemplate.ts',
     ]);
   });
 });

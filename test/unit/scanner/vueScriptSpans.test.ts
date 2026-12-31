@@ -333,3 +333,46 @@ describe('collectVueScriptSpans', () => {
     ).toThrow(ModuleSpecifierError);
   });
 });
+
+it.each(['jsx', 'tsx'])('selects both %s spans only under the Vue JSX transform', (language) => {
+  const first = '\r\nconst icon = <i/>;\r\n';
+  const second = 'const view = <div/>;';
+  const source =
+    '\uFEFF<!-- 😺 -->\r\n<script lang="' +
+    language +
+    '">' +
+    first +
+    '</script><script setup lang="' +
+    language +
+    '">' +
+    second +
+    '</script>';
+  expect(collectVueScriptSpans(source)).toEqual([]);
+  expect(collectVueScriptSpans(source, undefined, true)).toEqual([
+    {
+      kind: 'normal',
+      language,
+      start: source.indexOf(first),
+      end: source.indexOf(first) + first.length,
+    },
+    {
+      kind: 'setup',
+      language,
+      start: source.indexOf(second),
+      end: source.indexOf(second) + second.length,
+    },
+  ]);
+});
+it.each([
+  '<script lang="jsx">x</script><script setup lang="tsx">y</script>',
+  '<script lang="jsx" lang="coffee">x</script>',
+  '<script lang="jsx" setup src="pkg"/>',
+  '<script lang="tsx" src="pkg">export default {}</script>',
+  '<script src="pkg">import "another"</script>',
+  '<script src="one"/><script src="two"/>',
+  '<script src="one" src="two"/>',
+  '<script src="pkg"/><script setup lang="jsx">x</script>',
+  '<script lang="tsx">x',
+])('rejects ambiguous or malformed Vue scripts %s', (source) => {
+  expect(() => collectVueScriptSpans(source, undefined, true)).toThrow(VueScriptError);
+});
