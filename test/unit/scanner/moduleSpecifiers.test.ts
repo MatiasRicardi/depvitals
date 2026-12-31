@@ -2985,6 +2985,26 @@ describe('free value references for verified auto-imports', () => {
     );
   });
 
+  it('resolves merged enum members within their enclosing lexical scope', () => {
+    const source = [
+      'enum E { ref = 1 }',
+      'enum E { Count = ref, Next = useRouter }',
+      'enum E { ["useRouter"] = 2 }',
+      'enum Other { Count = ref(1).value }',
+      '{ enum E { ref = 3 } enum E { Count = ref } }',
+      '{ enum E { Count = ref(2).value } }',
+      'declare enum Ambient { ref = 1, Ignored = useRouter(0) }',
+      'enum Ambient { Count = ref }',
+      'ref(3); useRouter(1);',
+    ].join('\n');
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref(1)') },
+      { selector: 'ref', offset: source.indexOf('ref(2)') },
+      { selector: 'ref', offset: source.indexOf('ref(3)') },
+      { selector: 'useRouter', offset: source.indexOf('useRouter(1)') },
+    ]);
+  });
+
   it('scans runtime namespace bodies with independent lexical and variable scopes', () => {
     const source = [
       'namespace N { export const count = ref(1); namespace Local { var ref; ref(2); } }',

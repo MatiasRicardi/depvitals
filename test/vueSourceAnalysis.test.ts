@@ -1262,6 +1262,7 @@ it('replays TypeScript marker erasure, decimal comparisons, loop scopes and emit
     'escaped.tsx': String.raw`export const node = <div title={"@unimport-disabl\u{65}"}>{ref(0)}</div>;`,
     'escaped.js': String.raw`const marker = "\x40imports-disable"; ref(0);`,
     'loop.ts': 'for (const ref of values) consume(ref); ref(3);',
+    'merged-enum.ts': 'enum Shared { ref = 1 } enum Shared { Count = ref }',
     'namespace.ts':
       'namespace N { export const count = ref(4); var useRouter; useRouter(0); } useRouter(5);',
   };

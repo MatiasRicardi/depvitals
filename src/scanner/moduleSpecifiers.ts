@@ -5829,6 +5829,7 @@ type ValueScope = {
   readonly parent?: ValueScope;
   readonly end: number;
   readonly bindings: Set<string>;
+  readonly enumMembers?: ReadonlySet<string>;
   readonly variableScope?: boolean;
 };
 
@@ -5851,6 +5852,7 @@ export function collectFreeValueReferences(
   const declarations = new Set<number>();
   const imports = new Set<string>();
   const parameters = new Map<RequireScope, Set<string>>();
+  const enumsByScope = new Map<ValueScope, Map<string, Set<string>>>();
   const references: { token: Extract<Token, { kind: 'identifier' }>; scope: ValueScope }[] = [];
   const typeArguments = new Map<number, number | null>();
   const typeArgumentsEnd = (index: number): number | undefined =>
@@ -5866,10 +5868,10 @@ export function collectFreeValueReferences(
   function enter(end: number, variableScope = false): void {
     scope = { parent: scope, end, variableScope, bindings: new Set() };
   }
-  function binding(token: Token | undefined, owner: ValueScope = scope): void {
+  function binding(token: Token | undefined, bindings: Set<string> = scope.bindings): void {
     if (token?.kind !== 'identifier' || !names.has(token.value)) return;
     declarations.add(token.offset);
-    owner.bindings.add(token.value);
+    bindings.add(token.value);
   }
 
   for (let i = 0; i < tokens.length; i++) {
@@ -5888,7 +5890,7 @@ export function collectFreeValueReferences(
       if (token.variableBinding.kind === 'var')
         while (owner.parent && !owner.variableScope) owner = owner.parent;
       bindingMatches(tokens, i, (close(i) ?? i) + 1, close, (name) => {
-        binding(name, owner);
+        binding(name, owner.bindings);
         return false;
       });
     }
@@ -5993,37 +5995,46 @@ export function collectFreeValueReferences(
         const end = close(declaration.body);
         if (end !== undefined) {
           if (name?.kind === 'identifier' && token.value !== 'global') binding(name);
-          if (declaration.ambient) {
-            i = end;
-          } else {
-            enter(end, token.value !== 'enum');
-            if (token.value === 'enum') {
-              for (let member = declaration.body + 1; member < end; member++) {
-                const key = tokens[member];
-                const literal =
-                  isPunct(key, '[') && isPunct(tokens[member + 2], ']') ? tokens[member + 1] : key;
-                if (literal?.kind === 'string' && names.has(literal.value)) {
-                  scope.bindings.add(literal.value);
+          if (token.value === 'enum' && name?.kind === 'identifier') {
+            let enums = enumsByScope.get(scope);
+            if (!enums) {
+              enums = new Map();
+              enumsByScope.set(scope, enums);
+            }
+            let members = enums.get(name.value);
+            if (!members) {
+              members = new Set();
+              enums.set(name.value, members);
+            }
+            for (let member = declaration.body + 1; member < end; member++) {
+              const key = tokens[member];
+              const literal =
+                isPunct(key, '[') && isPunct(tokens[member + 2], ']') ? tokens[member + 1] : key;
+              if (literal?.kind === 'string' && names.has(literal.value)) {
+                members.add(literal.value);
+              } else {
+                binding(key, members);
+              }
+              // A member's initializer can contain nested delimiters or generic arguments.
+              while (++member < end && !isPunct(tokens[member], ',')) {
+                const argumentsEnd = isPunct(tokens[member], '<')
+                  ? typeArgumentsEnd(member)
+                  : undefined;
+                if (argumentsEnd !== undefined) {
+                  while ((tokens[member + 1]?.offset ?? source.length) < argumentsEnd) member++;
                 } else {
-                  binding(key);
-                }
-                // A member's initializer can contain nested delimiters or generic arguments.
-                while (++member < end && !isPunct(tokens[member], ',')) {
-                  const argumentsEnd = isPunct(tokens[member], '<')
-                    ? typeArgumentsEnd(member)
-                    : undefined;
-                  if (argumentsEnd !== undefined) {
-                    while ((tokens[member + 1]?.offset ?? source.length) < argumentsEnd) member++;
-                  } else {
-                    member = close(member) ?? member;
-                  }
+                  member = close(member) ?? member;
                 }
               }
-            } else {
-              for (let part = i + 3; part < declaration.body; part += 2) binding(tokens[part]);
             }
-            i = declaration.body;
+            // Deferred resolution sees members of every declaration in this enum.
+            if (!declaration.ambient)
+              scope = { parent: scope, end, bindings: new Set(), enumMembers: members };
+          } else if (!declaration.ambient) {
+            enter(end, true);
+            for (let part = i + 3; part < declaration.body; part += 2) binding(tokens[part]);
           }
+          i = declaration.ambient ? end : declaration.body;
           continue;
         }
       }
@@ -6085,7 +6096,12 @@ export function collectFreeValueReferences(
     if (
       declarations.has(offset) ||
       source.slice(offset, endOffset) !== value ||
-      shadowed(scope, value, lexical, (context) => context.bindings.has(value)) ||
+      shadowed(
+        scope,
+        value,
+        lexical,
+        (context) => context.bindings.has(value) || context.enumMembers?.has(value) === true,
+      ) ||
       shadowed(
         requireScope,
         value,
