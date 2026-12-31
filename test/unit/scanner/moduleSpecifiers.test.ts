@@ -2886,6 +2886,140 @@ describe('free value references for verified auto-imports', () => {
     ]);
   });
 
+  it('distinguishes decimal operands from accesses on an instantiation expression', () => {
+    const source = [
+      'a < ref > .5;',
+      'a < ref > /* trivia */ .5;',
+      'a < ref >\n.5;',
+      'f<typeof ref>.x;',
+      'f<typeof ref>?.x;',
+      'call(...f<typeof ref>);',
+    ].join('\n');
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref > .5') },
+      { selector: 'ref', offset: source.indexOf('ref > /*') },
+    ]);
+  });
+
+  it.each([
+    ['for (const ref of ref(values)) consume(ref);', false],
+    ['for (const ref of values) obj.else(ref);', false],
+    ['for (let ref of values) consume(ref)<T>', true],
+    ['for (let ref in object) consume(ref);', false],
+    ['for (let ref = 0; ref < 2; ref++) consume(ref);', false],
+    ['for await (const ref of values) consume(ref);', true],
+    ['for (const { ref } of values) { consume(ref); }', false],
+    ['for (const ref of values);', false],
+    ['for (const ref of values) consume(ref)\n  .then(ref)', false],
+    ['for (const ref of values) if (ok) consume(ref); else consume(ref);', false],
+    ['for (const ref of values) if (a) if (b) consume(ref); else consume(ref);', false],
+    ['for (const ref of values) while (ok) for (let x in obj) consume(ref);', false],
+    ['for (const ref of values) do consume(ref); while (ok);', false],
+    ['for (const ref of values) label: for (;;) { consume(ref); break label; }', false],
+    ['for (const ref of values) switch (x) { case 0: consume(ref); }', false],
+    ['for (const ref of values) try { consume(ref); } finally { consume(ref); }', false],
+  ])('limits a lexical binding to the loop statement in %s', (loop, typescript) => {
+    const source = loop + '\nref(0);';
+    expect(collectFreeValueReferences(source, names, typescript, false).references).toEqual([
+      { selector: 'ref', offset: source.lastIndexOf('ref(0)') },
+    ]);
+  });
+
+  it('ends an ASI loop body before a prefix update', () => {
+    const source = 'for (const ref of values) consume(ref)\n++ref; ref(0);';
+    expect(collectFreeValueReferences(source, names, false, false).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref;') },
+      { selector: 'ref', offset: source.lastIndexOf('ref(0)') },
+    ]);
+  });
+
+  it.each([
+    'for (const ref of values) <div>{consume(ref)}</div>',
+    'for (const ref of values) `first ${consume(ref)} second ${consume(ref)}`',
+  ])('keeps embedded expressions within the loop body in %s', (loop) => {
+    const source = loop + '\nref(0);';
+    expect(collectFreeValueReferences(source, names, true, true).references).toEqual([
+      { selector: 'ref', offset: source.lastIndexOf('ref(0)') },
+    ]);
+  });
+
+  it('keeps var in its variable scope and bounds nested lexical loops', () => {
+    const source =
+      'function f() { for (var ref of values) consume(ref); ref(1); } ' +
+      'for (const ref of values) for (const useRouter in keys) consume(ref, useRouter); ' +
+      'useRouter(0); ref(0);';
+    expect(collectFreeValueReferences(source, names, false, false).references).toEqual([
+      { selector: 'useRouter', offset: source.indexOf('useRouter(0)') },
+      { selector: 'ref', offset: source.indexOf('ref(0)') },
+    ]);
+  });
+
+  it('ends an ASI loop body at the next switch case', () => {
+    const source =
+      'switch (x) { case 0: for (const ref of values) consume(ref)\ncase ref(0): break; }';
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.lastIndexOf('ref(0)') },
+    ]);
+  });
+
+  it('handles deeply nested unbraced loop statements without recursion', () => {
+    const source = 'for (const ref of values) '.repeat(3000) + 'consume(ref); ref(0);';
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.lastIndexOf('ref(0)') },
+    ]);
+  });
+
+  it('finds enum initializers without reading member names or leaking enum bindings', () => {
+    const source = [
+      'enum E { useRouter, Nested = useRouter, Count = ref(1).value, Last = visit<X, Y>(ref(2)) }',
+      'enum Other { ["ref"] = 1, Previous = ref, Count = useRouter(1).value }',
+      'const enum Isolated { Count = ref(3).value }',
+      'enum refEnum { First = 1, Second = refEnum.First }',
+      'useRouter(2); ref(4);',
+    ].join('\n');
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual(
+      ['ref(1)', 'ref(2)', 'useRouter(1)', 'ref(3)', 'useRouter(2)', 'ref(4)'].map((text) => ({
+        selector: text.slice(0, text.indexOf('(')),
+        offset: source.indexOf(text),
+      })),
+    );
+  });
+
+  it('scans runtime namespace bodies with independent lexical and variable scopes', () => {
+    const source = [
+      'namespace N { export const count = ref(1); namespace Local { var ref; ref(2); } }',
+      'namespace Nested.Inner { if (active) { var useRouter = value; } useRouter(1); }',
+      'module Legacy { export const item = useRouter(2); }',
+      'namespace Scoped { export const ref = value; ref(3); }',
+      'namespace Qualified.ref { export const item = ref(5); }',
+      'declare\nnamespace Separate { export const item = ref(6); }',
+      'ref(4); useRouter(3);',
+    ].join('\n');
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual(
+      ['ref(1)', 'useRouter(2)', 'ref(6)', 'ref(4)', 'useRouter(3)'].map((text) => ({
+        selector: text.slice(0, text.indexOf('(')),
+        offset: source.indexOf(text),
+      })),
+    );
+  });
+
+  it('ignores ambient declarations and erased type positions in emitted declarations', () => {
+    const source = [
+      'interface Shape<T extends { value: typeof ref }> { field: typeof useRouter }',
+      'declare enum Ambient { ref, Count = ref(1).value }',
+      'declare namespace Space { export const x: typeof ref; }',
+      'declare module "external" { export const x: typeof useRouter; }',
+      'declare global { interface Window { api: typeof ref } }',
+      'namespace OnlyTypes { export type T = typeof ref; }',
+      'namespace Mixed { export interface Shape { field: typeof useRouter }; export const x = ref(2); }',
+      'ref(3);',
+    ].join('\n');
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref(2)') },
+      { selector: 'ref', offset: source.indexOf('ref(3)') },
+    ]);
+  });
+
   it('excludes JSX type argument reads and keeps reads in JSX expressions', () => {
     const source = '<Comp<Array<typeof ref>> value={ref(0)} />';
     expect(collectFreeValueReferences(source, names, true, true).references).toEqual([

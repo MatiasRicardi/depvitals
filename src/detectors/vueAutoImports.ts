@@ -174,16 +174,27 @@ const vueMacros = new Set([
   'withDefaults',
 ]);
 
-// Unimport checks raw substrings after Vite's TypeScript transform.
-// Ordinary comments and type annotations are removed there. A runtime string,
-// template or legal comment can still disable the subsequent API transform.
-export function vueApisDisabled(source: string, language?: VueScriptSpan['language']): boolean {
+// Unimport checks raw substrings in the transformed module. Esbuild decodes
+// escapes in runtime strings and untagged templates. Vue JSX preserves
+// their raw escapes when it processes TSX through Babel.
+export function vueApisDisabled(
+  source: string,
+  language?: VueScriptSpan['language'],
+  vueJsx = false,
+): boolean {
   const marker = /@(?:unimport|imports)-disable/gu;
   const occurrences = [...source.matchAll(marker)];
-  if (!occurrences.length) return false;
-  if (language !== 'ts' && language !== 'tsx') return true;
+  if (language !== 'ts' && language !== 'tsx') return occurrences.length > 0;
+  const babel = language === 'tsx' && vueJsx;
+  const decodeText = !babel && source.includes('\\');
+  if (!occurrences.length && !decodeText) return false;
   try {
-    const { comments, types } = collectTypeScriptErasure(source, language === 'tsx');
+    const { comments, types, decodedText } = collectTypeScriptErasure(
+      source,
+      language === 'tsx',
+      decodeText,
+    );
+    if (decodedText.some((value) => marker.test(value))) return true;
     const stripped = [...types];
     for (const range of comments) {
       const text = source.slice(range.offset, range.endOffset);

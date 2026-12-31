@@ -591,10 +591,10 @@ async function collectUsage(
       nodeScope?.packageType,
       isVue,
       !!(
-        isVue &&
         vueJsx &&
-        (await ownsComponent(directory)) &&
-        (!typescriptEvidence || resolveSource?.(relativeFile).selected)
+        (!isVue ||
+          ((await ownsComponent(directory)) &&
+            (!typescriptEvidence || resolveSource?.(relativeFile).selected)))
       ),
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
@@ -986,7 +986,7 @@ async function readAndExtract(
       );
     if (generatedDeclaration?.(source)) return [];
     const apiLanguage = file.endsWith('.tsx') ? 'tsx' : file.endsWith('.ts') ? 'ts' : undefined;
-    if (inspectApis && !vueApisDisabled(source, apiLanguage)) inspectApis(source);
+    if (inspectApis && !vueApisDisabled(source, apiLanguage, vueJsx)) inspectApis(source);
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
       ...(inspectJsx ? { inspectJsx } : {}),
@@ -1061,7 +1061,9 @@ function collectVueModuleSpecifiers(
     );
   const apisDisabled =
     !!inspectApis &&
-    spans.some(({ start, end, language }) => vueApisDisabled(source.slice(start, end), language));
+    spans.some(({ start, end, language }) =>
+      vueApisDisabled(source.slice(start, end), language, vueJsx),
+    );
   const attributed =
     template && inspectTemplate?.(template.finish(spans), !!componentsDisabled, apisDisabled);
   if (!apisDisabled) inspectApis?.(source, spans);

@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+
+import { vueApisDisabled } from '../../../src/detectors/vueAutoImports.js';
+
+describe('Vue API disable markers after TypeScript preprocessing', () => {
+  it.each([
+    String.raw`const marker = "\x40imports-disable"; ref(0);`,
+    String.raw`const marker = "@unimp\u006frt-disabl\u{65}"; ref(0);`,
+    String.raw`const marker = "\@imports-dis\able"; ref(0);`,
+    String.raw`import type from "\x40imports-disable"; type(ref(0));`,
+    String.raw`import { type T } from "\x40imports-disable"; ref(0);`,
+    "const marker = '@imports-dis\\\nable'; ref(0);",
+    'const marker = `\\x40imports-disable`; ref(0);',
+    'const marker = `@unim\\u0070ort-disable:${x}`; ref(0);',
+    'const marker = a > `\\x40imports-disable`; ref(0);',
+    'const marker = `outer ${`\\x40imports-disable`}`; ref(0);',
+    'const marker = a < "@imports-disable" > .5; ref(0);',
+  ])('detects a surviving marker in %s', (source) => {
+    expect(vueApisDisabled(source, 'ts')).toBe(true);
+  });
+
+  it.each([
+    String.raw`type Marker = "\x40imports-disable"; ref(0);`,
+    String.raw`import type { T } from "\x40imports-disable"; ref(0);`,
+    String.raw`export type { T } from "\x40imports-disable"; ref(0);`,
+    String.raw`import type T = require("\x40imports-disable"); ref(0);`,
+    String.raw`declare const marker = "\x40imports-disable"; ref(0);`,
+    String.raw`declare enum E { Marker = "\x40imports-disable" }; ref(0);`,
+    String.raw`const value: "@imports-dis\u0061ble" = ref(0);`,
+    String.raw`visit<"@unimp\u006frt-disable">(1); ref(0);`,
+    String.raw`interface Marker { value: "\x40imports-disable" } ref(0);`,
+    String.raw`// \x40imports-disable
+ref(0);`,
+    String.raw`/*! \x40imports-disable */ ref(0);`,
+    String.raw`const marker = "\\x40imports-disable"; ref(0);`,
+    'const marker = tag`\\x40imports-disable`; ref(0);',
+    'const marker = tag<T>`\\x40imports-disable`; ref(0);',
+    'const marker = tag<T<U>>`\\x40imports-disable`; ref(0);',
+    'const marker = `\\x40imports${x}-disable`; ref(0);',
+    'type Marker = `\\x40imports-disable`; ref(0);',
+    'type Marker = `\\x40imports-disable ${string}`; ref(0);',
+    'const marker = a < "@imports-disable" >\n.5; ref(0);',
+    'const marker = f<"@imports-disable">.x; ref(0);',
+    'const marker = f<"@imports-disable">?.x; ref(0);',
+    'call(...f<"@imports-disable">); ref(0);',
+  ])('ignores a marker absent after transformation in %s', (source) => {
+    expect(vueApisDisabled(source, 'ts')).toBe(false);
+  });
+
+  it('decodes a TSX string expression and leaves JSX attribute text untouched', () => {
+    expect(
+      vueApisDisabled(
+        String.raw`const x = <div title={"\x40imports-disable"}>{ref(0)}</div>;`,
+        'tsx',
+      ),
+    ).toBe(true);
+    expect(
+      vueApisDisabled(
+        String.raw`const x = <div title="\x40imports-disable">{ref(0)}</div>;`,
+        'tsx',
+      ),
+    ).toBe(false);
+  });
+
+  it('checks JavaScript as raw source', () => {
+    expect(vueApisDisabled(String.raw`const x = "\x40imports-disable"; ref(0);`, 'js')).toBe(false);
+    expect(vueApisDisabled('/* @imports-disable */ ref(0);', 'js')).toBe(true);
+    expect(vueApisDisabled('/*! @unimport-disable */ ref(0);', 'ts')).toBe(true);
+  });
+});

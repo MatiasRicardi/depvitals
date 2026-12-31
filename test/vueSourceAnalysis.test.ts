@@ -1251,6 +1251,117 @@ it('models stripped TypeScript comments and surviving marker text', async () => 
   );
 });
 
+it('replays TypeScript marker erasure, decimal comparisons, loop scopes and emitted declarations', async () => {
+  const sources = {
+    'ambient.ts':
+      'declare namespace N { const item: typeof ref; } namespace T { export type V = typeof ref; }',
+    'comparison.ts': 'export const item = a < ref > .5;',
+    'decimal-marker.ts': 'const marker = a < "@imports-disable" > .5; ref(0);',
+    'enum.ts': 'enum E { useRouter, Count = ref(1).value }; useRouter(2);',
+    'escaped.ts': String.raw`const marker = "\x40imports-disable"; ref(0); import { h } from "vue";`,
+    'escaped.tsx': String.raw`export const node = <div title={"@unimport-disabl\u{65}"}>{ref(0)}</div>;`,
+    'escaped.js': String.raw`const marker = "\x40imports-disable"; ref(0);`,
+    'loop.ts': 'for (const ref of values) consume(ref); ref(3);',
+    'namespace.ts':
+      'namespace N { export const count = ref(4); var useRouter; useRouter(0); } useRouter(5);',
+  };
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig,
+      ...sources,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings.unusedDependencies).toEqual(['pinia']);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(Object.keys(sources).length + 1);
+      expect(apiFacts(report)).toMatchObject([
+        {
+          owner: 'vue',
+          origin: {
+            file: 'comparison.ts',
+            selector: 'ref',
+            position: { offset: sources['comparison.ts'].indexOf('ref') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'enum.ts',
+            selector: 'ref',
+            position: { offset: sources['enum.ts'].indexOf('ref(1)') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'escaped.js',
+            selector: 'ref',
+            position: { offset: sources['escaped.js'].indexOf('ref(0)') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'loop.ts',
+            selector: 'ref',
+            position: { offset: sources['loop.ts'].indexOf('ref(3)') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'namespace.ts',
+            selector: 'ref',
+            position: { offset: sources['namespace.ts'].indexOf('ref(4)') },
+          },
+        },
+        {
+          owner: 'vue-router',
+          origin: {
+            file: 'enum.ts',
+            selector: 'useRouter',
+            position: { offset: sources['enum.ts'].indexOf('useRouter(2)') },
+          },
+        },
+        {
+          owner: 'vue-router',
+          origin: {
+            file: 'namespace.ts',
+            selector: 'useRouter',
+            position: { offset: sources['namespace.ts'].indexOf('useRouter(5)') },
+          },
+        },
+      ]);
+      expect(report.packages.find((pkg) => pkg.name === 'vue')?.evidence).toContainEqual(
+        expect.objectContaining({ kind: 'source', file: 'escaped.ts', specifier: 'vue' }),
+      );
+    },
+  );
+});
+
+it('keeps escaped TSX strings raw when the selected Vue JSX plugin performs preprocessing', async () => {
+  await project(
+    {
+      'package.json': apiManifest.replace(
+        '"devDependencies":{',
+        '"devDependencies":{"@vitejs/plugin-vue-jsx":"4.2.0",',
+      ),
+      'vite.config.ts': apiConfig
+        .replace('import vue', "import jsx from '@vitejs/plugin-vue-jsx'\nimport vue")
+        .replace('vue(),', 'vue(),jsx(),'),
+      'App.tsx': String.raw`export const node = <div title={"\x40imports-disable"}>{ref(0)}</div>;`,
+      'App.vue': String.raw`<script setup lang="tsx">const node = <div title={"\x40imports-disable"}>{ref(1)}</div>;</script>`,
+    },
+    (root) => {
+      expect(apiFacts(json(root, 1, ['--typescript', 'off']))).toMatchObject([
+        { owner: 'vue', origin: { file: 'App.tsx', selector: 'ref' } },
+        { owner: 'vue', origin: { file: 'App.vue', selector: 'ref' } },
+      ]);
+    },
+  );
+});
+
 it('respects explicit imports hoisted from setup into the normal Vue script scope', async () => {
   await project(
     {
