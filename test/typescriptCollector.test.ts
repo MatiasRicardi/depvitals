@@ -22,7 +22,13 @@ import { createScanContext } from '../src/core/scanContext.js';
 import { analyzeProjectDetailed } from '../src/core/analyzeProject.js';
 import { collectFromInputs, collectGraphEvidence } from '../src/collector/collect.js';
 
-import { encodeTypeScriptEvidence, parseGraphEvidence } from '../src/collector/artifact.js';
+import {
+  encodeTypeScriptEvidence,
+  graphCompiler,
+  parseGraphEvidence,
+} from '../src/collector/artifact.js';
+import type { JsonReportV5 } from '../src/reporters/jsonReporter.js';
+import { createSourcePositioner } from '../src/scanner/moduleSpecifiers.js';
 import { readTypeScriptInputs } from '../src/collector/inputs.js';
 import {
   readTypeScriptEvidence,
@@ -1231,6 +1237,286 @@ describe('staged v2 project graph', () => {
     },
     60000,
   );
+  it.each(['npm', 'pnpm'] as const)(
+    'runs all four modes on Vue scripts with the compiled CLI and %s layout',
+    async (layout) => {
+      await project(async (root, scratch) => {
+        await setup(root, layout);
+        const install = async (name: string, declaration: string): Promise<void> => {
+          const dir = packagePath(root, name, layout);
+          await write(dir, 'package.json', JSON.stringify({ name, types: 'index.d.ts' }));
+          await write(dir, 'index.d.ts', declaration);
+          await expose(root, name, dir, layout);
+        };
+        await install('bundled', 'export declare const api: string;');
+        await install('@types/bundled', 'export declare const api: number;');
+        await install('@types/implicit', 'declare const implicitOnly: string;');
+        await install(
+          '@types/node',
+          'declare var process: { cwd(): string }; declare const Buffer: { from(): string };',
+        );
+        const provider = packagePath(root, '@types/plain', layout);
+        await write(
+          provider,
+          'index.d.ts',
+          'export declare const Component: () => null; declare global { namespace JSX { interface IntrinsicElements { "x-widget": {} } } }',
+        );
+        await write(provider, 'local.d.ts', 'export {};');
+        await write(provider, 'outside.d.ts', 'export {};');
+        await write(
+          root,
+          'app.json',
+          JSON.stringify({
+            extends: './shared/base.json',
+            include: ['src/**/*.vue', 'src/**/*.ts'],
+            compilerOptions: { paths: { 'plain/local': ['./missing', './src/local.ts'] } },
+          }),
+        );
+        await write(root, 'src/local.ts', 'export {};');
+        await write(root, 'tool.ts', 'import "plain/local";');
+        await write(root, 'Outside.vue', '<script lang="ts">import "plain/outside";</script>');
+        const tsx =
+          '<script lang="tsx">import * as lib from "plain"; const view = <lib.Component />; const intrinsic = <x-widget />;</script>';
+        await write(root, 'src/Other.vue', tsx);
+        const script = [
+          '<template>😺</template>',
+          '<script lang="ts">/* é 😺 */ import "plain"; import "plain/local"; import "bundled";',
+          'type Proc = typeof process; process.cwd(); Buffer.from();',
+          "function local(process: { cwd: string }) { const implicitOnly = ''; return process.cwd + implicitOnly; }",
+          '</script>',
+          '<script setup lang="ts">',
+          'import "pl\\u0061in"; import "missing-vue";',
+          '</script>',
+        ].join('\r\n');
+        await write(root, 'src/App.vue', script);
+        const output = join(scratch, 'evidence.json');
+        const collector = fileURLToPath(new URL('../dist/collector/index.js', import.meta.url));
+        const collect = spawnSync(process.execPath, [collector, root, '--output', output], {
+          encoding: 'utf8',
+        });
+        expect(collect).toMatchObject({ status: 0, stdout: '', stderr: '' });
+        const saved = await readFile(output);
+        const artifact = parseGraphEvidence(saved);
+        const scan = (...args: string[]): SpawnSyncReturns<string> =>
+          spawnSync(process.execPath, [cli, root, '--format', 'json', ...args], {
+            encoding: 'utf8',
+            env: { ...process.env, DEPVITALS_NO_UPDATE_CHECK: '1' },
+          });
+        const report = (result: SpawnSyncReturns<string>): JsonReportV5 => {
+          expect(result).toMatchObject({ status: 1, stderr: '' });
+          return JSON.parse(result.stdout) as JsonReportV5;
+        };
+        const off = report(scan('--typescript', 'off'));
+        const auto = report(scan('--typescript', 'auto'));
+        const strict = report(scan('--typescript', 'strict'));
+        const manual = report(scan('--typescript-evidence', output));
+        expect(off.analysis.mode).toBe('static');
+        expect(strict).toEqual(auto);
+        for (const compiled of [auto, manual]) {
+          expect(compiled.typescriptResolution).toMatchObject({
+            artifactVersion: 2,
+            inputSha256: artifact.inputSha256,
+          });
+          expect(compiled.findings.missingDependencies).toContain('missing-vue');
+          expect(compiled.findings.unusedDevDependencies).toEqual(
+            expect.arrayContaining(['@types/bundled', '@types/implicit']),
+          );
+          const positionAt = createSourcePositioner(script);
+          const plain = compiled.packages.find((pkg) => pkg.name === '@types/plain');
+          expect(
+            plain?.evidence.filter(
+              (row) => row.kind !== 'typescript-resolution' || row.reference !== 'symbol',
+            ),
+          ).toEqual([
+            ...['"plain"', '"pl\\u0061in"'].map((literal) => ({
+              kind: 'typescript-resolution',
+              reference: 'import',
+              specifier: 'plain',
+              file: 'src/App.vue',
+              position: positionAt(script.indexOf(literal)),
+              owner: '@types/plain',
+              declaration: 'index.d.ts',
+            })),
+            {
+              kind: 'typescript-resolution',
+              reference: 'import',
+              specifier: 'plain',
+              file: 'src/Other.vue',
+              position: createSourcePositioner(tsx)(tsx.indexOf('"plain"')),
+              owner: '@types/plain',
+              declaration: 'index.d.ts',
+            },
+            {
+              kind: 'typescript-resolution',
+              reference: 'import',
+              specifier: 'plain',
+              file: 'src/main.ts',
+              position: { offset: 7, line: 1, column: 8 },
+              owner: '@types/plain',
+              declaration: 'index.d.ts',
+            },
+            {
+              kind: 'typescript-resolution',
+              reference: 'import',
+              specifier: 'plain/local',
+              file: 'tool.ts',
+              position: { offset: 7, line: 1, column: 8 },
+              owner: '@types/plain',
+              declaration: 'local.d.ts',
+            },
+          ]);
+          for (const pkg of ['plain', 'bundled', 'missing-vue']) {
+            expect(compiled.packages.find((row) => row.name === pkg)?.evidence).toEqual(
+              off.packages.find((row) => row.name === pkg)?.evidence,
+            );
+          }
+        }
+        expect(
+          auto.packages
+            .find((pkg) => pkg.name === '@types/node')
+            ?.evidence.filter((row) => row.kind === 'typescript-resolution')
+            .map((row) => [row.reference, row.specifier, row.position.offset]),
+        ).toEqual([
+          ['symbol', 'process', script.indexOf('process;')],
+          ['process', 'process', script.indexOf('process.cwd()')],
+          ['symbol', 'cwd', script.indexOf('cwd()')],
+          ['symbol', 'Buffer', script.indexOf('Buffer')],
+          ['symbol', 'from', script.indexOf('from()')],
+        ]);
+        const positionInTsx = createSourcePositioner(tsx);
+        for (const specifier of ['Component', 'x-widget']) {
+          expect(auto.packages.find((pkg) => pkg.name === '@types/plain')?.evidence).toContainEqual(
+            {
+              kind: 'typescript-resolution',
+              reference: 'symbol',
+              specifier,
+              file: 'src/Other.vue',
+              position: positionInTsx(tsx.indexOf(specifier)),
+              owner: '@types/plain',
+              declaration: 'index.d.ts',
+            },
+          );
+        }
+        const { text: automatic } = await collectGraphEvidence(root, undefined, true);
+        const parsed = parseGraphEvidence(Buffer.from(automatic), true);
+        const jsxClaim = parsed.claims.find((claim) => claim.specifier === 'Component');
+        if (!jsxClaim) throw new Error('Missing TSX symbol claim');
+        await expect(
+          readBoundTypeScriptEvidence(
+            root,
+            output,
+            Buffer.from(
+              JSON.stringify({
+                ...parsed,
+                claims: [{ ...jsxClaim, specifier: 'Com' }],
+              }),
+            ),
+            2,
+          ),
+        ).rejects.toThrow('reference does not match source syntax');
+        expect(off.findings.unusedDevDependencies).toContain('@types/plain');
+        expect(await readFile(join(root, 'src/App.vue'), 'utf8')).toBe(script);
+        expect(await readFile(output)).toEqual(saved);
+        await rm(join(root, 'src/App.vue'));
+        const stale = scan('--typescript-evidence', output);
+        expect(stale).toMatchObject({ status: 1, stdout: '' });
+        expect(stale.stderr).toContain('fingerprint changed');
+      });
+    },
+    60000,
+  );
+
+  it.each([
+    ['string', '<script lang="ts">import "first</script><script setup lang="ts">second";</script>'],
+    [
+      'comment',
+      '<script lang="ts">import "plain"; /*</script><script setup lang="ts">*/ import "plain";</script>',
+    ],
+  ])(
+    'rejects a Vue %s that spans blocks, even with zero claims',
+    async (_kind, script) => {
+      await project(async (root, scratch) => {
+        await setup(root, 'npm');
+        await write(root, 'src/App.vue', script);
+        const { graph, inputSha256 } = await readTypeScriptInputs(
+          root,
+          undefined,
+          undefined,
+          false,
+          true,
+        );
+        const virtual = [...(graph?.virtual.values() ?? [])].find(
+          (row) => row.file === 'src/App.vue',
+        );
+        if (!graph || !virtual) throw new Error('Missing test script');
+        const reference = script.indexOf('import "') + 'import '.length;
+        const specifier = virtual.text.slice(reference + 1, script.indexOf('";'));
+        const output = join(scratch, 'unbound.json');
+        const claim = {
+          file: virtual.file,
+          reference: 'import',
+          specifier,
+          position: { offset: reference, line: 1, column: reference + 1 },
+          owner: '@types/plain',
+          declaration: 'index.d.ts',
+          project: 'app.json',
+          spanIndex: virtual.indices[0],
+        };
+        for (const claims of [[], [claim]]) {
+          await writeFile(
+            output,
+            JSON.stringify({
+              artifactVersion: 2,
+              compiler: graphCompiler,
+              config: graph.config,
+              inputSha256,
+              projects: graph.projects,
+              spans: graph.spans,
+              claims,
+            }),
+          );
+          await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+            'could not bind references in src/App.vue',
+          );
+        }
+        await expect(collectGraphEvidence(root)).rejects.toThrow('Invalid Vue script block');
+      });
+    },
+    30000,
+  );
+
+  it('rejects a declaration under a different installation or a false package identity', async () => {
+    await project(async (root, scratch) => {
+      const provider = await setup(root, 'npm');
+      await write(dirname(provider), 'node_modules/other/index.d.ts', 'export {};');
+      await write(root, 'node_modules/@types/implicit/package.json', '{"name":"other"}');
+      await write(root, 'node_modules/@types/implicit/index.d.ts', 'export {};');
+      await symlink(
+        join(root, 'node_modules/@types/implicit/index.d.ts'),
+        join(dirname(provider), 'linked.d.ts'),
+        'file',
+      );
+      const { text } = await collectGraphEvidence(root);
+      const artifact = parseGraphEvidence(Buffer.from(text));
+      const claim = artifact.claims[0];
+      if (!claim) throw new Error('Missing test claim');
+      const output = join(scratch, 'unowned.json');
+      for (const [mutation, diagnostic] of [
+        [{ owner: '@types/implicit' }, 'invalid declaration owner'],
+        [{ declaration: 'node_modules/other/index.d.ts' }, 'unowned declaration input'],
+        [{ declaration: 'linked.d.ts' }, 'unowned declaration input'],
+      ] as const) {
+        await writeFile(
+          output,
+          JSON.stringify({ ...artifact, claims: [{ ...claim, ...mutation }] }),
+        );
+        await expect(readBoundTypeScriptEvidence(root, output, undefined, 2)).rejects.toThrow(
+          diagnostic,
+        );
+      }
+    });
+  }, 30000);
+
   it('rejects stale inputs, edits and source coverage gaps before use', async () => {
     await project(async (root, scratch) => {
       await setup(root, 'npm');
@@ -1258,6 +1544,23 @@ describe('staged v2 project graph', () => {
       await expect(read()).rejects.toThrow('fingerprint changed');
       await rm(join(root, 'src/new.ts'));
       const artifact = parseGraphEvidence(Buffer.from(text));
+      const [first, second, ...others] = artifact.spans;
+      if (!first || !second) throw new Error('Missing paired spans');
+      expect(() =>
+        parseGraphEvidence(
+          Buffer.from(
+            JSON.stringify({
+              ...artifact,
+              spans: [
+                first,
+                second,
+                { ...second, start: second.end, end: second.end + 1 },
+                ...others,
+              ],
+            }),
+          ),
+        ),
+      ).toThrow('invalid graph span');
       for (const edited of [
         { ...artifact, extra: 1 },
         { ...artifact, spans: [] },
@@ -1331,7 +1634,7 @@ describe('staged v2 project graph', () => {
         'src/App.vue',
         '<script lang="ts">import</script><script setup lang="ts">"plain";</script>',
       );
-      await expect(collectGraphEvidence(root)).rejects.toThrow('crosses script');
+      await expect(collectGraphEvidence(root)).rejects.toThrow('Invalid Vue script block');
     });
   }, 30000);
 });

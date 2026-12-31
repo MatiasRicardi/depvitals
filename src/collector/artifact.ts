@@ -416,7 +416,8 @@ export function parseGraphEvidence(bytes: Buffer, automatic = false): GraphEvide
       (language !== 'ts' && language !== 'tsx') ||
       (last &&
         (path < last.file ||
-          (path === last.file && (start < last.end || language !== last.language))))
+          (path === last.file &&
+            (ranges.at(-2)?.file === path || start < last.end || language !== last.language))))
     )
       throw new InvalidEvidenceData('invalid graph span');
     ranges.push({ file: path, start, end, language });
