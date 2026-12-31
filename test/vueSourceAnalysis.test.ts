@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
 
-import type { JsonReport } from '../src/reporters/jsonReporter.js';
+import type { JsonReportV5 } from '../src/reporters/jsonReporter.js';
 
 const cli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
 const validate = new Ajv().compile(
@@ -50,11 +50,11 @@ function command(root: string, args: readonly string[]): SpawnSyncReturns<string
   return result;
 }
 
-function json(root: string, status: number, args: readonly string[]): JsonReport {
+function json(root: string, status: number, args: readonly string[]): JsonReportV5 {
   const result = command(root, ['--format', 'json', ...args]);
   expect(result.status).toBe(status);
   expect(result.stderr).toBe('');
-  const report = JSON.parse(result.stdout) as JsonReport;
+  const report = JSON.parse(result.stdout) as JsonReportV5;
   expect(validate(report), JSON.stringify(validate.errors)).toBe(true);
   return report;
 }
@@ -679,6 +679,751 @@ it('never creates a missing finding from implicit imports or generated registrat
     (root) => {
       const result = json(root, 0, ['--typescript', 'off']);
       expect(result.packages.map((p) => p.name)).toEqual(Object.keys(componentTools));
+    },
+  );
+});
+
+const apiVersions = {
+  vue: '3.5.17',
+  'vue-router': '4.5.1',
+  pinia: '3.0.3',
+};
+const apiManifest = JSON.stringify({
+  dependencies: apiVersions,
+  devDependencies: { ...componentTools, 'unplugin-auto-import': '19.3.0' },
+});
+const presetList = "['vue','vue-router','pinia']";
+const apiConfig = `import vue from '@vitejs/plugin-vue'
+import Components from 'unplugin-vue-components/vite'
+import {ElementPlusResolver} from 'unplugin-vue-components/resolvers'
+import AutoImport from 'unplugin-auto-import/vite'
+export default {plugins:[vue(),Components({resolvers:[ElementPlusResolver({importStyle:false})]}),AutoImport({imports:${presetList}})]}
+`;
+const apiApp = `<template><ElButton @click="count++">{{ count }}</ElButton></template>
+<script setup lang="ts">
+const count = ref(0)
+const router = useRouter()
+const store = defineStore('test', {})
+</script>
+<style>@import "element-plus/dist/index.css";</style>
+`;
+const allApis = ['pinia', 'vue', 'vue-router'];
+
+function apiFacts(report: JsonReportV5): unknown[] {
+  return report.packages.flatMap((pkg) =>
+    pkg.evidence.filter((fact) => fact.kind === 'framework' && fact.rule === 'vue.api'),
+  );
+}
+
+it('attributes the frozen preset occurrences with real source and config positions', async () => {
+  await project(
+    {
+      'package.json': apiManifest.replace(
+        '"dependencies":{',
+        '"dependencies":{"element-plus":"2.10.4","unrelated":"1",',
+      ),
+      'vite.config.ts': apiConfig,
+      'App.vue': apiApp,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings.unusedDependencies).toEqual(['unrelated']);
+      expect(report.findings.missingDependencies).toEqual([]);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(2);
+      expect(report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence).toContainEqual(
+        expect.objectContaining({ kind: 'framework', rule: 'vue.component' }),
+      );
+      const expected = [
+        ['pinia', 'defineStore', 158, 5, 15, 350, 139],
+        ['vue', 'ref', 110, 3, 15, 331, 120],
+        ['vue-router', 'useRouter', 132, 4, 16, 337, 126],
+      ].map(([owner, selector, offset, line, column, configOffset, configColumn]) => ({
+        kind: 'framework',
+        rule: 'vue.api',
+        owner,
+        selector,
+        origin: { file: 'App.vue', selector, position: { offset, line, column } },
+        provider: {
+          file: 'vite.config.ts',
+          selector: owner,
+          position: { offset: configOffset, line: 5, column: configColumn },
+        },
+      }));
+      expect(apiFacts(report)).toEqual(expected);
+      expect(apiFacts(json(root, 0, ['--typescript', 'off', '--explain', 'vue']))).toEqual([
+        expected[1],
+      ]);
+    },
+  );
+});
+
+it('records the spelling and UTF-16 offset of an explicit API alias and the actual provider key', async () => {
+  const config = apiConfig.replace(presetList, "[/* 😺 */ {'vue': ['ref',['ref','box']]}]");
+  const app = '/* 😺 */ const foo = box(1); const x = { ref }; const y = foo.ref;';
+  await project(
+    { 'package.json': apiManifest, 'vite.config.ts': config, 'App.ts': app },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      const offset = config.indexOf("'vue'");
+      expect(report.findings.unusedDependencies).toEqual(['pinia', 'vue-router']);
+      expect(apiFacts(report)).toEqual([
+        {
+          kind: 'framework',
+          rule: 'vue.api',
+          owner: 'vue',
+          selector: 'ref',
+          origin: {
+            file: 'App.ts',
+            selector: 'box',
+            position: { offset: 21, line: 1, column: 22 },
+          },
+          provider: {
+            file: 'vite.config.ts',
+            selector: 'vue',
+            position: { offset, line: 5, column: offset - config.lastIndexOf('\n', offset) },
+          },
+        },
+        {
+          kind: 'framework',
+          rule: 'vue.api',
+          owner: 'vue',
+          selector: 'ref',
+          origin: {
+            file: 'App.ts',
+            selector: 'ref',
+            position: { offset: 41, line: 1, column: 42 },
+          },
+          provider: {
+            file: 'vite.config.ts',
+            selector: 'vue',
+            position: { offset, line: 5, column: offset - config.lastIndexOf('\n', offset) },
+          },
+        },
+      ]);
+    },
+  );
+});
+
+it('joins actual template bindings and component evidence independently', async () => {
+  const source = `<template>
+<ElButton @click="useRouter()">{{ ref(0) }}</ElButton>
+<div v-for="ref in items">{{ ref() }}{{ obj.ref() }}</div>
+<template #default="{useRouter}">{{useRouter()}}</template>
+</template>
+<script setup>
+/* unplugin-vue-components disabled */
+const store = defineStore('demo', {})
+</script>`;
+  await project(
+    {
+      'package.json': apiManifest.replace(
+        '"dependencies":{',
+        '"dependencies":{"element-plus":"2.10.4",',
+      ),
+      'vite.config.ts': apiConfig.replace('imports:', 'vueTemplate:true,imports:'),
+      'App.vue': source,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings.unusedDependencies).toEqual(['element-plus']);
+      expect(apiFacts(report)).toMatchObject([
+        { owner: 'pinia', origin: { selector: 'defineStore' } },
+        {
+          owner: 'vue',
+          origin: { selector: 'ref', position: { offset: source.indexOf('ref(0)') } },
+        },
+        {
+          owner: 'vue-router',
+          origin: { selector: 'useRouter', position: { offset: source.indexOf('useRouter()') } },
+        },
+      ]);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(2);
+    },
+  );
+});
+
+it('counts a template-only API occurrence exactly once and requires the literal template option', async () => {
+  const app = '<template><button @click="useRouter()"/></template>';
+  for (const enabled of [false, true]) {
+    await project(
+      {
+        'package.json': apiManifest,
+        'vite.config.ts': apiConfig.replace('imports:', `vueTemplate:${String(enabled)},imports:`),
+        'App.vue': app,
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+        expect(report.diagnostics?.sourceFilesScanned).toBe(enabled ? 2 : 1);
+        expect(apiFacts(report)).toHaveLength(enabled ? 1 : 0);
+      },
+    );
+  }
+});
+
+it.each([
+  "/* ref(0) */ const message = 'useRouter()'; const pattern = /defineStore/;",
+  'const obj = { ref: 1, useRouter() {}, get defineStore() {return null} }; obj.ref; obj?.useRouter;',
+  'type Ref = typeof ref; type Fn<T extends useRouter> = T; interface Types { x: defineStore }',
+  'const value: typeof ref = 1; const other = value as useRouter; const x = send<defineStore>(other);',
+  'function ref() { return ref() }; const a = function useRouter() { return useRouter() }; const b = (defineStore) => defineStore();',
+  'function use({ref}, [useRouter], ...[defineStore]) {ref();useRouter();defineStore();}',
+  '{ const { local: ref } = object; ref(); } { let [useRouter] = []; useRouter(); } function f(){ if(x){var defineStore = x} defineStore() }',
+  'for (const ref of items) { ref() } try {} catch (useRouter) { useRouter() } class Store { defineStore = 1; }',
+  'import local, { value as ref } from "elsewhere"; import * as useRouter from "elsewhere"; import type { defineStore } from "elsewhere"; ref(); useRouter();',
+])('rules out local and non-value spellings (%#)', async (source) => {
+  await project(
+    {
+      'package.json': apiManifest.replace('"dependencies":{', '"dependencies":{"elsewhere":"1",'),
+      'vite.config.ts': apiConfig,
+      'App.ts': source,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(apiFacts(report)).toEqual([]);
+      expect(report.findings.unusedDependencies).toEqual(expect.arrayContaining(allApis));
+    },
+  );
+});
+
+it('keeps free reads after nested shadowing and preserves explicit imports', async () => {
+  const normal = 'const defineStore = (id) => id; import { ref as local } from "vue";';
+  const setup = `defineStore(); [1].map((ref) => ref(1)); const box = ref(2);
+{ let useRouter = () => null; useRouter(); } const router = useRouter();
+import "missing-demo";`;
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig,
+      'App.vue': `<script>${normal}</script><script setup>${setup}</script>`,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(report.findings.missingDependencies).toEqual(['missing-demo']);
+      expect(report.findings.unusedDependencies).toEqual(['pinia']);
+      expect(apiFacts(report)).toMatchObject([{ owner: 'vue' }, { owner: 'vue-router' }]);
+      expect(report.packages.find((pkg) => pkg.name === 'vue')?.evidence).toMatchObject([
+        { kind: 'source', specifier: 'vue' },
+        { kind: 'framework', rule: 'vue.api' },
+      ]);
+    },
+  );
+});
+
+it.each(['App.js', 'App.ts', 'App.jsx', 'App.tsx'])(
+  'models the default standalone transform for %s',
+  async (file) => {
+    await project(
+      {
+        'package.json': apiManifest,
+        'vite.config.ts': apiConfig,
+        [file]: 'const router = useRouter();',
+      },
+      (root) => {
+        expect(apiFacts(json(root, 1, ['--typescript', 'off']))).toMatchObject([
+          { owner: 'vue-router', origin: { file } },
+        ]);
+      },
+    );
+  },
+);
+
+it('uses the existing SFC TSX gate and skips nested ownership and ignored inputs', async () => {
+  const config = apiConfig
+    .replace('import vue', "import jsx from '@vitejs/plugin-vue-jsx'\nimport vue")
+    .replace('vue(),', 'vue(),jsx(),');
+  await project(
+    {
+      'package.json': apiManifest.replace(
+        '"devDependencies":{',
+        '"devDependencies":{"@vitejs/plugin-vue-jsx":"4.2.0",',
+      ),
+      'vite.config.ts': config,
+      'App.vue':
+        '<script setup lang="tsx">const v = <div title="useRouter()">{ref(1)}</div></script>',
+      'tool.mjs': 'defineStore();',
+      'tool.mts': 'defineStore();',
+      'tool.cjs': 'defineStore();',
+      'tool.cts': 'defineStore();',
+      'ignored.ts': 'useRouter();',
+      'child/package.json': '{}',
+      'child/child.ts': 'useRouter();',
+      'child/Child.vue': '<script>useRouter();</script>',
+      'depvitals.config.json': '{"ignorePaths":["ignored.ts"]}',
+    },
+    (root) => {
+      expect(apiFacts(json(root, 1, ['--typescript', 'off']))).toMatchObject([
+        { owner: 'vue', origin: { file: 'App.vue' } },
+      ]);
+    },
+  );
+});
+
+it.each([
+  apiConfig.replace('unplugin-auto-import/vite', 'unplugin-auto-import'),
+  apiConfig.replace('AutoImport({', '({'),
+  apiConfig.replace('imports:', "include:['src/**'],imports:"),
+  apiConfig.replace('imports:', "ignore:['ref'],imports:"),
+  apiConfig.replace('imports:', "dirs:['src'],imports:"),
+  apiConfig.replace(presetList, 'getProviders()'),
+  apiConfig.replace(presetList, "['vue','unknown']"),
+  apiConfig.replace('AutoImport({', 'AutoImport({}),AutoImport({'),
+  apiConfig.replace('plugins:', "root:'child',plugins:"),
+  apiConfig.replace('plugins:', "resolve:{alias:{vue:'./shim.ts'}},plugins:"),
+])('drops competing or unsupported API configurations (%#)', async (config) => {
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': config,
+      'App.vue': '<script setup>const x = ref(0)</script>',
+    },
+    (root) => {
+      expect(apiFacts(json(root, 1, ['--typescript', 'off']))).toEqual([]);
+    },
+  );
+});
+
+it('isolates an ambiguous local spelling without discarding independent providers', async () => {
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig.replace(
+        presetList,
+        "['vue',{vue:[['ref','watch']],pinia:[['defineStore','ref']]},'vue-router']",
+      ),
+      'App.ts': 'watch(); ref(); useRouter();',
+    },
+    (root) => {
+      expect(apiFacts(json(root, 1, ['--typescript', 'off']))).toMatchObject([
+        { owner: 'vue-router' },
+      ]);
+    },
+  );
+});
+
+it.each([
+  { 'package.json': apiManifest.replace('19.3.0', '^19.3.0') },
+  { 'package.json': apiManifest.replace('19.3.0', '20.0.0') },
+  { 'package.json': apiManifest.replace('"vue":"3.5.17",', '') },
+  { 'depvitals.config.json': '{"ignorePaths":["vite.config.ts"]}' },
+  { 'vite.config.mjs': 'export default {}' },
+])(
+  'requires the verified plugin, a unique visible config and declared owner (%#)',
+  async (override) => {
+    await project(
+      {
+        'package.json': apiManifest,
+        'vite.config.ts': apiConfig,
+        'App.ts': 'ref(); import "direct-missing";',
+        ...override,
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(apiFacts(report)).toEqual([]);
+        expect(report.findings.missingDependencies).toEqual(
+          expect.arrayContaining(['direct-missing']),
+        );
+        expect(report.findings.missingDependencies).not.toContain('vue');
+      },
+    );
+  },
+);
+
+const generatedApis = `/* eslint-disable */
+/* prettier-ignore */
+// @ts-nocheck
+// noinspection JSUnusedGlobalSymbols
+// Generated by unplugin-auto-import
+// biome-ignore lint: disable
+export {}
+declare global {
+  const computed: typeof import('vue')['computed']
+  const defineStore: typeof import('pinia')['defineStore']
+  const useRoute: typeof import('vue-router')['useRoute']
+  const useRouter: typeof import('vue-router')['useRouter']
+}
+// for type re-export
+declare global {
+  // @ts-ignore
+  export type { Ref } from 'vue'
+  import('vue')
+}
+
+// for vue template auto import
+import { UnwrapRef } from 'vue'
+declare module 'vue' {
+  interface GlobalComponents {}
+  interface ComponentCustomProperties {
+    readonly useRouter: UnwrapRef<typeof import('vue-router')['useRouter']>
+  }
+}
+`;
+
+it('requires empty Vue plugin options for SFC scripts and templates while keeping standalone files eligible', async () => {
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig
+        .replace('vue(),', 'vue({customElement:true}),')
+        .replace('imports:', 'vueTemplate:true,imports:'),
+      'App.vue': '<template>{{useRouter()}}</template><script setup>defineStore("x", {})</script>',
+      'App.ts': 'const count = ref(0);',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(report.findings.unusedDependencies).toEqual(['pinia', 'vue-router']);
+      expect(apiFacts(report)).toMatchObject([{ owner: 'vue', origin: { file: 'App.ts' } }]);
+    },
+  );
+});
+
+it.each(["root:'child',", "resolve:{alias:{vue:'./shim.ts'}},", 'esbuild:{jsx:"preserve"},'])(
+  'disables standalone API attribution with top-level Vite setting %s',
+  async (setting) => {
+    await project(
+      {
+        'package.json': apiManifest,
+        'vite.config.ts': apiConfig.replace('plugins:', setting + 'plugins:'),
+        'App.ts': 'const count = ref(0); const router = useRouter();',
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(report.findings.unusedDependencies).toEqual(allApis);
+        expect(apiFacts(report)).toEqual([]);
+        for (const name of allApis) {
+          expect(report.packages.find((pkg) => pkg.name === name)?.evidence).toEqual([]);
+        }
+      },
+    );
+  },
+);
+
+it.each([
+  [presetList, 'const a = computed(() => 1); const b = useRoute();'],
+  ["['vue','vue-router','@vueuse/core']", 'const a = ref(1); const b = useRouter();'],
+])(
+  'ignores generated declarations when API names or presets cannot be verified (%s)',
+  async (presets, source) => {
+    await project(
+      {
+        'package.json': apiManifest.replace(
+          '"dependencies":{',
+          '"dependencies":{"authored-pkg":"1",',
+        ),
+        'vite.config.ts': apiConfig.replace(presetList, presets),
+        'App.ts': source,
+        'auto-imports.d.ts': generatedApis,
+        'types/authored.d.ts':
+          "import type { Authored } from 'authored-pkg'; export type { Authored };",
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(report.findings.unusedDependencies).toEqual(allApis);
+        expect(report.findings.missingDependencies).toEqual([]);
+        expect(apiFacts(report)).toEqual([]);
+        for (const name of allApis) {
+          expect(report.packages.find((pkg) => pkg.name === name)?.evidence).toEqual([]);
+        }
+        expect(report.packages.find((pkg) => pkg.name === 'authored-pkg')?.evidence).toMatchObject([
+          { kind: 'source', file: 'types/authored.d.ts', specifier: 'authored-pkg' },
+        ]);
+      },
+    );
+  },
+);
+
+it('ignores generated API declaration metadata and preserves an authored file at the default path', async () => {
+  for (const generated of [true, false]) {
+    await project(
+      {
+        'package.json': apiManifest,
+        'vite.config.ts': apiConfig,
+        'auto-imports.d.ts': generated
+          ? generatedApis
+          : "declare const stale: typeof import('vue')['computed']",
+        'Authored.d.ts': generatedApis + "\nimport type { Demo } from 'missing-types';",
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(apiFacts(report)).toEqual([]);
+        expect(report.findings.missingDependencies).toContain('missing-types');
+        const evidence = report.packages.find((pkg) => pkg.name === 'vue')?.evidence ?? [];
+        expect(
+          evidence.some((fact) => fact.kind === 'source' && fact.file === 'auto-imports.d.ts'),
+        ).toBe(!generated);
+      },
+    );
+  }
+});
+
+it.each(['@unimport-disable', '@imports-disable'])(
+  'honors %s without disabling explicit imports or component evidence',
+  async (marker) => {
+    await project(
+      {
+        'package.json': apiManifest.replace(
+          '"dependencies":{',
+          '"dependencies":{"element-plus":"2.10.4",',
+        ),
+        'vite.config.ts': apiConfig.replace('imports:', 'vueTemplate:true,imports:'),
+        'App.vue': `<template><ElButton @click="useRouter()"/></template>
+<script setup>/* ${marker} */ const x = ref(0); import 'explicit-missing';</script>`,
+        'util.js': `const marker = '${marker}'; export const store = defineStore('x', {});`,
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(apiFacts(report)).toEqual([]);
+        expect(report.findings.unusedDependencies).toEqual(allApis);
+        expect(report.findings.missingDependencies).toEqual(['explicit-missing']);
+        expect(report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence).toMatchObject([
+          { kind: 'framework', rule: 'vue.component' },
+        ]);
+      },
+    );
+  },
+);
+
+it('retains component evidence when two literal API plugin calls compete', async () => {
+  await project(
+    {
+      'package.json': apiManifest.replace(
+        '"dependencies":{',
+        '"dependencies":{"element-plus":"2.10.4",',
+      ),
+      'vite.config.ts': apiConfig.replace('AutoImport({', 'AutoImport({}),AutoImport({'),
+      'App.vue': apiApp,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(apiFacts(report)).toEqual([]);
+      expect(report.packages.find((pkg) => pkg.name === 'element-plus')?.evidence).toContainEqual(
+        expect.objectContaining({ kind: 'framework', rule: 'vue.component' }),
+      );
+    },
+  );
+});
+
+it('models stripped TypeScript comments and surviving marker text', async () => {
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig.replace('imports:', 'vueTemplate:true,imports:'),
+      'App.vue': `<template>{{useRouter()}}</template>
+<script setup lang="ts">/* @imports-disable */ const x = ref(0);</script>`,
+      'comment.ts': '// @unimport-disable\nexport const r = ref(1);',
+      'alias.ts': 'type Marker = "@imports-disable"; export const r = ref(2);',
+      'annotation.ts': 'export const r: "@imports-disable" = ref(3);',
+      'interface.ts':
+        'interface Opts { marker: "@imports-disable"; field: import("vue").Ref } export const r = ref(4);',
+      'template-type.ts': 'type Marker = `@imports-disable`; export const r = ref(5);',
+      'generic.ts': 'visit<"@imports-disable">(1); export const r = ref(6);',
+      'comment-type.tsx':
+        'export const node = <Comp</* @imports-disable */ Array</* @unimport-disable */ string>> value={ref(7)} />;',
+      'generic-type.tsx': 'export const node = <Comp<"@imports-disable"> value={ref(8)} />;',
+      'runtime-template.ts':
+        'export const marker = `@imports-disable`; defineStore("template", {});',
+      'runtime-comparison.ts':
+        'export const marker = a < "@imports-disable" > !b; defineStore("comparison", {});',
+      'string.ts':
+        'export const marker = "@unimport-disable"; export const x = defineStore("test", {});',
+      'legal.ts': '/*! @imports-disable */ export const x = defineStore("legal", {});',
+      'attribute.tsx':
+        'export const node = <div title="@imports-disable">{defineStore("tsx", {})}</div>;',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(report.findings.unusedDependencies).toEqual(['pinia']);
+      expect(apiFacts(report)).toMatchObject([
+        { owner: 'vue', origin: { file: 'App.vue' } },
+        { owner: 'vue', origin: { file: 'alias.ts' } },
+        { owner: 'vue', origin: { file: 'annotation.ts' } },
+        { owner: 'vue', origin: { file: 'comment-type.tsx' } },
+        { owner: 'vue', origin: { file: 'comment.ts' } },
+        { owner: 'vue', origin: { file: 'generic-type.tsx' } },
+        { owner: 'vue', origin: { file: 'generic.ts' } },
+        { owner: 'vue', origin: { file: 'interface.ts' } },
+        { owner: 'vue', origin: { file: 'template-type.ts' } },
+        { owner: 'vue-router', origin: { file: 'App.vue' } },
+      ]);
+      expect(report.packages.find((pkg) => pkg.name === 'vue')?.evidence).toContainEqual(
+        expect.objectContaining({ kind: 'source', file: 'interface.ts', specifier: 'vue' }),
+      );
+    },
+  );
+});
+
+it('replays TypeScript marker erasure, decimal comparisons, loop scopes and emitted declarations', async () => {
+  const sources = {
+    'ambient.ts':
+      'declare namespace N { const item: typeof ref; } namespace T { export type V = typeof ref; }',
+    'comparison.ts': 'export const item = a < ref > .5;',
+    'decimal-marker.ts': 'const marker = a < "@imports-disable" > .5; ref(0);',
+    'enum.ts': 'enum E { useRouter, Count = ref(1).value }; useRouter(2);',
+    'escaped.ts': String.raw`const marker = "\x40imports-disable"; ref(0); import { h } from "vue";`,
+    'escaped.tsx': String.raw`export const node = <div title={"@unimport-disabl\u{65}"}>{ref(0)}</div>;`,
+    'escaped.js': String.raw`const marker = "\x40imports-disable"; ref(0);`,
+    'loop.ts': 'for (const ref of values) consume(ref); ref(3);',
+    'merged-enum.ts': 'enum Shared { ref = 1 } enum Shared { Count = ref }',
+    'namespace.ts':
+      'namespace N { export const count = ref(4); var useRouter; useRouter(0); } useRouter(5);',
+  };
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig,
+      ...sources,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off', '--diagnostics']);
+      expect(report.findings.unusedDependencies).toEqual(['pinia']);
+      expect(report.diagnostics?.sourceFilesScanned).toBe(Object.keys(sources).length + 1);
+      expect(apiFacts(report)).toMatchObject([
+        {
+          owner: 'vue',
+          origin: {
+            file: 'comparison.ts',
+            selector: 'ref',
+            position: { offset: sources['comparison.ts'].indexOf('ref') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'enum.ts',
+            selector: 'ref',
+            position: { offset: sources['enum.ts'].indexOf('ref(1)') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'escaped.js',
+            selector: 'ref',
+            position: { offset: sources['escaped.js'].indexOf('ref(0)') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'loop.ts',
+            selector: 'ref',
+            position: { offset: sources['loop.ts'].indexOf('ref(3)') },
+          },
+        },
+        {
+          owner: 'vue',
+          origin: {
+            file: 'namespace.ts',
+            selector: 'ref',
+            position: { offset: sources['namespace.ts'].indexOf('ref(4)') },
+          },
+        },
+        {
+          owner: 'vue-router',
+          origin: {
+            file: 'enum.ts',
+            selector: 'useRouter',
+            position: { offset: sources['enum.ts'].indexOf('useRouter(2)') },
+          },
+        },
+        {
+          owner: 'vue-router',
+          origin: {
+            file: 'namespace.ts',
+            selector: 'useRouter',
+            position: { offset: sources['namespace.ts'].indexOf('useRouter(5)') },
+          },
+        },
+      ]);
+      expect(report.packages.find((pkg) => pkg.name === 'vue')?.evidence).toContainEqual(
+        expect.objectContaining({ kind: 'source', file: 'escaped.ts', specifier: 'vue' }),
+      );
+    },
+  );
+});
+
+it.each([
+  ['6.3.5', '5.2.4', '', []],
+  ['^7.0.0', '5.2.4', '', []],
+  ['8', '6.0.8', '', ['App.ts', 'App.vue']],
+  ['~8.3.2', '5.2.4', '', ['App.ts']],
+  ['^8.3.2', '^6.0.8', '', ['App.ts', 'App.vue']],
+  ['8.3.2', '~6.0.8', '', ['App.ts', 'App.vue']],
+  ['^7 || ^8', '6.0.8', '', []],
+  ['8.3.2', '6.0.8', 'oxc:false,', []],
+] as const)(
+  'resolves merged TypeScript namespaces with Vite %s and Vue plugin %s',
+  async (vite, vuePlugin, options, expected) => {
+    const script = [
+      'namespace N { export const ref = makeRef; }',
+      'namespace N { export const x = ref(0); }',
+      'namespace Other { export const y = useRouter(); }',
+    ].join('\n');
+    await project(
+      {
+        'package.json': JSON.stringify({
+          dependencies: apiVersions,
+          devDependencies: {
+            ...componentTools,
+            '@vitejs/plugin-vue': vuePlugin,
+            'unplugin-auto-import': '19.3.0',
+            vite,
+          },
+        }),
+        'vite.config.ts': apiConfig.replace('plugins:', options + 'plugins:'),
+        'App.ts': script,
+        'App.vue': `<script lang="ts">${script}\nexport default {};</script>`,
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(report.findings.unusedDependencies.includes('vue')).toBe(expected.length === 0);
+        expect(apiFacts(report)).toMatchObject([
+          ...expected.map((file) => ({ owner: 'vue', origin: { file, selector: 'ref' } })),
+          ...['App.ts', 'App.vue'].map((file) => ({
+            owner: 'vue-router',
+            origin: { file, selector: 'useRouter' },
+          })),
+        ]);
+      },
+    );
+  },
+);
+
+it('keeps escaped TSX strings raw when the selected Vue JSX plugin performs preprocessing', async () => {
+  await project(
+    {
+      'package.json': apiManifest.replace(
+        '"devDependencies":{',
+        '"devDependencies":{"@vitejs/plugin-vue-jsx":"4.2.0",',
+      ),
+      'vite.config.ts': apiConfig
+        .replace('import vue', "import jsx from '@vitejs/plugin-vue-jsx'\nimport vue")
+        .replace('vue(),', 'vue(),jsx(),'),
+      'App.tsx': String.raw`export const node = <div title={"\x40imports-disable"}>{ref(0)}</div>;`,
+      'App.vue': String.raw`<script setup lang="tsx">const node = <div title={"\x40imports-disable"}>{ref(1)}</div>;</script>`,
+    },
+    (root) => {
+      expect(apiFacts(json(root, 1, ['--typescript', 'off']))).toMatchObject([
+        { owner: 'vue', origin: { file: 'App.tsx', selector: 'ref' } },
+        { owner: 'vue', origin: { file: 'App.vue', selector: 'ref' } },
+      ]);
+    },
+  );
+});
+
+it('respects explicit imports hoisted from setup into the normal Vue script scope', async () => {
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig,
+      'App.vue': `<script>export const item = ref(0)</script>
+<script setup>import { h as ref } from 'vue'; const router = useRouter();</script>`,
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(apiFacts(report)).toMatchObject([{ owner: 'vue-router' }]);
+      expect(report.packages.find((pkg) => pkg.name === 'vue')?.evidence).toMatchObject([
+        { kind: 'source', specifier: 'vue' },
+      ]);
     },
   );
 });

@@ -376,12 +376,42 @@ discovery and count once even if several components reference them. The scanner
 does not follow symlinks or resolve remote URLs, queries, fragments or escapes.
 Combining a supported script source with inline code or setup is an error.
 
-Templates, custom blocks and unsupported script languages supply no dependency
-evidence. Root-owned Vue style blocks with content or an external
+Custom blocks and unsupported script languages supply no dependency evidence.
+Root-owned Vue style blocks with content or an external
 source can credit a declared preprocessor when Vite is declared. Literal stylesheet
 imports also count, except for raw and URL requests. SCSS and Sass select a single
 declared `sass` or `sass-embedded` implementation. Less selects `less` and Stylus
 (`styl` or `stylus`) selects `stylus`. Ambiguous Sass declarations receive no hint.
+
+An unbound `ElButton` or `el-button` template tag can credit declared
+Element Plus through the verified `unplugin-vue-components` 28.7.0
+resolver. API auto-imports use a separate rule.
+
+A selected literal Vite configuration can use the default import from
+`unplugin-auto-import/vite` with an exact `unplugin-auto-import` 19.3.0
+manifest declaration. The supported presets and explicit mappings credit
+unshadowed references to `ref` from Vue, `useRouter` from Vue Router and
+`defineStore` from Pinia. An explicit mapping such as
+`imports: [{ vue: [['ref', 'box']] }]` uses the alias `box` in source. The
+default standalone transform covers `.js`, `.ts`, `.jsx` and `.tsx`. Vue
+script blocks and template expressions require the selected default Vue plugin
+with empty options. A call such as `vue({customElement: true})` disables both
+SFC paths even when `vueTemplate: true` is set. Standalone files remain eligible.
+The literal `vueTemplate: true` option also enables eligible unbound template
+expressions. Each fact carries the original identifier and the literal
+provider location. It can credit only a declared package.
+
+Top-level Vite `root`, `resolve` or `esbuild` settings disable API attribution
+for all files, including standalone files. Custom roots, filters, resolvers and
+ambiguous mappings do not establish API usage. A preset outside the supported
+list disables all API inference, even when mixed with supported presets, because
+competing names cannot be verified. Providers used only through APIs outside the
+allowlist, such as `computed()` or `useRoute()`, may therefore be reported unused.
+The `@unimport-disable` and `@imports-disable` markers suppress
+API inference when they survive the transform. Ordinary TypeScript comments
+are removed before the API transform. Recognized generated API declaration files do not credit a
+provider by themselves, including when API inference cannot run. Authored type and value imports keep their usual
+dependency semantics.
 
 For the verified PrimeVue 3.25.0 integration, an exact manifest pin and an application
 import of `primevue/chart` credit declared `chart.js`. This static rule models the

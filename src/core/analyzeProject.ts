@@ -61,6 +61,13 @@ import {
   vueComponentEvidence,
   generatedVueComponents,
 } from '../detectors/vueComponents.js';
+import {
+  generatedVueAutoImports,
+  vueApiEvidence,
+  vueApiScriptEvidence,
+  vueApisDisabled,
+  vueAutoImports,
+} from '../detectors/vueAutoImports.js';
 import { createVueTemplateCollector, type VueTemplateOccurrence } from '../scanner/vueTemplate.js';
 import { vueJsxEnabled } from '../config/frameworkInputs.js';
 import { AngularAssets } from '../detectors/angularAssets.js';
@@ -85,7 +92,11 @@ import {
 import { classifyPackageSpecifier, isPackageSelfReference } from '../scanner/packageSpecifier.js';
 import { createTypeScriptSourceResolver } from '../scanner/typescriptAliases.js';
 import { collectPackageScriptUsage } from '../scanner/scriptUsage.js';
-import { collectVueScriptSpans, VueScriptError } from '../scanner/vueScriptSpans.js';
+import {
+  collectVueScriptSpans,
+  VueScriptError,
+  type VueScriptSpan,
+} from '../scanner/vueScriptSpans.js';
 import { isExactPackageRoot } from '../config/ignoreDependencies.js';
 import { AnalysisError } from './analysisError.js';
 import type { ScanContext } from './scanContext.js';
@@ -466,6 +477,7 @@ async function collectUsage(
 
   const provider =
     inputs && vueComponentProvider(manifest, inputs, sourceFiles, skippedLocalButton);
+  const apis = inputs && vueAutoImports(manifest, inputs);
   const generated = new Set<string>();
   const plugin = inputs?.selected.find((input) => input.family === 'vite')?.reactPlugin;
   let angular: FrameworkEvidence[] = [];
@@ -537,12 +549,44 @@ async function collectUsage(
         ? (next?.inspector(relativeFile) ?? legacy.inspector(relativeFile))
         : undefined;
     const component = assets?.inspector(relativeFile);
+    const ownsSfc = isVue && (provider || apis?.sfc) ? await ownsComponent(directory) : false;
     const inspectTemplate =
-      isVue && provider && (await ownsComponent(directory))
-        ? (items: readonly VueTemplateOccurrence[]): boolean => {
-            const facts = vueComponentEvidence(relativeFile, provider, items);
+      ownsSfc && (provider || apis?.template)
+        ? (
+            items: readonly VueTemplateOccurrence[],
+            componentsDisabled: boolean,
+            apisDisabled: boolean,
+          ): boolean => {
+            const facts =
+              provider && !componentsDisabled
+                ? vueComponentEvidence(relativeFile, provider, items)
+                : [];
+            if (apis?.template && !apisDisabled)
+              facts.push(
+                ...vueApiEvidence(
+                  relativeFile,
+                  apis.bindings,
+                  items.filter((item) => item.kind === 'identifier' && item.name === item.selector),
+                ),
+              );
             for (const fact of facts) add(fact.owner, fact);
             return facts.length > 0;
+          }
+        : undefined;
+    const inspectApis =
+      apis &&
+      (isVue
+        ? ownsSfc && apis.sfc
+        : nodeScope?.nested === false &&
+          relativeFile !== apis.configFile &&
+          /\.[jt]sx?$/u.test(relativeFile) &&
+          !relativeFile.endsWith('.d.ts'))
+        ? (source: string, spans?: readonly VueScriptSpan[]): void => {
+            for (const fact of vueApiScriptEvidence(relativeFile, source, apis.bindings, spans, {
+              oxc: isVue ? apis.sfcOxc : apis.oxc,
+              vueJsx: !!vueJsx,
+            }))
+              add(fact.owner, fact);
           }
         : undefined;
     const occurrences = await readAndExtract(
@@ -550,10 +594,10 @@ async function collectUsage(
       nodeScope?.packageType,
       isVue,
       !!(
-        isVue &&
         vueJsx &&
-        (await ownsComponent(directory)) &&
-        (!typescriptEvidence || resolveSource?.(relativeFile).selected)
+        (!isVue ||
+          ((await ownsComponent(directory)) &&
+            (!typescriptEvidence || resolveSource?.(relativeFile).selected)))
       ),
       verifySource,
       (language, index) => styles.push({ language, pointer: '/style/' + String(index) + '/lang' }),
@@ -571,11 +615,12 @@ async function collectUsage(
       inspectTemplate,
       relativeFile.endsWith('.d.ts')
         ? (source) => {
-            if (!generatedVueComponents(source)) return false;
+            if (!generatedVueComponents(source) && !generatedVueAutoImports(source)) return false;
             generated.add(relativeFile);
             return true;
           }
         : undefined,
+      inspectApis,
     );
     for (const item of occurrences ?? []) {
       if (item.reference === 'vue-script-src') continue;
@@ -893,8 +938,9 @@ async function readAndExtract(
   onStyle?: (language: string, index: number) => void,
   inspectTokens?: (tokens: readonly Token[], source: string, openings: readonly number[]) => void,
   inspectJsx?: (source: string, offsets: readonly number[]) => void,
-  inspectTemplate?: (items: readonly VueTemplateOccurrence[]) => boolean,
+  inspectTemplate?: VueTemplateInspection,
   generatedDeclaration?: (source: string) => boolean,
+  inspectApis?: VueApiInspection,
 ): Promise<readonly SourceOccurrence[] | undefined> {
   const contents = await readContents(file, verifySource !== undefined);
   if (typeof contents !== 'string') verifySource?.(contents);
@@ -933,8 +979,17 @@ async function readAndExtract(
 
   try {
     if (isVue)
-      return collectVueModuleSpecifiers(source, vueJsx, onStyle, basename(file), inspectTemplate);
+      return collectVueModuleSpecifiers(
+        source,
+        vueJsx,
+        onStyle,
+        basename(file),
+        inspectTemplate,
+        inspectApis,
+      );
     if (generatedDeclaration?.(source)) return [];
+    const apiLanguage = file.endsWith('.tsx') ? 'tsx' : file.endsWith('.ts') ? 'ts' : undefined;
+    if (inspectApis && !vueApisDisabled(source, apiLanguage, vueJsx)) inspectApis(source);
     return collectModuleSpecifiers(source, {
       ...(inspectTokens ? { inspectTokens } : {}),
       ...(inspectJsx ? { inspectJsx } : {}),
@@ -951,6 +1006,13 @@ async function readAndExtract(
   }
 }
 
+type VueTemplateInspection = (
+  items: readonly VueTemplateOccurrence[],
+  componentsDisabled: boolean,
+  apisDisabled: boolean,
+) => boolean;
+type VueApiInspection = (source: string, spans?: readonly VueScriptSpan[]) => void;
+
 /**
  * Run each nonempty inline Vue script in module mode and keep original component positions.
  * Undefined means no eligible body. An empty occurrence list still counts as scanned.
@@ -960,7 +1022,8 @@ function collectVueModuleSpecifiers(
   vueJsx: boolean,
   onStyle: ((language: string, index: number) => void) | undefined,
   file: string,
-  inspectTemplate?: (items: readonly VueTemplateOccurrence[]) => boolean,
+  inspectTemplate?: VueTemplateInspection,
+  inspectApis?: VueApiInspection,
 ): readonly SourceOccurrence[] | undefined {
   const template = inspectTemplate ? createVueTemplateCollector(source, file) : undefined;
   const external: SourceOccurrence[] = [];
@@ -999,7 +1062,14 @@ function collectVueModuleSpecifiers(
         language !== 'tsx' &&
         source.slice(start, end).includes('/* unplugin-vue-components disabled */'),
     );
-  const attributed = template && !componentsDisabled && inspectTemplate?.(template.finish(spans));
+  const apisDisabled =
+    !!inspectApis &&
+    spans.some(({ start, end, language }) =>
+      vueApisDisabled(source.slice(start, end), language, vueJsx),
+    );
+  const attributed =
+    template && inspectTemplate?.(template.finish(spans), !!componentsDisabled, apisDisabled);
+  if (!apisDisabled) inspectApis?.(source, spans);
   if (spans.length === 0) return external.length || attributed ? external : undefined;
 
   const positionAt = createSourcePositioner(source);

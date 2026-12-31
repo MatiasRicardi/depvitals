@@ -19,7 +19,12 @@ export type ViteReactPlugin = {
   importSource: string | undefined;
   proof: FrameworkProof;
 };
+export type VueAutoImportConfig = {
+  options: PluginCall['options'];
+  proofs: ReadonlyMap<string, FrameworkProof>;
+};
 type Selected = {
+  vueAutoImport?: VueAutoImportConfig;
   pageExtensions?: readonly string[];
   reactPlugin?: ViteReactPlugin;
   componentResolver?: FrameworkProof;
@@ -179,6 +184,42 @@ function reactPlugin(
   };
 }
 
+function vueAutoImport(
+  file: string,
+  source: string,
+  parsed: ReturnType<typeof readLiteralConfig>,
+  active: readonly PluginCall[],
+): VueAutoImportConfig | undefined {
+  const calls = active.filter((call) => call.specifier === 'unplugin-auto-import/vite');
+  const call = calls[0];
+  if (!call || calls.length !== 1) return undefined;
+  const prefix = call.pointer + '/imports';
+  const offsets: { pointer: string; offset: number; selector: string }[] = [];
+  function record(entry: unknown, pointer: string): void {
+    if (typeof entry === 'string') {
+      const offset = parsed.offsets.get(prefix + pointer);
+      if (offset !== undefined) offsets.push({ pointer, offset, selector: entry });
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      for (const key of Object.keys(entry)) {
+        const path = pointer + jsonPointer(key);
+        const offset = parsed.keyOffsets.get(prefix + path);
+        if (offset !== undefined) offsets.push({ pointer: path, offset, selector: key });
+      }
+    }
+  }
+  const imports = call.options['imports'];
+  if (Array.isArray(imports))
+    imports.forEach((entry: unknown, i) => {
+      record(entry, '/' + String(i));
+    });
+  else record(imports, '');
+  const position = createSourcePositioner(source);
+  const proofs = new Map<string, FrameworkProof>();
+  for (const { pointer, offset, selector } of offsets.sort((a, b) => a.offset - b.offset))
+    proofs.set(pointer, { file, position: position(offset), selector });
+  return { options: call.options, proofs };
+}
+
 function parse(family: Family, file: string, bytes: Buffer): Selected {
   if (bytes.length > limit) throw new InputError('limit');
   const source = decoder.decode(bytes);
@@ -219,10 +260,13 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
       for (const call of active) {
         const key =
           call.specifier === '@vitejs/plugin-react-swc' ? '@vitejs/plugin-react' : call.specifier;
+        // Competing API auto-import calls invalidate this proof alone.
+        if (key === 'unplugin-auto-import/vite') continue;
         if (selectors.has(key)) throw new InputError('ambiguous');
         selectors.add(key);
       }
       const plugin = reactPlugin(file, source, parsed, active);
+      const autoImport = vueAutoImport(file, source, parsed, active);
       const components = active.find((call) => call.specifier === 'unplugin-vue-components/vite');
       const resolver =
         components &&
@@ -248,6 +292,7 @@ function parse(family: Family, file: string, bytes: Buffer): Selected {
         file,
         ...parsed,
         ...(plugin ? { reactPlugin: plugin } : {}),
+        ...(autoImport ? { vueAutoImport: autoImport } : {}),
         ...(componentResolver ? { componentResolver } : {}),
         targets: new Map(),
       };
