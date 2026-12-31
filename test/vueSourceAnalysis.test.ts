@@ -1038,6 +1038,7 @@ export {}
 declare global {
   const computed: typeof import('vue')['computed']
   const defineStore: typeof import('pinia')['defineStore']
+  const useRoute: typeof import('vue-router')['useRoute']
   const useRouter: typeof import('vue-router')['useRouter']
 }
 // for type re-export
@@ -1056,6 +1057,79 @@ declare module 'vue' {
   }
 }
 `;
+
+it('requires empty Vue plugin options for SFC scripts and templates while keeping standalone files eligible', async () => {
+  await project(
+    {
+      'package.json': apiManifest,
+      'vite.config.ts': apiConfig
+        .replace('vue(),', 'vue({customElement:true}),')
+        .replace('imports:', 'vueTemplate:true,imports:'),
+      'App.vue': '<template>{{useRouter()}}</template><script setup>defineStore("x", {})</script>',
+      'App.ts': 'const count = ref(0);',
+    },
+    (root) => {
+      const report = json(root, 1, ['--typescript', 'off']);
+      expect(report.findings.unusedDependencies).toEqual(['pinia', 'vue-router']);
+      expect(apiFacts(report)).toMatchObject([{ owner: 'vue', origin: { file: 'App.ts' } }]);
+    },
+  );
+});
+
+it.each(["root:'child',", "resolve:{alias:{vue:'./shim.ts'}},", 'esbuild:{jsx:"preserve"},'])(
+  'disables standalone API attribution with top-level Vite setting %s',
+  async (setting) => {
+    await project(
+      {
+        'package.json': apiManifest,
+        'vite.config.ts': apiConfig.replace('plugins:', setting + 'plugins:'),
+        'App.ts': 'const count = ref(0); const router = useRouter();',
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(report.findings.unusedDependencies).toEqual(allApis);
+        expect(apiFacts(report)).toEqual([]);
+        for (const name of allApis) {
+          expect(report.packages.find((pkg) => pkg.name === name)?.evidence).toEqual([]);
+        }
+      },
+    );
+  },
+);
+
+it.each([
+  [presetList, 'const a = computed(() => 1); const b = useRoute();'],
+  ["['vue','vue-router','@vueuse/core']", 'const a = ref(1); const b = useRouter();'],
+])(
+  'ignores generated declarations when API names or presets cannot be verified (%s)',
+  async (presets, source) => {
+    await project(
+      {
+        'package.json': apiManifest.replace(
+          '"dependencies":{',
+          '"dependencies":{"authored-pkg":"1",',
+        ),
+        'vite.config.ts': apiConfig.replace(presetList, presets),
+        'App.ts': source,
+        'auto-imports.d.ts': generatedApis,
+        'types/authored.d.ts':
+          "import type { Authored } from 'authored-pkg'; export type { Authored };",
+      },
+      (root) => {
+        const report = json(root, 1, ['--typescript', 'off']);
+        expect(report.findings.unusedDependencies).toEqual(allApis);
+        expect(report.findings.missingDependencies).toEqual([]);
+        expect(apiFacts(report)).toEqual([]);
+        for (const name of allApis) {
+          expect(report.packages.find((pkg) => pkg.name === name)?.evidence).toEqual([]);
+        }
+        expect(report.packages.find((pkg) => pkg.name === 'authored-pkg')?.evidence).toMatchObject([
+          { kind: 'source', file: 'types/authored.d.ts', specifier: 'authored-pkg' },
+        ]);
+      },
+    );
+  },
+);
 
 it('ignores generated API declaration metadata and preserves an authored file at the default path', async () => {
   for (const generated of [true, false]) {
@@ -1136,6 +1210,19 @@ it('models stripped TypeScript comments and surviving marker text', async () => 
       'App.vue': `<template>{{useRouter()}}</template>
 <script setup lang="ts">/* @imports-disable */ const x = ref(0);</script>`,
       'comment.ts': '// @unimport-disable\nexport const r = ref(1);',
+      'alias.ts': 'type Marker = "@imports-disable"; export const r = ref(2);',
+      'annotation.ts': 'export const r: "@imports-disable" = ref(3);',
+      'interface.ts':
+        'interface Opts { marker: "@imports-disable"; field: import("vue").Ref } export const r = ref(4);',
+      'template-type.ts': 'type Marker = `@imports-disable`; export const r = ref(5);',
+      'generic.ts': 'visit<"@imports-disable">(1); export const r = ref(6);',
+      'comment-type.tsx':
+        'export const node = <Comp</* @imports-disable */ Array</* @unimport-disable */ string>> value={ref(7)} />;',
+      'generic-type.tsx': 'export const node = <Comp<"@imports-disable"> value={ref(8)} />;',
+      'runtime-template.ts':
+        'export const marker = `@imports-disable`; defineStore("template", {});',
+      'runtime-comparison.ts':
+        'export const marker = a < "@imports-disable" > !b; defineStore("comparison", {});',
       'string.ts':
         'export const marker = "@unimport-disable"; export const x = defineStore("test", {});',
       'legal.ts': '/*! @imports-disable */ export const x = defineStore("legal", {});',
@@ -1147,9 +1234,19 @@ it('models stripped TypeScript comments and surviving marker text', async () => 
       expect(report.findings.unusedDependencies).toEqual(['pinia']);
       expect(apiFacts(report)).toMatchObject([
         { owner: 'vue', origin: { file: 'App.vue' } },
+        { owner: 'vue', origin: { file: 'alias.ts' } },
+        { owner: 'vue', origin: { file: 'annotation.ts' } },
+        { owner: 'vue', origin: { file: 'comment-type.tsx' } },
         { owner: 'vue', origin: { file: 'comment.ts' } },
+        { owner: 'vue', origin: { file: 'generic-type.tsx' } },
+        { owner: 'vue', origin: { file: 'generic.ts' } },
+        { owner: 'vue', origin: { file: 'interface.ts' } },
+        { owner: 'vue', origin: { file: 'template-type.ts' } },
         { owner: 'vue-router', origin: { file: 'App.vue' } },
       ]);
+      expect(report.packages.find((pkg) => pkg.name === 'vue')?.evidence).toContainEqual(
+        expect.objectContaining({ kind: 'source', file: 'interface.ts', specifier: 'vue' }),
+      );
     },
   );
 });

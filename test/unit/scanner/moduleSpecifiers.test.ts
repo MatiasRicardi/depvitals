@@ -2878,6 +2878,45 @@ describe('free value references for verified auto-imports', () => {
     ]);
   });
 
+  it('keeps comparison operands and excludes instantiation type arguments', () => {
+    const source = 'a < ref > +b; a < ref > -b; visit<typeof ref>(b); visit<typeof ref>;';
+    expect(collectFreeValueReferences(source, names, true, false).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref > +') },
+      { selector: 'ref', offset: source.indexOf('ref > -') },
+    ]);
+  });
+
+  it('excludes JSX type argument reads and keeps reads in JSX expressions', () => {
+    const source = '<Comp<Array<typeof ref>> value={ref(0)} />';
+    expect(collectFreeValueReferences(source, names, true, true).references).toEqual([
+      { selector: 'ref', offset: source.indexOf('ref(0)') },
+    ]);
+  });
+
+  it('distinguishes contextual syntax from calls and other value reads', () => {
+    const source = [
+      'async function run() {}',
+      'const a = async (x) => x, b = async x => x, c = async <T,>(x: T) => x;',
+      'const obj = {get x() {}, set x(v) {}, async m() {}, async *[get()]() {}};',
+      'class Example { get x() {} set x(v) {} async m() {} }',
+      'for (const v of values) {}',
+      'async(); get(); set(); of();',
+      'const value = { async, get, set, of };',
+    ].join('\n');
+    const aliases = new Set(['async', 'get', 'set', 'of']);
+    expect(collectFreeValueReferences(source, aliases, true, false).references).toEqual([
+      { selector: 'get', offset: source.indexOf('get()') },
+      ...[...aliases].map((selector) => ({
+        selector,
+        offset: source.lastIndexOf(selector + '()'),
+      })),
+      ...[...aliases].map((selector) => ({
+        selector,
+        offset: source.lastIndexOf(selector),
+      })),
+    ]);
+  });
+
   it.each([
     'let x: ref; const a: useRouter = value;',
     'class Example implements ref { constructor(x:useRouter) {} }',

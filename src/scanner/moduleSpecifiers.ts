@@ -299,6 +299,8 @@ export function createSourcePositioner(
 type StringToken = Extract<Token, { kind: 'string' }>;
 
 type LexicalName = { readonly value: string; readonly offset: number };
+type SourceRange = { readonly offset: number; readonly endOffset: number };
+type CommentObserver = (start: number, end: number) => void;
 
 type RequireScope = {
   readonly parent: RequireScope | undefined;
@@ -314,6 +316,7 @@ export type Token = {
   readonly className?: LexicalName;
   readonly lexicalBrace?: 'block' | 'function' | 'class' | 'static-block';
   readonly nonValueName?: boolean;
+  readonly typeOnly?: boolean;
   readonly signatureContext?: FuncContext;
   readonly requireScope?: RequireScope;
   readonly parameterFrame?: number;
@@ -326,7 +329,6 @@ export type Token = {
       readonly kind: 'identifier';
       readonly value: string;
       readonly propertyName?: boolean;
-      readonly typeOnly?: boolean;
       readonly declarationKeyword?: boolean;
       readonly topLevel?: boolean;
       readonly evidenceReference?: 'import' | 'export' | 'process';
@@ -410,6 +412,7 @@ type TypedReturnSignature = {
   readonly context: FuncContext;
   readonly isFunctionKeyword: boolean;
   readonly isArrowSignature: boolean;
+  readonly modifierIndices?: readonly number[];
 };
 
 type OwnedSignature = TypedReturnSignature & { readonly owner: LexicalDepth };
@@ -451,7 +454,7 @@ type TypeAnnotation = TypeDepth &
     | { readonly role: 'return'; readonly signature: OwnedSignature }
     | {
         readonly role: 'declaration';
-        readonly form: 'alias' | 'ambient-variable' | 'variable';
+        readonly form: 'alias' | 'ambient-variable' | 'interface' | 'variable';
         readonly owner: LexicalDepth;
         phase: 'header' | 'type';
         importCallPending: boolean;
@@ -532,7 +535,7 @@ function tokenize(
   docs?: OffsetModuleSpecifierOccurrence[],
   openings?: number[],
   trackBindings = false,
-  inspectComment?: (start: number, end: number) => void,
+  inspectComment?: CommentObserver,
 ): readonly Token[] {
   const tokens: Token[] = [];
   const typeArgumentBounds = new Map<number, number | null>();
@@ -596,6 +599,11 @@ function tokenize(
     }
     tokenLineBreakBefore = false;
     lineTerminatorSinceLastToken = false;
+  };
+
+  const markNonValueName = (index: number): void => {
+    const token = tokens[index];
+    if (token?.kind === 'identifier') tokens[index] = { ...token, nonValueName: true };
   };
 
   // Template literal state. `inText` is true while scanning template text that must not be lexed as
@@ -667,7 +675,7 @@ function tokenize(
     frames.length === context.frameDepth;
 
   const startTypeDeclaration = (
-    form: 'alias' | 'ambient-variable' | 'variable',
+    form: 'alias' | 'ambient-variable' | 'interface' | 'variable',
     phase: 'header' | 'type',
   ): TypeAnnotation => ({
     role: 'declaration',
@@ -812,7 +820,12 @@ function tokenize(
         // Closing backtick of the current (or nested) template literal.
         inText = false;
         const start = templateStarts.pop() ?? templateStart;
-        emit({ kind: 'template', offset: start, endOffset: i + 1 });
+        emit({
+          kind: 'template',
+          offset: start,
+          endOffset: i + 1,
+          ...(inType ? { typeOnly: true } : {}),
+        });
         templateStart = templateStarts[templateStarts.length - 1] ?? start;
         prevKind = 'template';
         i++;
@@ -913,7 +926,7 @@ function tokenize(
     if (frame?.kind === 'jsx-tag') {
       if (ch === '<' && skipTrivia(source, frame.nameEnd, n) === i) {
         pushBoundary(i);
-        i = readJsxTypeArguments(source, i, n, tokens);
+        i = readJsxTypeArguments(source, i, n, tokens, false, undefined, '>', inspectComment);
         pushBoundary(i);
         continue;
       }
@@ -998,6 +1011,8 @@ function tokenize(
         // Release the type before processing the initializer or the next declarator.
         typeAnnotation = undefined;
         inType = false;
+      } else if (declaration.form === 'interface') {
+        if (ch === '{') declaration.phase = 'type';
       } else if (ambient && ch === ',') {
         declaration.phase = 'header';
         declaration.typeOperandExpected = true;
@@ -1545,10 +1560,12 @@ function tokenize(
           annotation.typeOperandExpected = true;
         }
         if (
-          annotation.role === 'class-header' &&
-          ch === '>' &&
-          !isTypeArrow &&
-          atTypeRoot(annotation)
+          atTypeRoot(annotation) &&
+          ((annotation.role === 'class-header' && ch === '>' && !isTypeArrow) ||
+            (annotation.role === 'declaration' &&
+              annotation.form === 'interface' &&
+              annotation.phase === 'type' &&
+              ch === '}'))
         ) {
           typeAnnotation = undefined;
         }
@@ -1664,7 +1681,13 @@ function tokenize(
     // String literals (single or double quoted).
     if (ch === "'" || ch === '"') {
       const { value, next } = readString(source, i);
-      emit({ kind: 'string', value, offset: i, endOffset: next });
+      emit({
+        kind: 'string',
+        value,
+        offset: i,
+        endOffset: next,
+        ...(inType ? { typeOnly: true } : {}),
+      });
       if (atRoot && moduleDeclarationStart !== undefined) {
         const start = moduleDeclarationStart;
         const isExport = isIdentifier(tokens[start], 'export');
@@ -1787,6 +1810,19 @@ function tokenize(
           currentClass()?.member?.start,
         ) !== undefined;
       const nextSignificant = skipTrivia(source, i, n);
+      const preceding = tokens[tokens.length - 1];
+      const startsInterface =
+        typescript &&
+        inspectComment !== undefined &&
+        value === 'interface' &&
+        !inType &&
+        !isMemberName &&
+        !insideClassBody() &&
+        !insideObjectLiteral() &&
+        isIdentifierStartAt(source, nextSignificant) &&
+        (atVariableStatementStart(frame) ||
+          isIdentifier(preceding, 'declare') ||
+          (isIdentifier(preceding, 'default') && isIdentifier(tokens.at(-2), 'export')));
       const parameter = parameterContexts[parameterContexts.length - 1];
       const insideForHead = parameter?.forPhase !== undefined && atLexicalDepth(parameter.depth);
       const startsForBinding =
@@ -1944,6 +1980,7 @@ function tokenize(
         // break ends the `async` statement, so the declaration that follows is an ordinary one.
         const isAsync =
           previousIdentifier === 'async' && prevKind === 'identifier' && !tokenLineBreakBefore;
+        if (trackBindings && isAsync) markNonValueName(tokens.length - 1);
 
         const isExpression = isAsync
           ? asyncFunctionIsExpression
@@ -1998,6 +2035,7 @@ function tokenize(
             }
           : undefined;
       if (singleArrowContext?.requireScope !== undefined) {
+        if (trackBindings && singleArrowContext.async) markNonValueName(tokens.length - 1);
         requireScopes.push(singleArrowContext.requireScope);
       }
       const isJump = value === 'break' || value === 'continue';
@@ -2081,7 +2119,7 @@ function tokenize(
         kind: 'identifier',
         value,
         offset: start,
-        ...(nonValueName ? { nonValueName: true } : {}),
+        ...(nonValueName || (trackBindings && forIterationSeparator) ? { nonValueName: true } : {}),
         ...(singleArrowContext === undefined ? {} : { signatureContext: singleArrowContext }),
         endOffset: i,
         ...(value === 'require' && requireScopes.length > 0
@@ -2100,7 +2138,9 @@ function tokenize(
       if (detectModule && moduleSignal) {
         return tokens;
       }
-      if (startsAssertion) {
+      if (startsInterface) {
+        typeAnnotation = startTypeDeclaration('interface', 'header');
+      } else if (startsAssertion) {
         typeAnnotation = {
           role: 'assertion',
           conditionalDepth: 0,
@@ -2406,6 +2446,20 @@ function tokenize(
                       },
                     },
             };
+      if (trackBindings && signature?.modifierIndices !== undefined) {
+        for (const index of signature.modifierIndices) markNonValueName(index);
+      }
+      if (
+        typescript &&
+        signature !== undefined &&
+        (trackBindings || inspectComment !== undefined)
+      ) {
+        const typeStart = signatureNameIndex(tokens, tokens.length) + 1;
+        for (let index = typeStart; index < tokens.length; index++) {
+          const token = tokens[index];
+          if (token !== undefined) tokens[index] = { ...token, typeOnly: true };
+        }
+      }
       if (signature?.context.requireScope !== undefined) {
         requireScopes.push(signature.context.requireScope);
       }
@@ -3336,6 +3390,7 @@ function readJsxTypeArguments(
   expressionProbe = false,
   bounds?: Map<number, number | null>,
   rootClose: '>' | '}' = '>',
+  inspectComment?: CommentObserver,
 ): number {
   const closers: string[] = [rootClose];
   const opens = [open];
@@ -3344,7 +3399,7 @@ function readJsxTypeArguments(
 
   try {
     while (i < n) {
-      const trivia = readTrivia(source, i, n);
+      const trivia = readTrivia(source, i, n, undefined, inspectComment, inspectComment);
       i = trivia.end;
       const ch = source[i];
 
@@ -3396,6 +3451,7 @@ function readJsxTypeArguments(
           value,
           offset: i,
           endOffset: next,
+          typeOnly: true,
           lineBreakBefore: trivia.lineBreak,
         });
         i = next;
@@ -3449,6 +3505,7 @@ function readJsxTypeArguments(
           value: identifier.value,
           offset: start,
           endOffset: i,
+          typeOnly: true,
           lineBreakBefore: trivia.lineBreak,
         });
         continue;
@@ -3755,6 +3812,7 @@ const MEMBER_SEPARATORS: ReadonlySet<string> = new Set(['{', ',', ';']);
 type MemberHead = {
   readonly async: boolean;
   readonly generator: boolean;
+  readonly modifierIndices: readonly number[];
 };
 
 /**
@@ -3829,6 +3887,7 @@ function memberDeclarationHead(
 
   let async = false;
   let generator = false;
+  const modifierIndices: number[] = [];
 
   for (;;) {
     while (index >= (memberStart ?? 0)) {
@@ -3848,6 +3907,7 @@ function memberDeclarationHead(
             : nextToken.lineBreakBefore !== true;
         if (token.value === 'async' && startsMethodModifier) {
           async = true;
+          modifierIndices.push(index);
           index--;
           continue;
         }
@@ -3856,6 +3916,7 @@ function memberDeclarationHead(
           MEMBER_MODIFIERS.has(token.value) ||
           (insideClassBody && ['accessor', 'declare', 'readonly'].includes(token.value));
         if (modifier && (startsMethodModifier || token.value === 'get' || token.value === 'set')) {
+          if (token.value === 'get' || token.value === 'set') modifierIndices.push(index);
           index--;
           continue;
         }
@@ -3865,7 +3926,7 @@ function memberDeclarationHead(
     }
 
     if (insideClassBody && memberStart !== undefined && index < memberStart) {
-      return { async, generator };
+      return { async, generator, modifierIndices };
     }
 
     const start = tokens[index];
@@ -3875,7 +3936,7 @@ function memberDeclarationHead(
       (MEMBER_SEPARATORS.has(start.value) ||
         (start.value === '}' && start.memberSeparator === true))
     ) {
-      return { async, generator };
+      return { async, generator, modifierIndices };
     }
 
     // Decorators precede the modifiers they apply to, and each one ends just before them.
@@ -4180,10 +4241,12 @@ function parameterSignatureContext(
   if (head !== undefined) {
     return {
       context: {
-        ...head,
+        async: head.async,
+        generator: head.generator,
         isExpression: false,
         isClassMember: insideClassBody,
       },
+      modifierIndices: head.modifierIndices,
       isFunctionKeyword: false,
       isArrowSignature: false,
     };
@@ -4208,6 +4271,7 @@ function parameterSignatureContext(
 
     return {
       context: { async, generator: false, isExpression: false },
+      ...(async ? { modifierIndices: [nameIndex] } : {}),
       isFunctionKeyword: false,
       isArrowSignature: true,
     };
@@ -5365,13 +5429,89 @@ function moduleVariableMatches(
   return false;
 }
 
-/** Return only actual TypeScript comments, with string, template and JSX text left intact. */
-export function collectTypeScriptComments(source: string, jsx: boolean): readonly string[] {
-  const comments: string[] = [];
-  tokenize(source, jsx, true, true, false, false, undefined, undefined, false, (start, end) => {
-    comments.push(source.slice(start, end));
-  });
-  return comments;
+/** Locate comments and erased type text without treating runtime literals as trivia. */
+export function collectTypeScriptErasure(
+  source: string,
+  jsx: boolean,
+): { readonly comments: readonly SourceRange[]; readonly types: readonly SourceRange[] } {
+  const comments: SourceRange[] = [];
+  const types: SourceRange[] = [];
+  const tokens = tokenize(
+    source,
+    jsx,
+    true,
+    true,
+    false,
+    true,
+    undefined,
+    undefined,
+    false,
+    (offset, endOffset) => {
+      comments.push({ offset, endOffset });
+    },
+  );
+  const bounds = new Map<number, number | null>();
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === undefined) continue;
+    if (token.typeOnly && (token.kind === 'string' || token.kind === 'template')) {
+      types.push(token);
+    } else if (isPunct(token, '<')) {
+      const end = valueTypeArgumentEnd(source, tokens, i, jsx, bounds);
+      if (end !== undefined) {
+        types.push({ offset: token.offset, endOffset: end });
+        while ((tokens[i + 1]?.offset ?? source.length) < end) i++;
+      }
+    }
+  }
+  return { comments, types };
+}
+
+function valueTypeArgumentEnd(
+  source: string,
+  tokens: readonly Token[],
+  index: number,
+  jsx: boolean,
+  bounds: Map<number, number | null>,
+): number | undefined {
+  const open = tokens[index];
+  if (open === undefined) return undefined;
+  const previous = tokens[index - 1];
+  if (previous?.kind === 'identifier' || isPunct(previous, ')') || isPunct(previous, ']')) {
+    const end = typeArgumentListEnd(source, open.offset, source.length, bounds);
+    return end === undefined || valueTypeArgumentFollowedByExpression(source, end)
+      ? undefined
+      : end;
+  }
+  if (!jsx && (!previous || ['(', '=', ',', ';'].some((ch) => isPunct(previous, ch)))) {
+    return typeArgumentListEnd(source, open.offset, source.length, bounds);
+  }
+  return undefined;
+}
+
+function valueTypeArgumentFollowedByExpression(source: string, end: number): boolean {
+  const { end: next, lineBreak } = readTrivia(source, end, source.length);
+  const ch = source[next];
+  if (ch === undefined || ch === '(' || ch === '`') return false;
+  // A single plus or minus can begin the right operand of >. Consecutive angle
+  // tokens can also belong to operators, so a line break cannot resolve either case.
+  const following = source[next + 1];
+  if (
+    (ch === '<' && following !== '=') ||
+    ch === '>' ||
+    ((ch === '+' || ch === '-') && following !== ch)
+  ) {
+    return true;
+  }
+  if (lineBreak) return false;
+  if (isIdentifierStartAt(source, next) || isUnicodeEscapeStart(source, next)) {
+    return !['as', 'satisfies', 'in', 'instanceof'].includes(readIdentifier(source, next).value);
+  }
+  return (
+    isNumberStart(ch) ||
+    ['"', "'", '[', '{', '~', '#', '@', '+', '-'].includes(ch) ||
+    (ch === '!' && following !== '=')
+  );
 }
 
 type ValueReference = { readonly selector: string; readonly offset: number };
@@ -5424,13 +5564,7 @@ export function collectFreeValueReferences(
     const token = tokens[i];
     if (!token) break;
     if (typescript && isPunct(token, '<')) {
-      const previous = tokens[i - 1];
-      const argumentsEnd =
-        previous?.kind === 'identifier' || isPunct(previous, ')') || isPunct(previous, ']')
-          ? expressionTypeArgumentEnd(source, token.offset, source.length, typeArguments, true)
-          : !jsx && (!previous || ['(', '=', ',', ';'].some((ch) => isPunct(previous, ch)))
-            ? typeArgumentListEnd(source, token.offset, source.length, typeArguments)
-            : undefined;
+      const argumentsEnd = valueTypeArgumentEnd(source, tokens, i, jsx, typeArguments);
       if (argumentsEnd !== undefined) {
         while ((tokens[i + 1]?.offset ?? source.length) < argumentsEnd) i++;
         continue;

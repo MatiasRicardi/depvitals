@@ -394,16 +394,23 @@ unshadowed references to `ref` from Vue, `useRouter` from Vue Router and
 `defineStore` from Pinia. An explicit mapping such as
 `imports: [{ vue: [['ref', 'box']] }]` uses the alias `box` in source. The
 default standalone transform covers `.js`, `.ts`, `.jsx` and `.tsx`. Vue
-script blocks require the selected default Vue plugin. The literal
-`vueTemplate: true` option also enables eligible unbound template
+script blocks and template expressions require the selected default Vue plugin
+with empty options. A call such as `vue({customElement: true})` disables both
+SFC paths even when `vueTemplate: true` is set. Standalone files remain eligible.
+The literal `vueTemplate: true` option also enables eligible unbound template
 expressions. Each fact carries the original identifier and the literal
 provider location. It can credit only a declared package.
 
-Custom roots, filters, resolvers and ambiguous mappings do not establish
-API usage. The `@unimport-disable` and `@imports-disable` markers suppress
+Top-level Vite `root`, `resolve` or `esbuild` settings disable API attribution
+for all files, including standalone files. Custom roots, filters, resolvers and
+ambiguous mappings do not establish API usage. A preset outside the supported
+list disables all API inference, even when mixed with supported presets, because
+competing names cannot be verified. Providers used only through APIs outside the
+allowlist, such as `computed()` or `useRoute()`, may therefore be reported unused.
+The `@unimport-disable` and `@imports-disable` markers suppress
 API inference when they survive the transform. Ordinary TypeScript comments
 are removed before the API transform. Recognized generated API declaration files do not credit a
-provider by themselves. Authored type and value imports keep their usual
+provider by themselves, including when API inference cannot run. Authored type and value imports keep their usual
 dependency semantics.
 
 For the verified PrimeVue 3.25.0 integration, an exact manifest pin and an application

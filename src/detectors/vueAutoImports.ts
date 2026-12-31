@@ -8,7 +8,7 @@ import {
 } from '../core/evidence.js';
 import {
   collectFreeValueReferences,
-  collectTypeScriptComments,
+  collectTypeScriptErasure,
   createSourcePositioner,
   ModuleSpecifierError,
 } from '../scanner/moduleSpecifiers.js';
@@ -175,20 +175,37 @@ const vueMacros = new Set([
 ]);
 
 // Unimport checks raw substrings after Vite's TypeScript transform.
-// Ordinary comments are removed there. A string, template or legal comment
-// can survive, so preserve its effect on the subsequent API transform.
+// Ordinary comments and type annotations are removed there. A runtime string,
+// template or legal comment can still disable the subsequent API transform.
 export function vueApisDisabled(source: string, language?: VueScriptSpan['language']): boolean {
   const marker = /@(?:unimport|imports)-disable/gu;
-  const occurrences = [...source.matchAll(marker)].length;
-  if (!occurrences) return false;
+  const occurrences = [...source.matchAll(marker)];
+  if (!occurrences.length) return false;
   if (language !== 'ts' && language !== 'tsx') return true;
   try {
-    const comments = collectTypeScriptComments(source, language === 'tsx');
-    let stripped = 0;
-    for (const text of comments)
-      if (text[2] !== '!' && !/@(?:license|preserve)\b/u.test(text))
-        stripped += [...text.matchAll(marker)].length;
-    return occurrences > stripped;
+    const { comments, types } = collectTypeScriptErasure(source, language === 'tsx');
+    const stripped = [...types];
+    for (const range of comments) {
+      const text = source.slice(range.offset, range.endOffset);
+      if (text[2] === '!' || /@(?:license|preserve)\b/u.test(text)) {
+        if (marker.test(text)) return true;
+      } else {
+        stripped.push(range);
+      }
+    }
+    stripped.sort((a, b) => a.offset - b.offset);
+    let rangeIndex = 0;
+    let strippedEnd = 0;
+    for (const { index, 0: text } of occurrences) {
+      let range = stripped[rangeIndex];
+      while (range !== undefined && range.offset <= index) {
+        strippedEnd = Math.max(strippedEnd, range.endOffset);
+        rangeIndex++;
+        range = stripped[rangeIndex];
+      }
+      if (index + text.length > strippedEnd) return true;
+    }
+    return false;
   } catch (error) {
     if (error instanceof ModuleSpecifierError) return true;
     throw error;
