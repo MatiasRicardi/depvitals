@@ -140,12 +140,61 @@ jobs:
       - name: Verify packaged CLI as a consumer
         run: pnpm run verify:package
 
-  # Single stable check for branch protection: green only when every verify job AND the package
-  # smoke test succeeded. Branch protection requires "CI", never the per-combination "Verify (...)"
-  # or "Package smoke" names.
+  framework-compatibility:
+    name: Reviewed framework compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.13.0'
+          cache: pnpm
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Restore reviewed framework snapshots
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/framework-snapshot-cache
+          key: framework-snapshots-v1-${{ hashFiles('scripts/framework-compatibility/projects.json') }}
+
+      - name: Build the PR package
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run build
+
+      - name: Replay all reviewed framework snapshots
+        run: |
+          node scripts/framework-compatibility/run.mjs pinned \
+            --cache "$RUNNER_TEMP/framework-snapshot-cache" \
+            --output "$RUNNER_TEMP/framework-pinned-evidence"
+
+      - name: Upload framework compatibility evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: framework-pinned-evidence
+          path: ${{ runner.temp }}/framework-pinned-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  # Single stable check for branch protection: green when the verify matrix, package smoke
+  # and reviewed framework compatibility jobs all succeed.
   ci:
     name: CI
-    needs: [verify, package-smoke]
+    needs: [verify, package-smoke, framework-compatibility]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -154,6 +203,7 @@ jobs:
         env:
           VERIFY_RESULT: ${{ needs.verify.result }}
           PACKAGE_SMOKE_RESULT: ${{ needs.package-smoke.result }}
+          FRAMEWORK_COMPATIBILITY_RESULT: ${{ needs.framework-compatibility.result }}
         run: |
           if [ "$VERIFY_RESULT" != "success" ]; then
             echo "::error::verify matrix did not succeed (result: $VERIFY_RESULT)"
@@ -165,4 +215,9 @@ jobs:
             exit 1
           fi
 
-          echo "All verify jobs and the package smoke test succeeded."
+          if [ "$FRAMEWORK_COMPATIBILITY_RESULT" != "success" ]; then
+            echo "::error::framework compatibility did not succeed (result: $FRAMEWORK_COMPATIBILITY_RESULT)"
+            exit 1
+          fi
+
+          echo "The verify matrix, package smoke and framework compatibility checks succeeded."

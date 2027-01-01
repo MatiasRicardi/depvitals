@@ -1,0 +1,578 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Check = {
+  id: string;
+  package: string;
+  status: string;
+  witness: { file: string; contains: string };
+  evidence?: Record<string, unknown>;
+  forbidEvidence?: Record<string, unknown>;
+};
+type CatalogProject = {
+  id: string;
+  repository: string;
+  framework: string;
+  coverage: string;
+  root: string;
+  commit: string;
+  archiveSha256: string;
+  reportSha256: string;
+  modes: string[];
+  checks: Check[];
+  diagnostics: Diagnostics;
+  lockfiles: { path: string; sha256: string }[];
+};
+type Diagnostics = {
+  sourceFilesScanned: number;
+  nestedPackageSourceFiles: number;
+  notices: unknown[];
+};
+type FindingNames = {
+  unusedDependencies: string[];
+  unusedDevDependencies: string[];
+  missingDependencies: string[];
+};
+type Report = {
+  tool: { version: string };
+  project: { root: string };
+  packages: { name: string; status: string; evidence: Record<string, unknown>[] }[];
+  diagnostics: Diagnostics;
+  findings: FindingNames;
+  scope: { ignorePaths: string[]; excludedDirectories: string[] };
+};
+type Snapshot = {
+  commit: string;
+  state: string;
+  report?: Report;
+  timingsMs: number[];
+  declared: Record<string, boolean>;
+  witnesses: Record<
+    string,
+    {
+      present: boolean;
+      files: { file: string; present: boolean; sha256: string }[];
+    }
+  >;
+};
+type Failure = { check: string };
+type Alert = { category: string; check: string };
+type AlertRow = Alert & { project: string; reviewed: string; upstream: string | null };
+type AlertGroup = {
+  project: CatalogProject;
+  category: string;
+  upstream: string | null;
+  checks: Set<string>;
+};
+type IssueBody = { title: string; body: string; state?: string };
+type Issue = IssueBody & { number: number; user: { login: string } };
+
+const tooling = new URL('../../scripts/framework-compatibility/', import.meta.url);
+const { validateCatalog } = (await import(new URL('catalog.mjs', tooling).href)) as {
+  validateCatalog: (data: unknown) => CatalogProject[];
+};
+const { compareUpstream, pinnedFailures, reviewedReportDigest } = (await import(
+  new URL('triage.mjs', tooling).href
+)) as {
+  reviewedReportDigest: (report: Report) => string;
+  pinnedFailures: (project: CatalogProject, snapshot: Snapshot) => Failure[];
+  compareUpstream: (
+    project: CatalogProject,
+    pin: Snapshot,
+    upstream: Snapshot,
+    failures: Failure[],
+  ) => {
+    alerts: Alert[];
+    changes: { kind: string; check: string }[];
+    addedFindings?: FindingNames;
+  };
+};
+const { groupAlerts, publishAlerts } = (await import(new URL('report.mjs', tooling).href)) as {
+  groupAlerts: (payload: unknown, projects: CatalogProject[]) => AlertGroup[];
+  publishAlerts: (
+    groups: AlertGroup[],
+    options: {
+      repository: string;
+      runId: string;
+      dryRun: boolean;
+      api: {
+        list: () => Promise<Issue[]>;
+        create: (body: IssueBody) => Promise<void>;
+        update: (number: number, body: IssueBody) => Promise<void>;
+      };
+    },
+  ) => Promise<{ action: string; project: string; category: string }[]>;
+};
+const { obtainSnapshot, resolveHead } = (await import(new URL('snapshot.mjs', tooling).href)) as {
+  obtainSnapshot: (options: {
+    project: CatalogProject;
+    commit: string;
+    cache: string;
+    directory: string;
+    offline?: boolean;
+    fetcher?: typeof fetch;
+  }) => Promise<{ tree: string; digest: string }>;
+  resolveHead: (repository: string, fetcher: typeof fetch) => Promise<string>;
+};
+type Installation = {
+  consumer: string;
+  cli: string;
+  version: string;
+  verifier: string;
+  env: object;
+};
+const { installConsumer, scan } = (await import(new URL('scan.mjs', tooling).href)) as {
+  installConsumer: (workspace: string) => Installation;
+  scan: (
+    installation: Installation,
+    root: string,
+    scratch: string,
+  ) => {
+    report?: Report;
+    channels: { status: number; stderrBytes: number };
+    error?: string;
+    detail?: string;
+  };
+};
+
+const positive: Check = {
+  id: 'reviewed-use',
+  package: 'reviewed-dep',
+  status: 'used',
+  witness: { file: 'index.js', contains: "import 'reviewed-dep'" },
+  evidence: { kind: 'source', file: 'index.js', specifier: 'reviewed-dep' },
+};
+const negative: Check = {
+  id: 'reviewed-unused',
+  package: 'unused-dep',
+  status: 'unused',
+  witness: { file: 'package.json', contains: '"unused-dep":' },
+};
+const diagnostics: Diagnostics = {
+  sourceFilesScanned: 1,
+  nestedPackageSourceFiles: 0,
+  notices: [],
+};
+const report: Report = {
+  tool: { version: '1.0.0' },
+  project: { root: '/local/snapshot' },
+  packages: [
+    { name: positive.package, status: positive.status, evidence: [positive.evidence ?? {}] },
+    { name: negative.package, status: negative.status, evidence: [] },
+  ],
+  scope: { ignorePaths: [], excludedDirectories: [] },
+  diagnostics,
+  findings: {
+    unusedDependencies: ['unused-dep'],
+    unusedDevDependencies: [],
+    missingDependencies: [],
+  },
+};
+const digest = (value: Buffer): string => createHash('sha256').update(value).digest('hex');
+const catalog: CatalogProject[] = [
+  ['react-vite', 'split-typescript'],
+  ['react-vite', 'alternate-jsx'],
+  ['next', 'app-router'],
+  ['next', 'pages-router'],
+  ['angular', 'standalone'],
+  ['angular', 'ngmodule'],
+  ['vue', 'auto-import'],
+  ['vue', 'sfc-typescript'],
+].map(([framework = '', coverage = ''], index) => ({
+  id: 'project-' + String(index),
+  repository: 'example/app-' + String(index),
+  framework,
+  coverage,
+  root: '.',
+  commit: String(index).repeat(40),
+  archiveSha256: String(index).repeat(64),
+  reportSha256: reviewedReportDigest(report),
+  lockfiles: [{ path: 'package-lock.json', sha256: 'a'.repeat(64) }],
+  modes: ['off'],
+  checks: [positive, negative],
+  diagnostics,
+}));
+const firstProject = catalog[0];
+if (!firstProject) {
+  throw new Error('Fixture project is missing.');
+}
+const project: CatalogProject = firstProject;
+const sourceWitness = {
+  present: true,
+  files: [{ file: 'index.js', present: true, sha256: 'a'.repeat(64) }],
+};
+const manifestWitness = {
+  present: true,
+  files: [{ file: 'package.json', present: true, sha256: 'b'.repeat(64) }],
+};
+const pinned: Snapshot = {
+  commit: project.commit,
+  state: 'complete',
+  report,
+  timingsMs: [100, 120, 110],
+  declared: { 'reviewed-dep': true, 'unused-dep': true },
+  witnesses: { 'reviewed-use': sourceWitness, 'reviewed-unused': manifestWitness },
+};
+const latest = 'a'.repeat(40);
+
+describe('reviewed project coverage and report gate', () => {
+  it('requires eight unique pinned repositories, complete pairs and positive and negative controls', () => {
+    expect(validateCatalog({ projects: catalog })).toHaveLength(8);
+    expect(() => validateCatalog({ projects: catalog.slice(0, 7) })).toThrow('eight reviewed');
+    const clone = structuredClone(catalog);
+    const second = clone[1];
+    if (!second) {
+      throw new Error('Fixture project is missing.');
+    }
+    clone[1] = { ...second, repository: project.repository.toUpperCase() };
+    expect(() => validateCatalog({ projects: clone })).toThrow('identities must be unique');
+    clone[1] = { ...second, coverage: project.coverage };
+    expect(() => validateCatalog({ projects: clone })).toThrow('framework pair');
+    clone[1] = { ...second, checks: [positive] };
+    expect(() => validateCatalog({ projects: clone })).toThrow('Invalid reviewed project');
+  });
+
+  it('detects changes beyond sampled evidence and diagnostics while ignoring path and version', () => {
+    expect(pinnedFailures(project, pinned)).toEqual([]);
+    const altered = structuredClone(report);
+    altered.tool.version = '1.1.0';
+    altered.project.root = '/other/temporary/path';
+    expect(pinnedFailures(project, { ...pinned, report: altered })).toEqual([]);
+    altered.findings.missingDependencies.push('unreviewed-change');
+    expect(pinnedFailures(project, { ...pinned, report: altered })).toContainEqual({
+      check: 'complete-report',
+    });
+  });
+
+  it('forbids framework credit at a specific origin for any command selector', () => {
+    const check = {
+      ...negative,
+      forbidEvidence: { kind: 'framework', rule: 'next.runtime', origin: { file: 'index.js' } },
+    };
+    const reviewed = { ...project, checks: [positive, check] };
+    expect(validateCatalog({ projects: [reviewed, ...catalog.slice(1)] })).toHaveLength(8);
+
+    const seeded = structuredClone(report);
+    const pkg = seeded.packages.find(({ name }) => name === negative.package);
+    if (!pkg) {
+      throw new Error('Fixture package is missing.');
+    }
+    pkg.evidence = [{ ...check.forbidEvidence, selector: 'next dev' }];
+    const failure = pinnedFailures(reviewed, { ...pinned, report: seeded }).find(
+      ({ check }) => check === 'reviewed-unused',
+    );
+    expect(failure).toMatchObject({ forbiddenEvidence: true });
+  });
+
+  it('blocks loss of reviewed evidence and missing witnesses at the pin', () => {
+    const seeded = structuredClone(report);
+    const pkg = seeded.packages.find(({ name }) => name === positive.package);
+    if (!pkg) throw new Error('Fixture package is missing.');
+    pkg.evidence = [];
+    expect(
+      pinnedFailures(project, { ...pinned, report: seeded }).map(({ check }) => check),
+    ).toEqual(['reviewed-use', 'complete-report']);
+    const witnesses = { ...pinned.witnesses, 'reviewed-use': { ...sourceWitness, present: false } };
+    expect(pinnedFailures(project, { ...pinned, witnesses }).map(({ check }) => check)).toEqual([
+      'reviewed-use',
+    ]);
+  });
+});
+
+describe('upstream comparison and reporting', () => {
+  it('records new findings without alerting and distinguishes absent or removed proof', () => {
+    const legitimate = structuredClone(report);
+    legitimate.findings.missingDependencies.push('new-upstream-dependency');
+    const upstream = { ...pinned, commit: latest, report: legitimate };
+    expect(compareUpstream(project, pinned, upstream, [])).toMatchObject({
+      alerts: [],
+      addedFindings: { missingDependencies: ['new-upstream-dependency'] },
+    });
+
+    const pkg = legitimate.packages.find(({ name }) => name === positive.package);
+    if (!pkg) throw new Error('Fixture package is missing.');
+    pkg.status = 'unused';
+    pkg.evidence = [];
+    expect(compareUpstream(project, pinned, upstream, []).alerts).toEqual([
+      { category: 'false-positive', check: 'reviewed-use' },
+    ]);
+    const changed = {
+      ...upstream,
+      witnesses: { ...pinned.witnesses, 'reviewed-use': { ...sourceWitness, present: false } },
+    };
+    expect(compareUpstream(project, pinned, changed, [])).toMatchObject({
+      alerts: [],
+      changes: [{ kind: 'upstream-input-changed', check: 'reviewed-use' }],
+    });
+    const commentedWitness = {
+      present: true,
+      files: [{ file: 'index.js', present: true, sha256: 'c'.repeat(64) }],
+    };
+    expect(
+      compareUpstream(
+        project,
+        pinned,
+        {
+          ...upstream,
+          witnesses: { ...pinned.witnesses, 'reviewed-use': commentedWitness },
+        },
+        [],
+      ),
+    ).toMatchObject({
+      alerts: [],
+      changes: [{ kind: 'upstream-input-changed', check: 'reviewed-use' }],
+    });
+    const unfinished: Snapshot = { ...upstream };
+    delete unfinished.report;
+    expect(compareUpstream(project, pinned, { ...unfinished, state: 'missing-input' }, [])).toEqual(
+      {
+        alerts: [],
+        changes: [{ kind: 'upstream-change', check: 'upstream' }],
+      },
+    );
+    expect(compareUpstream(project, pinned, { ...unfinished, state: 'incomplete' }, [])).toEqual({
+      alerts: [],
+      changes: [{ kind: 'incomplete', check: 'upstream' }],
+    });
+  });
+
+  it('alerts only on repeatable timing regressions beyond source growth', () => {
+    const upstream = { ...pinned, commit: latest, timingsMs: [720, 680, 740] };
+    expect(compareUpstream(project, pinned, upstream, []).alerts).toContainEqual({
+      category: 'performance',
+      check: 'repeated-scan',
+    });
+    expect(
+      compareUpstream(project, pinned, { ...upstream, timingsMs: [710, 190, 730] }, []).alerts,
+    ).toEqual([]);
+    const grown = structuredClone(report);
+    grown.diagnostics.sourceFilesScanned = 8;
+    expect(compareUpstream(project, pinned, { ...upstream, report: grown }, []).alerts).toEqual([]);
+  });
+
+  it('resolves one exact upstream commit and classifies unavailable repositories', async () => {
+    const resolve = vi.fn<typeof fetch>().mockResolvedValue(new Response(latest));
+    await expect(resolveHead(project.repository, resolve)).resolves.toBe(latest);
+    expect(resolve).toHaveBeenCalledWith(
+      'https://api.github.com/repos/example/app-0/commits/HEAD',
+      expect.objectContaining({ redirect: 'error' }),
+    );
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const unavailable = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 404 }));
+    await expect(resolveHead(project.repository, unavailable)).rejects.toThrow(
+      'commit unavailable',
+    );
+  });
+
+  it('dry-runs, deduplicates repeated failures, and rejects references outside the allowlist', async () => {
+    const alert: AlertRow = {
+      project: project.id,
+      reviewed: project.commit,
+      upstream: latest,
+      category: 'false-positive',
+      check: 'reviewed-use',
+    };
+    const groups = groupAlerts([alert, alert], catalog);
+    expect(groups).toHaveLength(1);
+    const existing: Issue[] = [];
+    const api = {
+      list: vi.fn().mockImplementation(() => Promise.resolve(existing)),
+      create: vi.fn().mockImplementation((issue: IssueBody) => {
+        existing.push({
+          ...issue,
+          state: 'open',
+          number: 5,
+          user: { login: 'github-actions[bot]' },
+        });
+        return Promise.resolve();
+      }),
+      update: vi
+        .fn<(number: number, issue: IssueBody) => Promise<void>>()
+        .mockResolvedValue(undefined),
+    };
+    const options = { api, repository: 'example/depvitals', runId: '123', dryRun: true };
+    await expect(publishAlerts(groups, options)).resolves.toMatchObject([{ action: 'create' }]);
+    expect(api.create).not.toHaveBeenCalled();
+    await expect(publishAlerts(groups, { ...options, dryRun: false })).resolves.toMatchObject([
+      { action: 'create' },
+    ]);
+    await expect(publishAlerts(groups, { ...options, dryRun: false })).resolves.toMatchObject([
+      { action: 'unchanged' },
+    ]);
+    await expect(
+      publishAlerts(groups, { ...options, dryRun: false, runId: '124' }),
+    ).resolves.toMatchObject([{ action: 'update' }]);
+    expect(api.create).toHaveBeenCalledTimes(1);
+    expect(api.update).toHaveBeenCalledOnce();
+    const [number, update] = api.update.mock.calls[0] ?? [];
+    expect(number).toBe(5);
+    expect(update?.body).toContain('/actions/runs/124');
+    expect(() => groupAlerts([{ ...alert, project: 'foreign' }], catalog)).toThrow('allowlist');
+    expect(() => groupAlerts([{ ...alert, check: '@everyone' }], catalog)).toThrow('allowlist');
+    expect(() => groupAlerts([{ ...alert, category: 'arbitrary' }], catalog)).toThrow('allowlist');
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('framework execution and archive controls', () => {
+  let scratch: string;
+  beforeEach(() => {
+    scratch = mkdtempSync(join(tmpdir(), 'framework-control-'));
+  });
+  afterEach(() => {
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  function makeArchive(
+    name: string,
+    kind: 'REGTYPE' | 'SYMTYPE' | 'FIFOTYPE' | 'LNKTYPE' = 'REGTYPE',
+  ): Buffer {
+    const filename = join(scratch, 'fixture.tar.gz');
+    const result = spawnSync('python3', [
+      '-I',
+      '-c',
+      [
+        'import io, sys, tarfile',
+        'with tarfile.open(sys.argv[1], "w:gz") as archive:',
+        '    directory = tarfile.TarInfo("repo/")',
+        '    directory.type = tarfile.DIRTYPE',
+        '    archive.addfile(directory)',
+        '    member = tarfile.TarInfo(sys.argv[2])',
+        '    member.type = getattr(tarfile, sys.argv[3])',
+        '    if member.isfile():',
+        '        member.size = 4',
+        '        archive.addfile(member, io.BytesIO(b"test"))',
+        '    else:',
+        '        member.linkname = "../target"',
+        '        archive.addfile(member)',
+      ].join('\n'),
+      filename,
+      name,
+      kind,
+    ]);
+    expect(result.status).toBe(0);
+    return readFileSync(filename);
+  }
+
+  it('bounds and hashes snapshots and extracts only regular files and directories', async () => {
+    const cache = join(scratch, 'cache');
+    mkdirSync(cache);
+    const good = makeArchive('repo/index.js');
+    const reviewed = { ...project, archiveSha256: digest(good) };
+    const provider = vi.fn<typeof fetch>().mockResolvedValue(new Response(new Uint8Array(good)));
+    const obtain = (
+      name: string,
+      entry: CatalogProject,
+      offline = true,
+    ): Promise<{ tree: string; digest: string }> => {
+      const directory = join(scratch, name);
+      mkdirSync(directory);
+      return obtainSnapshot({
+        project: entry,
+        commit: project.commit,
+        cache,
+        directory,
+        offline,
+        fetcher: provider,
+      });
+    };
+    await expect(obtain('unavailable', reviewed)).rejects.toThrow('absent from the offline cache');
+    const result = await obtain('download', reviewed, false);
+    expect(readFileSync(join(result.tree, 'index.js'), 'utf8')).toBe('test');
+    await expect(obtain('cached', reviewed)).resolves.toMatchObject({
+      digest: reviewed.archiveSha256,
+    });
+    expect(provider).toHaveBeenCalledTimes(1);
+    writeFileSync(join(cache, reviewed.archiveSha256 + '.tar.gz'), 'corrupted');
+    await expect(obtain('corrupt', reviewed)).rejects.toThrow('reviewed SHA-256');
+
+    const traversal = makeArchive('repo/../../escape.js');
+    const bad = { ...project, archiveSha256: digest(traversal) };
+    writeFileSync(join(cache, bad.archiveSha256 + '.tar.gz'), traversal);
+    await expect(obtain('traversal', bad)).rejects.toThrow('extraction rejected');
+    expect(existsSync(join(scratch, 'escape.js'))).toBe(false);
+
+    const symlink = makeArchive('repo/link', 'SYMTYPE');
+    const linked = { ...project, archiveSha256: digest(symlink) };
+    writeFileSync(join(cache, linked.archiveSha256 + '.tar.gz'), symlink);
+    const unpacked = await obtain('symlink', linked);
+    const marker = join(unpacked.tree, 'link');
+    expect(lstatSync(marker).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(marker)).toBe(join(scratch, 'symlink', 'unavailable-link-target'));
+    expect(existsSync(marker)).toBe(false);
+
+    const hardlink = makeArchive('repo/hardlink', 'LNKTYPE');
+    const hardlinked = { ...project, archiveSha256: digest(hardlink) };
+    writeFileSync(join(cache, hardlinked.archiveSha256 + '.tar.gz'), hardlink);
+    await expect(obtain('hardlink', hardlinked)).rejects.toThrow('extraction rejected');
+
+    const fifo = makeArchive('repo/pipe', 'FIFOTYPE');
+    const special = { ...project, archiveSha256: digest(fifo) };
+    writeFileSync(join(cache, special.archiveSha256 + '.tar.gz'), fifo);
+    await expect(obtain('special', special)).rejects.toThrow('extraction rejected');
+
+    provider.mockResolvedValueOnce(
+      new Response('large', {
+        headers: { 'content-length': String(256 * 1024 * 1024 + 1) },
+      }),
+    );
+    const large = { ...project, archiveSha256: digest(Buffer.from('large')) };
+    await expect(obtain('large', large, false)).rejects.toThrow('download unavailable or exceeded');
+  });
+
+  it('accepts findings from an isolated installed consumer without evaluating target scripts or config', () => {
+    const target = join(scratch, 'target');
+    mkdirSync(target);
+    const source = "import 'reviewed-dep';\n";
+    const manifest = JSON.stringify({
+      name: 'framework-smoke',
+      dependencies: { 'reviewed-dep': '1.0.0', 'unused-dep': '1.0.0' },
+      scripts: { preinstall: 'node -e "throw new Error(\'project script never runs\')"' },
+    });
+    const config = "throw new Error('target config never runs');\n";
+    writeFileSync(join(target, 'package.json'), manifest);
+    writeFileSync(join(target, 'index.js'), source);
+    writeFileSync(join(target, 'vite.config.js'), config);
+    const installation = installConsumer(scratch);
+    const observed = scan(installation, target, scratch);
+    expect(observed).toMatchObject({
+      channels: { status: 1, stderrBytes: 0 },
+      report: {
+        findings: { unusedDependencies: ['unused-dep'], missingDependencies: [] },
+      },
+    });
+    expect(observed.report?.packages.find(({ name }) => name === 'reviewed-dep')?.status).toBe(
+      'used',
+    );
+    expect(readFileSync(join(target, 'package.json'), 'utf8')).toBe(manifest);
+    expect(readFileSync(join(target, 'index.js'), 'utf8')).toBe(source);
+    expect(readFileSync(join(target, 'vite.config.js'), 'utf8')).toBe(config);
+    expect(existsSync(join(target, 'node_modules'))).toBe(false);
+
+    const failingCli = join(scratch, 'failing-cli.mjs');
+    writeFileSync(failingCli, 'process.stderr.write("x".repeat(9000)); process.exitCode = 1;');
+    const failed = scan({ ...installation, cli: failingCli }, target, scratch);
+    expect(failed.channels).toMatchObject({ status: 1, stderrBytes: 9000 });
+    expect(failed.detail).toHaveLength(8192);
+
+    const faultyVerifier = join(scratch, 'faulty-verifier.mjs');
+    writeFileSync(faultyVerifier, 'console.error("verifier failure"); process.exitCode = 2;');
+    const invalid = scan({ ...installation, verifier: faultyVerifier }, target, scratch);
+    expect(invalid.detail?.trim()).toBe('verifier failure');
+  }, 20_000);
+});

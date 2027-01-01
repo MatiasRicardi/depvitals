@@ -28,8 +28,37 @@ describe('CI action integrity', () => {
       ?.split('      - name:')[0];
     expect(npxStep).toContain('run: node scripts/verify-published-npx.mjs');
     expect(npxStep).not.toMatch(/^\s*(?:if|continue-on-error):/m);
-    expect(workflow).toContain('needs: [verify, package-smoke]');
+    expect(workflow).toContain('needs: [verify, package-smoke, framework-compatibility]');
     expect(workflow).toContain('name: CI');
+  });
+
+  it('keeps the upstream monitor outside CI and issue permission in the trusted reporting job', () => {
+    const pinned = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const upstream = readFileSync(
+      new URL('../../.github/workflows/framework-upstream.yml', import.meta.url),
+      'utf8',
+    );
+    expect(pinned).toContain('run.mjs pinned');
+    expect(pinned).toContain('needs.framework-compatibility.result');
+    expect(pinned).not.toContain('issues: write');
+    expect(pinned).not.toContain('pull_request_target');
+    expect(upstream).toContain('schedule:');
+    expect(upstream).toContain('workflow_dispatch:');
+    expect(upstream).not.toContain('pull_request');
+    const [scan, report] = upstream.split('  report:');
+    expect(scan).toContain('run.mjs upstream');
+    expect(scan).not.toMatch(/issues: write|github.token|secrets\./);
+    expect(report).toContain('needs: scan');
+    expect(report).toContain('issues: write');
+    for (const job of [scan, report]) {
+      expect(job).toContain(
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+      );
+      expect(job).toContain('ref: ${{ github.sha }}');
+    }
+    for (const match of upstream.matchAll(/^\s*uses:\s*(\S+)/gm)) {
+      expect(match[1]).toMatch(/^[\w.-]+\/[\w./-]+@[a-f0-9]{40}$/);
+    }
   });
 
   it('covers Node.js 22, 24 and 26 on each platform and the exact minimum on Linux', () => {
