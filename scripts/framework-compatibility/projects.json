@@ -1,0 +1,769 @@
+{
+  "projects": [
+    {
+      "id": "docmost",
+      "framework": "react-vite",
+      "coverage": "split-typescript",
+      "repository": "docmost/docmost",
+      "root": "apps/client",
+      "commit": "e74ecb26048dd243a8b4ccb2e9a3120dd2915c9a",
+      "archiveSha256": "764170718c0b83dc19ebe1c2957db4f06b0b4fed4b567abf9e50c780738bcc25",
+      "lockfiles": [
+        {
+          "path": "pnpm-lock.yaml",
+          "sha256": "461eb6ed80fc476f77a28014129feabda3be58d8ae20d6658f2742c32c17c9ac"
+        }
+      ],
+      "frameworkVersions": {
+        "react": "18.3.1",
+        "react-dom": "18.3.1",
+        "vite": "6.3.5",
+        "@vitejs/plugin-react": "4.4.1",
+        "typescript": "5.7.2"
+      },
+      "rationale": "Collaborative wiki and documentation application with separate TypeScript app and Node configs in a pnpm workspace.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "renderer-react-dom",
+          "package": "react-dom",
+          "status": "used",
+          "witness": {
+            "file": "src/main.tsx",
+            "contains": "import ReactDOM from \"react-dom/client\";"
+          },
+          "witnesses": [
+            {
+              "file": "package.json",
+              "contains": "\"react-dom\": \"^18.3.1\""
+            },
+            {
+              "file": "tsconfig.json",
+              "contains": "\"path\": \"./tsconfig.node.json\""
+            },
+            {
+              "file": "tsconfig.node.json",
+              "contains": "\"composite\": true"
+            },
+            {
+              "file": "vite.config.ts",
+              "contains": "plugins: [react()]"
+            }
+          ],
+          "evidence": {
+            "kind": "source",
+            "file": "src/main.tsx",
+            "reference": "import",
+            "specifier": "react-dom/client",
+            "position": {
+              "offset": 140,
+              "line": 4,
+              "column": 22
+            }
+          }
+        },
+        {
+          "id": "automatic-jsx-runtime",
+          "package": "react",
+          "status": "used",
+          "witness": {
+            "file": "src/App.tsx",
+            "contains": "    <>\n      <Routes>"
+          },
+          "witnesses": [
+            {
+              "file": "tsconfig.json",
+              "contains": "\"jsx\": \"react-jsx\""
+            }
+          ],
+          "evidence": {
+            "kind": "framework",
+            "rule": "react.jsx",
+            "selector": "react/jsx-runtime",
+            "origin": {
+              "file": "src/App.tsx",
+              "selector": "<",
+              "position": {
+                "offset": 2342,
+                "line": 45,
+                "column": 5
+              }
+            },
+            "provider": {
+              "file": "tsconfig.json",
+              "pointer": "/compilerOptions/jsx",
+              "value": "react-jsx"
+            }
+          }
+        },
+        {
+          "id": "config-factory-is-not-a-provider",
+          "package": "react",
+          "status": "used",
+          "witness": {
+            "file": "vite.config.ts",
+            "contains": "defineConfig(({ mode }) => {"
+          },
+          "forbidEvidence": {
+            "kind": "framework",
+            "rule": "react.jsx",
+            "selector": "react/jsx-runtime",
+            "provider": {
+              "file": "vite.config.ts"
+            }
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 374,
+        "nestedPackageSourceFiles": 0,
+        "notices": [
+          {
+            "kind": "framework-input-skipped",
+            "file": "vite.config.ts",
+            "reason": "unsupported"
+          }
+        ]
+      },
+      "reportSha256": "d16e4c5fff9fe9cd69b5e2a4cfa5a1a47f8890a1f8c7d57c581f831f4b552b1b"
+    },
+    {
+      "id": "pot",
+      "framework": "react-vite",
+      "coverage": "alternate-jsx",
+      "repository": "pot-app/pot-desktop",
+      "root": ".",
+      "commit": "594d32ede96acd106b0256deaa8bb440ffcdff40",
+      "archiveSha256": "524af5a60c452809a03ff6d66292586d972d5d73ba22e27a9f3ce3fe42205e33",
+      "lockfiles": [
+        {
+          "path": "pnpm-lock.yaml",
+          "sha256": "b77e9f1049b594e1d5e742380906a0dcae115a5fc29c562b51721e9c763fca2e"
+        }
+      ],
+      "frameworkVersions": {
+        "react": "18.3.1",
+        "react-dom": "18.3.1",
+        "vite": "5.4.10",
+        "@vitejs/plugin-react": "4.3.3",
+        "typescript": "5.6.3"
+      },
+      "rationale": "Tauri desktop translator and OCR application with a Vite React JavaScript and JSX renderer behind an async Vite configuration factory.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "jsx-react-dom",
+          "package": "react-dom",
+          "status": "used",
+          "witness": {
+            "file": "src/main.jsx",
+            "contains": "import ReactDOM from 'react-dom/client';"
+          },
+          "witnesses": [
+            {
+              "file": "vite.config.js",
+              "contains": "plugins: [react()]"
+            }
+          ],
+          "evidence": {
+            "kind": "source",
+            "file": "src/main.jsx",
+            "reference": "import",
+            "specifier": "react-dom/client",
+            "position": {
+              "offset": 192,
+              "line": 4,
+              "column": 22
+            }
+          }
+        },
+        {
+          "id": "themes-library-is-not-next",
+          "package": "next",
+          "status": "absent",
+          "witness": {
+            "file": "src/main.jsx",
+            "contains": "from 'next-themes'"
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 189,
+        "nestedPackageSourceFiles": 0,
+        "notices": [
+          {
+            "kind": "framework-input-skipped",
+            "file": "vite.config.js",
+            "reason": "unsupported"
+          }
+        ]
+      },
+      "reportSha256": "33ba933e9b1dbb4bf811c385e4430d9e565e321b516cf49ae76d8594d0d76c57"
+    },
+    {
+      "id": "umami",
+      "framework": "next",
+      "coverage": "app-router",
+      "repository": "umami-software/umami",
+      "root": ".",
+      "commit": "c78ff36db0c82e13c86e5073020472c6546313a3",
+      "archiveSha256": "881f21c274ebfa7ec3b9fe1c94bebf29ecb64b87a1431d9e15d3a4f3e75e5fc3",
+      "lockfiles": [
+        {
+          "path": "pnpm-lock.yaml",
+          "sha256": "d8b832a7c25de36c6fc4f2f2b29e98e2850dbedc1355baaaa1ee235c5b3b108b"
+        }
+      ],
+      "frameworkVersions": {
+        "next": "16.2.4",
+        "react": "19.2.5",
+        "react-dom": "19.2.5",
+        "typescript": "5.9.3"
+      },
+      "rationale": "Privacy-focused analytics application using the source App Router and API route handlers. This tagged revision scans successfully with both analyzers.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "app-router-navigation",
+          "package": "next",
+          "status": "used",
+          "witness": {
+            "file": "src/app/page.tsx",
+            "contains": "import { useRouter } from 'next/navigation';"
+          },
+          "witnesses": [
+            {
+              "file": "src/app/page.tsx",
+              "contains": "export default function RootPage()"
+            },
+            {
+              "file": "package.json",
+              "contains": "\"start\": \"next start\""
+            }
+          ],
+          "evidence": {
+            "kind": "source",
+            "file": "src/app/page.tsx",
+            "reference": "import",
+            "specifier": "next/navigation",
+            "position": {
+              "offset": 40,
+              "line": 2,
+              "column": 27
+            }
+          }
+        },
+        {
+          "id": "app-router-tsx",
+          "package": "react",
+          "status": "used",
+          "witness": {
+            "file": "src/app/(main)/App.tsx",
+            "contains": "return <Loading placement=\"absolute\" />;"
+          },
+          "witnesses": [
+            {
+              "file": "tsconfig.json",
+              "contains": "\"jsx\": \"react-jsx\""
+            }
+          ],
+          "evidence": {
+            "kind": "framework",
+            "rule": "react.jsx",
+            "selector": "react/jsx-runtime",
+            "origin": {
+              "file": "src/app/(main)/App.tsx",
+              "selector": "<",
+              "position": {
+                "offset": 1170,
+                "line": 35,
+                "column": 12
+              }
+            },
+            "provider": {
+              "file": "tsconfig.json",
+              "pointer": "/compilerOptions/jsx",
+              "value": "react-jsx"
+            }
+          }
+        },
+        {
+          "id": "handler-is-not-ui",
+          "package": "react-dom",
+          "status": "unused",
+          "witness": {
+            "file": "src/app/(collect)/p/[slug]/route.ts",
+            "contains": "export async function GET("
+          },
+          "witnesses": [
+            {
+              "file": "package.json",
+              "contains": "\"react-dom\": \"^19.2.5\""
+            },
+            {
+              "file": "next.config.ts",
+              "contains": "const basePath = process.env.BASE_PATH || '';"
+            }
+          ],
+          "forbidEvidence": {
+            "kind": "framework",
+            "rule": "next.runtime",
+            "origin": {
+              "file": "src/app/(collect)/p/[slug]/route.ts"
+            }
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 834,
+        "nestedPackageSourceFiles": 0,
+        "notices": [
+          {
+            "kind": "framework-input-skipped",
+            "file": "next.config.ts",
+            "reason": "invalid"
+          }
+        ]
+      },
+      "reportSha256": "e048283c6e9b3ec0660c0a549211f6f2ae11982fc826d0b21b1532d3035221ef"
+    },
+    {
+      "id": "linkwarden",
+      "framework": "next",
+      "coverage": "pages-router",
+      "repository": "linkwarden/linkwarden",
+      "root": "apps/web",
+      "commit": "3bfe4e55aeacdfdc07f1c1a39ec441d7f86c6493",
+      "archiveSha256": "2cec96fab0c50946aaf19f32531e12fe46ed28f0e26df6881e2d4dee702703ce",
+      "lockfiles": [
+        {
+          "path": "yarn.lock",
+          "sha256": "fdb0900d64b0b34a68c2b9a02bec2f38bf1c4d4946d48bae39a36d19c73c085d"
+        }
+      ],
+      "frameworkVersions": {
+        "next": "15.5.29",
+        "react": "19.2.3",
+        "react-dom": "19.2.3",
+        "typescript": "5.8.3"
+      },
+      "rationale": "Collaborative bookmarking application with a Pages Router inside a Yarn workspace, checked through its own web manifest.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "pages-router-navigation",
+          "package": "next",
+          "status": "used",
+          "witness": {
+            "file": "pages/index.tsx",
+            "contains": "import { useRouter } from \"next/router\";"
+          },
+          "witnesses": [
+            {
+              "file": "pages/index.tsx",
+              "contains": "export default function Index()"
+            },
+            {
+              "file": "package.json",
+              "contains": "\"dev\": \"next dev\""
+            }
+          ],
+          "evidence": {
+            "kind": "source",
+            "file": "pages/index.tsx",
+            "reference": "import",
+            "specifier": "next/router",
+            "position": {
+              "offset": 26,
+              "line": 1,
+              "column": 27
+            }
+          }
+        },
+        {
+          "id": "reserved-app-is-not-a-page",
+          "package": "react-dom",
+          "status": "used",
+          "witness": {
+            "file": "pages/_app.tsx",
+            "contains": "export default appWithTranslation(App);"
+          },
+          "forbidEvidence": {
+            "kind": "framework",
+            "rule": "next.runtime",
+            "origin": {
+              "file": "pages/_app.tsx"
+            }
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 477,
+        "nestedPackageSourceFiles": 0,
+        "notices": [
+          {
+            "kind": "framework-input-skipped",
+            "file": "next.config.js",
+            "reason": "unsupported"
+          }
+        ]
+      },
+      "reportSha256": "7bc5364d634cece140b41b5ebfaad5d1b5db4d201f14961e5745c1312ae85960"
+    },
+    {
+      "id": "super-productivity",
+      "framework": "angular",
+      "coverage": "standalone",
+      "repository": "super-productivity/super-productivity",
+      "root": ".",
+      "commit": "dfbf99bc8b264624ac5617a861e3a10bac90d92f",
+      "archiveSha256": "7696e8e4bc23e4a6abfdf821230d99f298e527d959d8f526858fa76765679868",
+      "lockfiles": [
+        {
+          "path": "package-lock.json",
+          "sha256": "4ce7e6843f1d84c27a1036016ccbd31fca99ab9c05604994d2e1fc96c95fe2ce"
+        }
+      ],
+      "frameworkVersions": {
+        "@angular/cli": "22.3.0",
+        "@angular/core": "22.3.2",
+        "@angular-devkit/build-angular": "22.3.0",
+        "@angular/compiler-cli": "22.3.2",
+        "typescript": "6.0.3"
+      },
+      "rationale": "Task planner and time tracker that bootstraps a standalone component and uses the Angular CLI application builder.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "application-builder",
+          "package": "@angular-devkit/build-angular",
+          "status": "used",
+          "witness": {
+            "file": "angular.json",
+            "contains": "\"builder\": \"@angular-devkit/build-angular:application\""
+          },
+          "witnesses": [
+            {
+              "file": "src/main.ts",
+              "contains": "bootstrapApplication(AppComponent"
+            }
+          ],
+          "evidence": {
+            "kind": "framework",
+            "rule": "angular.builder",
+            "selector": "@angular-devkit/build-angular:application",
+            "origin": {
+              "file": "angular.json",
+              "pointer": "/projects/sp2/architect/build/builder",
+              "value": "@angular-devkit/build-angular:application"
+            },
+            "provider": {
+              "file": "angular.json",
+              "pointer": "/projects/sp2/architect/build/builder",
+              "value": "@angular-devkit/build-angular:application"
+            }
+          }
+        },
+        {
+          "id": "extract-command-is-not-a-supported-builder",
+          "package": "@angular-devkit/build-angular",
+          "status": "used",
+          "witness": {
+            "file": "angular.json",
+            "contains": "\"builder\": \"@angular-devkit/build-angular:extract-i18n\""
+          },
+          "forbidEvidence": {
+            "kind": "framework",
+            "rule": "angular.builder",
+            "selector": "@angular-devkit/build-angular:extract-i18n"
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 4662,
+        "nestedPackageSourceFiles": 3625,
+        "notices": ["nested-package-inputs", "workspace-declared"]
+      },
+      "reportSha256": "91fdcd05135ce6f91cb6f964fe1d9cfc4d27b5428441c4df94d870778e5c92ec"
+    },
+    {
+      "id": "bitwarden",
+      "framework": "angular",
+      "coverage": "ngmodule",
+      "repository": "bitwarden/clients",
+      "root": ".",
+      "commit": "93b2b3e00e8e8753da2684426940f3c300388520",
+      "archiveSha256": "f9bee467e37e12f4544109d9c20dd5a333a2ae0cf0649abe38040b1d26ffc2c2",
+      "lockfiles": [
+        {
+          "path": "package-lock.json",
+          "sha256": "b398c68bc30b8fab1009d744e119374851b89d24788a92cf5ded8769101d5300"
+        }
+      ],
+      "frameworkVersions": {
+        "@angular/cli": "21.2.24",
+        "@angular/core": "21.2.20",
+        "@angular-devkit/build-angular": "21.2.24",
+        "@angular/compiler-cli": "21.2.20",
+        "typescript": "5.9.3"
+      },
+      "rationale": "Password manager client workspace with a web application bootstrapped through NgModule and Angular CLI browser targets under one manifest.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "web-ngmodule-bootstrap",
+          "package": "@angular/platform-browser",
+          "status": "used",
+          "witness": {
+            "file": "apps/web/src/main.ts",
+            "contains": "import { platformBrowser } from \"@angular/platform-browser\";"
+          },
+          "witnesses": [
+            {
+              "file": "apps/web/src/main.ts",
+              "contains": "platformBrowser().bootstrapModule(AppModule,"
+            },
+            {
+              "file": "apps/web/src/app/app.module.ts",
+              "contains": "@NgModule({"
+            },
+            {
+              "file": "angular.json",
+              "contains": "\"root\": \"apps/web\""
+            }
+          ],
+          "evidence": {
+            "kind": "source",
+            "file": "apps/web/src/main.ts",
+            "reference": "import",
+            "specifier": "@angular/platform-browser",
+            "position": {
+              "offset": 108,
+              "line": 2,
+              "column": 33
+            }
+          }
+        },
+        {
+          "id": "library-is-not-an-app-builder",
+          "package": "@angular-devkit/build-angular",
+          "status": "unused",
+          "witness": {
+            "file": "angular.json",
+            "contains": "\"builder\": \"@angular-devkit/build-angular:ng-packagr\""
+          },
+          "forbidEvidence": {
+            "kind": "framework",
+            "rule": "angular.builder",
+            "selector": "@angular-devkit/build-angular:ng-packagr"
+          }
+        },
+        {
+          "id": "web-polyfill-direct-import",
+          "package": "zone.js",
+          "status": "used",
+          "witness": {
+            "file": "apps/web/src/polyfills.ts",
+            "contains": "import \"zone.js\";"
+          },
+          "evidence": {
+            "kind": "source",
+            "file": "apps/web/src/polyfills.ts",
+            "reference": "import",
+            "specifier": "zone.js",
+            "position": {
+              "offset": 89,
+              "line": 3,
+              "column": 8
+            }
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 7995,
+        "nestedPackageSourceFiles": 6889,
+        "notices": [
+          "nested-package-inputs",
+          "workspace-declared",
+          {
+            "kind": "framework-input-skipped",
+            "file": "angular.json",
+            "reason": "unsafe"
+          },
+          {
+            "kind": "framework-input-skipped",
+            "file": "apps/web/tsconfig",
+            "reason": "unsafe"
+          }
+        ]
+      },
+      "reportSha256": "4b400f8bf6600cb54a32b0d37d9d2ecb392adaa65ef06154428c39b3b0dec020"
+    },
+    {
+      "id": "it-tools",
+      "framework": "vue",
+      "coverage": "auto-import",
+      "repository": "CorentinTh/it-tools",
+      "root": ".",
+      "commit": "d505845f918e946ec300af7b36efc107e2f66e9e",
+      "archiveSha256": "02fc371df3d79b189cfa752f2bd5a411dddac6a6fb92ad94a3c0ad9f7e44a91a",
+      "lockfiles": [
+        {
+          "path": "pnpm-lock.yaml",
+          "sha256": "89f7442384f5365ddc8f274d3968725366379375917f2a39e46ec688aad2e23e"
+        }
+      ],
+      "frameworkVersions": {
+        "vue": "3.3.4",
+        "vue-router": "4.1.6",
+        "vite": "4.4.9",
+        "@vitejs/plugin-vue": "4.3.2",
+        "unplugin-auto-import": "0.16.4",
+        "unplugin-vue-components": "0.25.0",
+        "typescript": "5.2.2"
+      },
+      "rationale": "Developer utilities application with Vite SFCs and checked-in type declarations that verify actual automatic ref imports. Its older auto-import plugin and extra options are outside the supported attribution subset.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "vue-bootstrap",
+          "package": "vue",
+          "status": "used",
+          "witness": {
+            "file": "src/main.ts",
+            "contains": "import { createApp } from 'vue';"
+          },
+          "evidence": {
+            "kind": "source",
+            "file": "src/main.ts",
+            "reference": "import",
+            "specifier": "vue",
+            "position": {
+              "offset": 26,
+              "line": 1,
+              "column": 27
+            }
+          }
+        },
+        {
+          "id": "older-auto-import-outside-supported-subset",
+          "package": "vue",
+          "status": "used",
+          "witness": {
+            "file": "src/ui/c-tooltip/c-tooltip.vue",
+            "contains": "const targetRef = ref();"
+          },
+          "witnesses": [
+            {
+              "file": "vite.config.ts",
+              "contains": "AutoImport({"
+            },
+            {
+              "file": "vite.config.ts",
+              "contains": "'vue',"
+            },
+            {
+              "file": "auto-imports.d.ts",
+              "contains": "const ref: typeof import('vue')['ref']"
+            }
+          ],
+          "forbidEvidence": {
+            "kind": "framework",
+            "rule": "vue.api",
+            "selector": "ref",
+            "origin": {
+              "file": "src/ui/c-tooltip/c-tooltip.vue"
+            }
+          }
+        },
+        {
+          "id": "tag-is-not-a-package",
+          "package": "n-config-provider",
+          "status": "absent",
+          "witness": {
+            "file": "src/App.vue",
+            "contains": "<n-config-provider :theme=\"theme\""
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 427,
+        "nestedPackageSourceFiles": 0,
+        "notices": [
+          {
+            "kind": "framework-input-skipped",
+            "file": "vite.config.ts",
+            "reason": "unsupported"
+          }
+        ]
+      },
+      "reportSha256": "6e6cc29d3ae704703a95ec34eb53bcf8d415d2ffcdc636d8453b294ee5eb45cd"
+    },
+    {
+      "id": "vuetorrent",
+      "framework": "vue",
+      "coverage": "sfc-typescript",
+      "repository": "VueTorrent/VueTorrent",
+      "root": ".",
+      "commit": "d8433818ac8641294c255378f3cb29421aa839e3",
+      "archiveSha256": "39ca8b1cacc1bce447e9fb953ec3f075dfd7f7da4cde5f41ad22c7598ea58d8e",
+      "lockfiles": [
+        {
+          "path": "package-lock.json",
+          "sha256": "41f84398d172c4282166ab7b3677c7858fe3768a5c69db37c8481a2ec6a62c10"
+        }
+      ],
+      "frameworkVersions": {
+        "vue": "3.5.44",
+        "vite": "8.3.5",
+        "@vitejs/plugin-vue": "6.0.10",
+        "typescript": "6.0.3"
+      },
+      "rationale": "qBittorrent web client exercising direct dependencies imported from TypeScript SFCs and a dynamic Vite configuration.",
+      "modes": ["off"],
+      "checks": [
+        {
+          "id": "sfc-import",
+          "package": "vuedraggable",
+          "status": "used",
+          "witness": {
+            "file": "src/components/Dialogs/FilterPresetsDialog.vue",
+            "contains": "import draggable from 'vuedraggable'"
+          },
+          "evidence": {
+            "kind": "source",
+            "file": "src/components/Dialogs/FilterPresetsDialog.vue",
+            "reference": "import",
+            "specifier": "vuedraggable",
+            "position": {
+              "offset": 136,
+              "line": 4,
+              "column": 23
+            }
+          }
+        },
+        {
+          "id": "tag-is-not-a-package",
+          "package": "v-dialog",
+          "status": "absent",
+          "witness": {
+            "file": "src/components/Dialogs/FilterPresetsDialog.vue",
+            "contains": "<v-dialog v-model=\"isOpened\""
+          }
+        }
+      ],
+      "diagnostics": {
+        "sourceFilesScanned": 351,
+        "nestedPackageSourceFiles": 0,
+        "notices": [
+          {
+            "kind": "framework-input-skipped",
+            "file": "vite.config.ts",
+            "reason": "unsupported"
+          }
+        ]
+      },
+      "reportSha256": "35956051efd3e706ff574239926b0f8f40f93fcc25c4942fb2339f247f2d3c0a"
+    }
+  ]
+}

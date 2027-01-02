@@ -49,7 +49,7 @@ The [technical reference](docs/reference.md#update-notice-and-privacy) explains 
 
 `pnpm run check` runs format checking, lint, typechecking and tests. Build, coverage and package smoke are separate commands. For code changes, run `check`, `build` and `git diff --check`; run package smoke when CLI, notifier or packaging is affected. Vitest rebuilds `dist/` through its shared global setup before process tests run. For documentation-only changes, check formatting, links and facts against the local CLI; do not add tests merely to freeze prose. Review the full diff and Git status afterward.
 
-CI covers the exact minimum Node runtime, other supported Node versions and Linux/macOS/Windows. Package smoke runs separately. The aggregate branch-protection check is named `CI`; do not rename it or weaken the matrix to hide failures.
+CI covers the exact minimum Node runtime, other supported Node versions and Linux/macOS/Windows. Package smoke and the [reviewed framework compatibility replay](docs/framework-compatibility.md) run separately. The aggregate branch-protection check is named `CI`; do not rename it or weaken the matrix to hide failures.
 
 Every verify-matrix entry also runs `node scripts/verify-published-npx.mjs` against `depvitals@latest` from the public npm registry. It uses a fresh temporary cache and consumer, logs the resolved version, and checks help/version, clean scans, dependency findings, operational errors and non-mutation. This network-dependent consumer check is separate from the current-checkout tarball smoke and from offline analysis/tests; it does not prove unreleased code was published. Run it explicitly when validating this integration.
 
