@@ -992,6 +992,162 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     ).toBe(verified);
   });
 
+  it.each([
+    [
+      'index.ts',
+      "declare module 'local' { import type { Root } from 'react-dom/client'; export type Local = Root; }",
+      'import',
+      true,
+    ],
+    [
+      'index.d.ts',
+      "module 'local' { export type { Root } from 'react-dom/client'; }",
+      'export-from',
+      true,
+    ],
+    [
+      'index.d.mts',
+      "declare module 'local' { export * from 'react-dom/client'; }",
+      'export-from',
+      true,
+    ],
+    ['index.d.cts', "module 'local' { import 'react-dom/client'; }", 'import', true],
+    ['index.ts', "declare module './local' { import 'react-dom/client'; }", 'import', false],
+    [
+      'index.d.ts',
+      "export {}; declare module 'local' { export * from 'react-dom/client'; }",
+      'export-from',
+      false,
+    ],
+    [
+      'index.ts',
+      "declare module 'local' { namespace Nested { import 'react-dom/client'; } }",
+      'import',
+      false,
+    ],
+    ['index.ts', "module 'local' { import 'react-dom/client'; }", 'import', false],
+    [
+      'index.ts',
+      "export {}; declare module 'local' { import 'react-dom/client'; }",
+      'import',
+      false,
+    ],
+    [
+      'index.ts',
+      "declare namespace Local { module 'local' { import 'react-dom/client'; } }",
+      'import',
+      false,
+    ],
+    ['index.ts', "function local() { import 'react-dom/client'; }", 'import', false],
+    ['index.ts', "{ export * from 'react-dom/client'; }", 'export-from', false],
+    ['index.js', "declare module 'local' { import 'react-dom/client'; }", 'import', false],
+    ['index.ts', "declare module 'local' { import 'react-dom/client';", 'import', false],
+  ])('checks ambient syntax in %s: %s', (file, source, reference, verified) => {
+    const before = join(scratch, 'pin');
+    const after = join(scratch, 'upstream');
+    mkdirSync(before);
+    mkdirSync(after);
+    writeFileSync(join(after, file), source);
+    const compare = compareSourceInputs(before, after);
+    const evidence = {
+      file,
+      reference,
+      specifier: 'react-dom/client',
+      position: { offset: source.indexOf("'react-dom") },
+    };
+    expect(compare(evidence)).toBe(verified);
+    expect(
+      compare({ ...evidence, reference: reference === 'import' ? 'export-from' : 'import' }),
+    ).toBe(false);
+    expect(compare({ ...evidence, specifier: 'react-dom/server' })).toBe(false);
+    expect(compare({ ...evidence, position: { offset: evidence.position.offset + 1 } })).toBe(
+      false,
+    );
+  });
+
+  it('attributes ambient imports and re-exports in installed upstream scans', () => {
+    const before = join(scratch, 'pin');
+    const after = join(scratch, 'upstream');
+    const checked: Check = {
+      id: 'ambient-react-dom',
+      package: 'react-dom',
+      status: 'unused',
+      witness: { file: 'package.json', contains: '"react-dom":' },
+    };
+    const manifest = JSON.stringify({
+      name: 'ambient-fixture',
+      dependencies: { 'react-dom': '19.2.5' },
+    });
+    for (const root of [before, after]) {
+      mkdirSync(root);
+      writeFileSync(join(root, 'package.json'), manifest);
+      writeFileSync(join(root, 'index.ts'), 'export {};\n');
+    }
+    const installation = installConsumer(scratch);
+    function snapshot(root: string, commit: string): Snapshot & { report: Report } {
+      const observed = scan(installation, root, scratch);
+      expect(observed.channels).toMatchObject({ stderrBytes: 0 });
+      if (!observed.report) throw new Error(observed.detail ?? observed.error ?? 'Missing report.');
+      return {
+        ...pinned,
+        commit,
+        report: observed.report,
+        frameworkVersions: { 'react-dom': '19.2.5' },
+        declared: { 'react-dom': true },
+        witnesses: { [checked.id]: findWitness(root, checked) },
+      };
+    }
+    const pin = snapshot(before, project.commit);
+    const reviewed = {
+      ...project,
+      checks: [checked],
+      diagnostics: pin.report.diagnostics,
+      reportSha256: reviewedReportDigest(pin.report),
+    };
+    expect(pinnedFailures(reviewed, pin)).toEqual([]);
+    for (const [file, source, reference] of [
+      [
+        'ambient.ts',
+        "declare module 'local' { import type { Root } from 'react-dom/client'; export type Local = Root; }",
+        'import',
+      ],
+      [
+        'ambient.d.ts',
+        "module 'local' { export type { Root } from 'react-dom/client'; }",
+        'export-from',
+      ],
+    ] as const) {
+      writeFileSync(join(after, file), source);
+      const upstream = snapshot(after, latest);
+      const pkg = upstream.report.packages.find(({ name }) => name === checked.package);
+      expect(pkg).toMatchObject({
+        status: 'used',
+        evidence: [
+          {
+            kind: 'source',
+            file,
+            reference,
+            specifier: 'react-dom/client',
+            position: { offset: source.indexOf("'react-dom") },
+          },
+        ],
+      });
+      const result = compareUpstream(
+        reviewed,
+        pin,
+        upstream,
+        [],
+        compareSourceInputs(before, after),
+      );
+      expect(result.alerts).toEqual([]);
+      expect(result.changes).toContainEqual({ kind: 'upstream-input-changed', check: checked.id });
+      expect(readFileSync(join(after, file), 'utf8')).toBe(source);
+      rmSync(join(after, file));
+    }
+    expect(readFileSync(join(after, 'package.json'), 'utf8')).toBe(manifest);
+    expect(existsSync(join(after, 'node_modules'))).toBe(false);
+  }, 20_000);
+
   it('accepts findings from an isolated installed consumer without evaluating target scripts or config', () => {
     const target = join(scratch, 'target');
     mkdirSync(target);

@@ -174,12 +174,31 @@ function indexScriptReferences(references, file, source, base = 0) {
     }
   };
 
+  function isAmbientModuleStatement(node) {
+    if (
+      !typescript ||
+      !node.parent ||
+      !ts.isModuleBlock(node.parent) ||
+      ts.isExternalModule(script)
+    )
+      return false;
+    const declaration = node.parent.parent;
+    return (
+      ts.isModuleDeclaration(declaration) &&
+      declaration.parent === script &&
+      ts.isStringLiteral(declaration.name) &&
+      !ts.isExternalModuleNameRelative(declaration.name.text) &&
+      (script.isDeclarationFile ||
+        declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword))
+    );
+  }
+
   function visit(node, doc = false) {
     if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && (doc || typescript)) {
       record(node.argument.literal, doc ? 'jsdoc-import' : 'dynamic-import');
     }
     if (!doc) {
-      if (node.parent === script) {
+      if (node.parent === script || isAmbientModuleStatement(node)) {
         if (ts.isImportDeclaration(node) && (typescript || !node.importClause?.isTypeOnly)) {
           record(node.moduleSpecifier, 'import');
         } else if (ts.isExportDeclaration(node) && (typescript || !node.isTypeOnly)) {
@@ -259,7 +278,11 @@ function indexChangedReferences(pinnedRoot, upstreamRoot, file) {
       }
     } else if (
       !/^\.(?:[cm]?[jt]s|[jt]sx)$/u.test(extension) ||
-      !indexScriptReferences(references, 'script' + extension, source)
+      !indexScriptReferences(
+        references,
+        (/\.d\.[cm]?ts$/iu.test(file) ? 'script.d' : 'script') + extension,
+        source,
+      )
     ) {
       return undefined;
     }
