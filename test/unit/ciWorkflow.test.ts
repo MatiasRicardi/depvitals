@@ -61,6 +61,32 @@ describe('CI action integrity', () => {
     }
   });
 
+  it('overwrites framework compatibility artifacts on reruns and downloads the alert by name', () => {
+    const pinned = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const upstream = readFileSync(
+      new URL('../../.github/workflows/framework-upstream.yml', import.meta.url),
+      'utf8',
+    );
+    for (const [workflow, name] of [
+      [pinned, 'framework-pinned-evidence'],
+      [upstream, 'framework-upstream-evidence'],
+      [upstream, 'framework-upstream-alerts'],
+    ] as const) {
+      const upload = workflow
+        .split('\n      - name: ')
+        .find(
+          (step) =>
+            step.includes('uses: actions/upload-artifact@') &&
+            step.includes('name: ' + name + '\n'),
+        );
+      expect(upload).toMatch(/^ {10}overwrite: true$/mu);
+    }
+    const download = upstream
+      .split('\n      - name: ')
+      .find((step) => step.includes('uses: actions/download-artifact@'));
+    expect(download).toMatch(/^ {10}name: framework-upstream-alerts$/mu);
+  });
+
   it('covers Node.js 22, 24 and 26 on each platform and the exact minimum on Linux', () => {
     const workflow = readFileSync(
       new URL('../../.github/workflows/ci.yml', import.meta.url),

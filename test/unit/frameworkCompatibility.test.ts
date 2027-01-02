@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -60,6 +61,7 @@ type Snapshot = {
   state: string;
   report?: Report;
   timingsMs: number[];
+  frameworkVersions: Record<string, string>;
   declared: Record<string, boolean>;
   witnesses: Record<
     string,
@@ -108,6 +110,7 @@ const { groupAlerts, publishAlerts } = (await import(new URL('report.mjs', tooli
     options: {
       repository: string;
       runId: string;
+      runNumber?: string;
       dryRun: boolean;
       api: {
         list: () => Promise<Issue[]>;
@@ -116,6 +119,15 @@ const { groupAlerts, publishAlerts } = (await import(new URL('report.mjs', tooli
       };
     },
   ) => Promise<{ action: string; project: string; category: string }[]>;
+};
+type ScanTarget = { state: string; commit: string };
+const { scanSnapshots, serializeEvidence } = (await import(new URL('run.mjs', tooling).href)) as {
+  scanSnapshots: (
+    pin: ScanTarget,
+    upstream: ScanTarget | undefined,
+    scanSnapshot: (snapshot: ScanTarget) => void,
+  ) => void;
+  serializeEvidence: (data: unknown) => string;
 };
 const { obtainSnapshot, resolveHead } = (await import(new URL('snapshot.mjs', tooling).href)) as {
   obtainSnapshot: (options: {
@@ -224,10 +236,50 @@ const pinned: Snapshot = {
   state: 'complete',
   report,
   timingsMs: [100, 120, 110],
+  frameworkVersions: { react: '^19.0.0', vite: '^7.0.0' },
   declared: { 'reviewed-dep': true, 'unused-dep': true },
   witnesses: { 'reviewed-use': sourceWitness, 'reviewed-unused': manifestWitness },
 };
 const latest = 'a'.repeat(40);
+
+describe('saved framework evidence', () => {
+  it('escapes invisible characters without changing the decoded report or its digest', () => {
+    const value = 'file\u001b\u0085\u202e\u2028\u2029\u{e0001}\n.js';
+    const observed = {
+      ...report,
+      findings: {
+        ...report.findings,
+        missingDependencies: [value],
+      },
+      scope: { ...report.scope, ignorePaths: [value, '\\u202e'] },
+      extra: {
+        ['key\u202e']: value,
+        'key\\u{202e}': 'previous escape notation',
+        'key\\u202e': 'JSON escape notation',
+      },
+    };
+    const saved = serializeEvidence({ report: observed });
+    expect(saved).toContain('{\n  "report": {\n');
+    expect(saved).toContain('\\u0085\\u202e\\u2028\\u2029\\udb40\\udc01\\n');
+    expect(saved.replaceAll('\n', '')).not.toMatch(/[\p{Cc}\p{Cf}\u2028\u2029]/u);
+    const decoded = JSON.parse(saved) as { report: Report };
+    expect(decoded.report).toEqual(observed);
+    expect(reviewedReportDigest(decoded.report)).toBe(reviewedReportDigest(observed));
+  });
+
+  it('escapes controls in command errors printed to the console', () => {
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('run.mjs', tooling)), '--invalid-\u202e\u001b'],
+      { encoding: 'utf8' },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('--invalid-\\u{202e}\\u{1b}');
+    expect(result.stderr).not.toContain('\u202e');
+    expect(result.stderr).not.toContain('\u001b');
+  });
+});
 
 describe('reviewed project coverage and report gate', () => {
   it('requires eight unique pinned repositories, complete pairs and positive and negative controls', () => {
@@ -350,6 +402,100 @@ describe('upstream comparison and reporting', () => {
     });
   });
 
+  it('flags a reviewed unused dependency incorrectly reported as used on unchanged inputs', () => {
+    const upstreamReport = structuredClone(report);
+    const pkg = upstreamReport.packages.find(({ name }) => name === negative.package);
+    if (!pkg) throw new Error('Fixture package is missing.');
+    pkg.status = 'used';
+    upstreamReport.findings.unusedDependencies = [];
+    const upstream = { ...pinned, commit: latest, report: upstreamReport };
+    expect(compareUpstream(project, pinned, upstream, [])).toEqual({
+      alerts: [{ category: 'false-negative', check: 'reviewed-unused' }],
+      changes: [],
+    });
+
+    const changed = {
+      ...upstream,
+      witnesses: {
+        ...upstream.witnesses,
+        'reviewed-unused': { ...manifestWitness, present: false },
+      },
+    };
+    expect(compareUpstream(project, pinned, changed, [])).toEqual({
+      alerts: [],
+      changes: [{ kind: 'upstream-input-changed', check: 'reviewed-unused' }],
+    });
+  });
+
+  it.each(['unused', 'missing'])(
+    'flags a used dependency reported as %s even when forbidden evidence is also present',
+    (status) => {
+      const forbidEvidence = { kind: 'framework', rule: 'react.runtime' };
+      const reviewed = { ...project, checks: [{ ...positive, forbidEvidence }, negative] };
+      const upstreamReport = structuredClone(report);
+      const pkg = upstreamReport.packages.find(({ name }) => name === positive.package);
+      if (!pkg) throw new Error('Fixture package is missing.');
+      pkg.status = status;
+      pkg.evidence = [forbidEvidence];
+      const upstream = { ...pinned, commit: latest, report: upstreamReport };
+      expect(compareUpstream(reviewed, pinned, upstream, []).alerts).toEqual([
+        { category: 'false-positive', check: 'reviewed-use' },
+      ]);
+      pkg.status = 'used';
+      expect(compareUpstream(reviewed, pinned, upstream, []).alerts).toEqual([
+        { category: 'false-negative', check: 'reviewed-use' },
+      ]);
+    },
+  );
+
+  it('records changed framework versions as changed inputs and keeps scan errors alertable', () => {
+    const upstreamReport = structuredClone(report);
+    const pkg = upstreamReport.packages.find(({ name }) => name === positive.package);
+    if (!pkg) throw new Error('Fixture package is missing.');
+    pkg.status = 'unused';
+    pkg.evidence = [];
+    const upstream = {
+      ...pinned,
+      commit: latest,
+      report: upstreamReport,
+      frameworkVersions: { vite: '^7.0.0', react: '^19.0.0' },
+    };
+    expect(compareUpstream(project, pinned, upstream, []).alerts).toEqual([
+      { category: 'false-positive', check: 'reviewed-use' },
+    ]);
+    for (const frameworkVersions of [
+      { ...pinned.frameworkVersions, react: '^20.0.0' },
+      { ...pinned.frameworkVersions, typescript: '^6.0.0' },
+      { vite: '^7.0.0' },
+    ]) {
+      expect(compareUpstream(project, pinned, { ...upstream, frameworkVersions }, [])).toEqual({
+        alerts: [],
+        changes: [{ kind: 'upstream-input-changed', check: 'reviewed-use' }],
+      });
+    }
+    const failed: Snapshot = { ...upstream, state: 'analysis-error', frameworkVersions: {} };
+    delete failed.report;
+    expect(compareUpstream(project, pinned, failed, []).alerts).toEqual([
+      { category: 'analysis-error', check: 'upstream' },
+    ]);
+  });
+
+  it('alternates scan calls and scans a shared pin only once', () => {
+    const pin = { state: 'ready', commit: pinned.commit };
+    const upstream = { state: 'ready', commit: latest };
+    const scanSnapshot = vi.fn<(snapshot: ScanTarget) => void>();
+    scanSnapshots(pin, upstream, scanSnapshot);
+    expect(scanSnapshot.mock.calls.flat()).toEqual([pin, upstream, pin, upstream, pin, upstream]);
+
+    scanSnapshot.mockClear();
+    scanSnapshots(pin, pin, scanSnapshot);
+    expect(scanSnapshot.mock.calls.flat()).toEqual([pin]);
+
+    scanSnapshot.mockClear();
+    scanSnapshots(pin, undefined, scanSnapshot);
+    expect(scanSnapshot.mock.calls.flat()).toEqual([pin]);
+  });
+
   it('alerts only on repeatable timing regressions beyond source growth', () => {
     const upstream = { ...pinned, commit: latest, timingsMs: [720, 680, 740] };
     expect(compareUpstream(project, pinned, upstream, []).alerts).toContainEqual({
@@ -423,9 +569,68 @@ describe('upstream comparison and reporting', () => {
     const [number, update] = api.update.mock.calls[0] ?? [];
     expect(number).toBe(5);
     expect(update?.body).toContain('/actions/runs/124');
+
+    const saved = existing[0];
+    if (!saved) throw new Error('Fixture issue is missing.');
+    saved.body = saved.body.replace('/actions/runs/123', '/actions/runs/9007199254740993');
+    saved.state = 'closed';
+    api.update.mockClear();
+    for (const dryRun of [true, false]) {
+      await expect(
+        publishAlerts(groups, { ...options, dryRun, runId: '9007199254740992' }),
+      ).resolves.toMatchObject([{ action: 'stale' }]);
+    }
+    expect(api.update).not.toHaveBeenCalled();
+    await expect(
+      publishAlerts(groups, { ...options, dryRun: false, runId: '9007199254740994' }),
+    ).resolves.toMatchObject([{ action: 'update' }]);
+    expect(api.update).toHaveBeenCalledWith(5, expect.objectContaining({ state: 'open' }));
+
+    saved.body = saved.body.replace('example/depvitals/actions', 'other/repository/actions');
+    await expect(publishAlerts(groups, options)).resolves.toMatchObject([{ action: 'update' }]);
+    expect(api.update).toHaveBeenCalledOnce();
     expect(() => groupAlerts([{ ...alert, project: 'foreign' }], catalog)).toThrow('allowlist');
     expect(() => groupAlerts([{ ...alert, check: '@everyone' }], catalog)).toThrow('allowlist');
     expect(() => groupAlerts([{ ...alert, category: 'arbitrary' }], catalog)).toThrow('allowlist');
+  });
+  it('uses the workflow run number for issue updates when both runs have one', async () => {
+    const existing: Issue[] = [];
+    const api = {
+      list: () => Promise.resolve(existing),
+      create: (issue: IssueBody) => {
+        existing.push({
+          ...issue,
+          state: 'open',
+          number: 5,
+          user: { login: 'github-actions[bot]' },
+        });
+        return Promise.resolve();
+      },
+      update: vi
+        .fn<(number: number, issue: IssueBody) => Promise<void>>()
+        .mockResolvedValue(undefined),
+    };
+    const groups = [
+      { project, upstream: latest, category: 'false-positive', checks: new Set([positive.id]) },
+    ];
+    const options = {
+      api,
+      repository: 'example/depvitals',
+      runId: '500',
+      runNumber: '12',
+      dryRun: false,
+    };
+    await expect(publishAlerts(groups, options)).resolves.toMatchObject([{ action: 'create' }]);
+    expect(existing[0]?.body).toContain('<!-- depvitals-framework-run-number 12 -->');
+    await expect(publishAlerts(groups, options)).resolves.toMatchObject([{ action: 'unchanged' }]);
+    await expect(
+      publishAlerts(groups, { ...options, runId: '600', runNumber: '11' }),
+    ).resolves.toMatchObject([{ action: 'stale' }]);
+    expect(api.update).not.toHaveBeenCalled();
+    await expect(
+      publishAlerts(groups, { ...options, runId: '400', runNumber: '13' }),
+    ).resolves.toMatchObject([{ action: 'update' }]);
+    expect(api.update.mock.calls[0]?.[1].body).toContain('/actions/runs/400');
   });
 });
 

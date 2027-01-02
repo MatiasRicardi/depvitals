@@ -136,6 +136,10 @@ export function compareUpstream(project, pinned, upstream, pinFailures) {
   if (!pinned.report || pinFailures.length > 0 || upstream.commit === pinned.commit)
     return { alerts, changes };
 
+  const frameworkVersionsChanged = !isDeepStrictEqual(
+    pinned.frameworkVersions,
+    upstream.frameworkVersions,
+  );
   for (const failure of statusChecks(project, upstream, true)) {
     const check = project.checks.find(({ id }) => id === failure.check);
     const declaredChanged = pinned.declared[check.package] !== upstream.declared[check.package];
@@ -146,17 +150,26 @@ export function compareUpstream(project, pinned, upstream, pinFailures) {
       pinned.witnesses[check.id],
       upstream.witnesses[check.id],
     );
-    if (!failure.hasWitness || !witnessInScope || declaredChanged || witnessChanged) {
+    if (
+      frameworkVersionsChanged ||
+      !failure.hasWitness ||
+      !witnessInScope ||
+      declaredChanged ||
+      witnessChanged
+    ) {
       change('upstream-input-changed', check.id);
-    } else if (failure.forbiddenEvidence) {
-      alert(check.status === 'absent' ? 'false-positive' : 'false-negative', check.id);
-    } else if (check.status === 'missing' && failure.status !== 'missing') {
-      alert('false-negative', check.id);
     } else if (
       check.status === 'used' &&
       (failure.status === 'unused' || failure.status === 'missing')
     ) {
       alert('false-positive', check.id);
+    } else if (failure.forbiddenEvidence) {
+      alert(check.status === 'absent' ? 'false-positive' : 'false-negative', check.id);
+    } else if (
+      (check.status === 'missing' && failure.status !== 'missing') ||
+      (check.status === 'unused' && failure.status === 'used')
+    ) {
+      alert('false-negative', check.id);
     } else if (
       failure.expectedEvidence &&
       !failure.hasEvidence &&

@@ -47,12 +47,14 @@ revision's DepVitals package.
 
 Review any finding against its source and declaration. Changed inputs, changed diagnostic counts
 and additional findings can be normal upstream changes. Missing downloads make the comparison
-incomplete. The runner verifies that source and configuration witness files retain their original
-hashes before flagging loss of reviewed dependency credit. Evidence includes bounded diagnostic
+incomplete. Before alerting on a failed dependency assertion, the runner compares the declared
+framework versions and verifies that source and configuration witness files retain their original
+hashes. Evidence includes bounded diagnostic
 excerpts for failed scan processes. It flags a timing regression only if three alternating measurements
 show more than a twofold increase after adjusting for growth in scanned files, with at least
 500 ms between the slowest reviewed run and the fastest upstream run.
 
 The reporting job creates at most one issue per repository and alert category. Subsequent alerts
-update that issue with a run link and the affected check IDs. Scan evidence stays in the
-downloadable artifact. Confirm a suspected regression before using an alert in release triage.
+update that issue with a run link and the affected check IDs. A rerun of an older workflow run
+leaves newer issue evidence in place. Scan evidence stays in the downloadable artifact. Confirm a
+suspected regression before using an alert in release triage.

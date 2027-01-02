@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { readCatalog } from './catalog.mjs';
@@ -16,25 +17,28 @@ import { compareUpstream, pinnedFailures, reviewedReportDigest } from './triage.
 import { obtainSnapshot, resolveHead, SnapshotError } from './snapshot.mjs';
 
 const reproduction = argsFor('<snapshot>/<root>');
-// JSON is downloadable evidence. Keep untrusted report strings out of Markdown and escape invisible controls.
-function sanitize(value) {
-  if (typeof value === 'string') {
-    return value.replace(
-      /[\p{Cc}\p{Cf}\u2028\u2029]/gu,
-      (character) => '\\u{' + character.codePointAt(0).toString(16) + '}',
-    );
-  }
-  if (Array.isArray(value)) return value.map(sanitize);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, content]) => [sanitize(key), sanitize(content)]),
-    );
-  }
-  return value;
+function sanitizeConsole(value) {
+  return value.replace(
+    /[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+    (character) => '\\u{' + character.codePointAt(0).toString(16) + '}',
+  );
+}
+
+export function serializeEvidence(data) {
+  // JSON.stringify already escapes newlines within strings. Keep the formatting newlines.
+  const json = JSON.stringify(data, null, 2).replace(
+    /(?!\n)[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+    (character) =>
+      character
+        .split('')
+        .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
+        .join(''),
+  );
+  return json + '\n';
 }
 
 function writeJson(file, data) {
-  writeFileSync(file, JSON.stringify(sanitize(data), null, 2) + '\n');
+  writeFileSync(file, serializeEvidence(data));
 }
 
 async function prepare(project, commit, context) {
@@ -128,6 +132,14 @@ function finishSnapshot(snapshot) {
   return publicData;
 }
 
+export function scanSnapshots(pinned, upstream, scanSnapshot) {
+  const repeat = upstream?.state === 'ready' && upstream !== pinned && pinned.state === 'ready';
+  const snapshots = repeat
+    ? [pinned, upstream, pinned, upstream, pinned, upstream]
+    : [...new Set([pinned, upstream].filter(Boolean))];
+  for (const snapshot of snapshots) scanSnapshot(snapshot);
+}
+
 async function runProject(project, context) {
   const pinned = await prepare(project, project.commit, context);
   let upstream;
@@ -141,11 +153,7 @@ async function runProject(project, context) {
     }
   }
 
-  const repeat = upstream?.state === 'ready' && upstream !== pinned && pinned.state === 'ready';
-  const snapshots = repeat
-    ? [pinned, upstream, upstream, pinned, pinned, upstream]
-    : [...new Set([pinned, upstream].filter(Boolean))];
-  for (const snapshot of snapshots) addScan(snapshot, context.installation);
+  scanSnapshots(pinned, upstream, (snapshot) => addScan(snapshot, context.installation));
   const publicPinned = finishSnapshot(pinned);
   const publicUpstream = upstream && finishSnapshot(upstream);
   const failures = pinnedFailures(project, publicPinned);
@@ -288,8 +296,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error('Framework compatibility check failed. ' + sanitize(error.message));
-  if (error.cause?.code) console.error('Process error: ' + sanitize(error.cause.code));
-  process.exitCode = 1;
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch((error) => {
+    console.error('Framework compatibility check failed. ' + sanitizeConsole(error.message));
+    if (error.cause?.code) console.error('Process error: ' + sanitizeConsole(error.cause.code));
+    process.exitCode = 1;
+  });
+}

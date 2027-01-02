@@ -189,6 +189,7 @@ jobs:
           path: ${{ runner.temp }}/framework-pinned-evidence/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   # Single stable check for branch protection: green when the verify matrix, package smoke
   # and reviewed framework compatibility jobs all succeed.

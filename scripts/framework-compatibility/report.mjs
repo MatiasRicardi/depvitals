@@ -6,6 +6,9 @@ import { parseArgs } from 'node:util';
 import { commitSha, readCatalog, repositoryName } from './catalog.mjs';
 import { categories } from './triage.mjs';
 
+const runIdentity = /^[1-9][0-9]{0,20}$/u;
+const runNumberMarker = /^<!-- depvitals-framework-run-number ([1-9][0-9]{0,20}) -->$/u;
+
 const fixedChecks = new Map([
   ['analysis-error', ['reviewed-pin', 'upstream']],
   ['pinned-regression', ['diagnostics', 'complete-report']],
@@ -75,18 +78,40 @@ export function groupAlerts(payload, projects) {
   return [...grouped.values()];
 }
 
-export async function publishAlerts(groups, { repository, runId, api, dryRun }) {
-  if (!repositoryName.test(repository) || !/^[1-9][0-9]{0,20}$/u.test(runId)) {
+function isStale(body, evidenceLink, runId, runNumber) {
+  const lines = body.split(/\r?\n/u);
+  const prefix = evidenceLink.toLowerCase();
+  const previousRunId = lines
+    .find((line) => line.toLowerCase().startsWith(prefix))
+    ?.slice(evidenceLink.length);
+  if (!runIdentity.test(previousRunId)) return false;
+  const previousRunNumber = lines[1]?.match(runNumberMarker)?.[1];
+  return previousRunNumber && runNumber
+    ? BigInt(previousRunNumber) > BigInt(runNumber)
+    : BigInt(previousRunId) > BigInt(runId);
+}
+
+export async function publishAlerts(groups, { repository, runId, runNumber, api, dryRun }) {
+  if (
+    !repositoryName.test(repository) ||
+    !runIdentity.test(runId) ||
+    (runNumber !== undefined && !runIdentity.test(runNumber))
+  ) {
     throw new Error('Invalid GitHub Actions run identity.');
   }
   if (groups.length === 0) return [];
   const previous = api ? await api.list() : [];
   const actions = [];
+  const evidenceLink =
+    '- Evidence, scan commands and timings https://github.com/' + repository + '/actions/runs/';
   for (const { project, category, upstream, checks } of groups) {
     const title = 'Framework compatibility ' + project.id + ' / ' + category;
     const marker = '<!-- depvitals-framework-compatibility ' + project.id + '/' + category + ' -->';
     const body = [
       marker,
+      ...(runNumber === undefined
+        ? []
+        : ['<!-- depvitals-framework-run-number ' + runNumber + ' -->']),
       descriptions.get(category),
       '',
       '- Upstream repository https://github.com/' + project.repository,
@@ -111,10 +136,7 @@ export async function publishAlerts(groups, { repository, runId, api, dryRun }) 
             witness.file +
             '`.',
         ),
-      '- Evidence, scan commands and timings https://github.com/' +
-        repository +
-        '/actions/runs/' +
-        runId,
+      evidenceLink + runId,
       '',
       'Review the run evidence to confirm the issue before treating it as a release regression.',
     ].join('\n');
@@ -129,9 +151,11 @@ export async function publishAlerts(groups, { repository, runId, api, dryRun }) 
     );
     const action = !existing
       ? 'create'
-      : existing.body === body && existing.state === 'open'
-        ? 'unchanged'
-        : 'update';
+      : isStale(existing.body, evidenceLink, runId, runNumber)
+        ? 'stale'
+        : existing.body === body && existing.state === 'open'
+          ? 'unchanged'
+          : 'update';
     if (!dryRun && action === 'create') {
       await api.create({ title, body });
     } else if (!dryRun && action === 'update') {
@@ -200,6 +224,7 @@ async function main() {
   const actions = await publishAlerts(groups, {
     repository,
     runId,
+    runNumber: process.env.GITHUB_RUN_NUMBER,
     api: token ? githubApi(repository, token) : undefined,
     dryRun: values['dry-run'],
   });
