@@ -926,24 +926,11 @@ function tokenize(
 
         // Close tag `</name>` or fragment close `</>`: this element ends here.
         if (after === '/') {
-          let k = i + 2;
-
-          while (k < n && source[k] !== '>') {
-            k++;
-          }
-
-          if (k >= n) {
-            throw new ModuleSpecifierError(
-              'Unterminated JSX element',
-              'invalid-source',
-              frame.offset,
-            );
-          }
-
+          const end = readJsxClosingEnd(source, i + 2, n, frame.offset, inspectComment);
           frames.pop();
           pushBoundary(i, true);
           endJsxElement();
-          i = k + 1;
+          i = end;
           continue;
         }
 
@@ -957,7 +944,7 @@ function tokenize(
 
         // Nested element `<name ...`.
         if (isIdentifierStartAt(source, i + 1)) {
-          const tag = readJsxTagName(source, i + 1, n);
+          const tag = readJsxTagName(source, i + 1, n, inspectComment);
           openings?.push(i);
           frames.push({ kind: 'jsx-tag', name: tag.name, offset: i, nameEnd: tag.end });
           i = tag.end;
@@ -973,9 +960,15 @@ function tokenize(
       continue;
     }
 
-    // JSX open tag: attribute names, `=` and namespaces are inert; quoted values are inert text and
+    // JSX open tag: comments and attribute syntax are inert. Quoted values are text, while
     // `{...}` returns to real JavaScript.
     if (frame?.kind === 'jsx-tag') {
+      const triviaEnd = readTrivia(source, i, n, undefined, inspectComment, inspectComment).end;
+      if (triviaEnd !== i) {
+        i = triviaEnd;
+        continue;
+      }
+
       if (ch === '<' && skipTrivia(source, frame.nameEnd, n) === i) {
         pushBoundary(i);
         i = readJsxTypeArguments(source, i, n, tokens, false, undefined, '>', inspectComment);
@@ -997,11 +990,12 @@ function tokenize(
       }
 
       // Self-closing tag `<name ... />`: the element ends without children.
-      if (ch === '/' && source[i + 1] === '>') {
+      if (ch === '/') {
+        const end = readJsxSelfClosingEnd(source, i, n, frame.offset, inspectComment);
         frames.pop();
         pushBoundary(i, true);
         endJsxElement();
-        i += 2;
+        i = end;
         continue;
       }
 
@@ -1484,7 +1478,7 @@ function tokenize(
       }
 
       if (isIdentifierStartAt(source, i + 1) && !jsxTagIsGeneric(source, i + 1, n)) {
-        const tag = readJsxTagName(source, i + 1, n);
+        const tag = readJsxTagName(source, i + 1, n, inspectComment);
         openings?.push(i);
         frames.push({ kind: 'jsx-tag', name: tag.name, offset: i, nameEnd: tag.end });
         pushBoundary(i);
@@ -2934,14 +2928,10 @@ function arrowFollowsParameters(
         continue;
       }
       if (ch === '<' && source[k + 1] === '/') {
-        const end = source.indexOf('>', k + 2);
-        if (end < 0) {
-          return false;
-        }
+        k = readJsxClosingEnd(source, k + 2, n, frame.offset);
         jsxFrames.pop();
         prevKind = 'template';
         prevPunct = undefined;
-        k = end + 1;
         continue;
       }
       // Quotes, parentheses, backticks and comment markers in children are inert.
@@ -2950,6 +2940,11 @@ function arrowFollowsParameters(
         continue;
       }
     } else if (frame?.kind === 'jsx-tag') {
+      const triviaEnd = skipTrivia(source, k, n);
+      if (triviaEnd !== k) {
+        k = triviaEnd;
+        continue;
+      }
       if (ch === '<' && skipTrivia(source, frame.nameEnd, n) === k) {
         k = readJsxTypeArguments(source, k, n, []);
       } else if (ch === '{') {
@@ -2959,11 +2954,11 @@ function arrowFollowsParameters(
         k++;
       } else if (ch === '"' || ch === "'") {
         k = skipJsxAttributeValue(source, k, n);
-      } else if (ch === '/' && source[k + 1] === '>') {
+      } else if (ch === '/') {
+        k = readJsxSelfClosingEnd(source, k, n, frame.offset);
         jsxFrames.pop();
         prevKind = 'template';
         prevPunct = undefined;
-        k += 2;
       } else if (ch === '>') {
         jsxFrames.pop();
         jsxFrames.push({ kind: 'jsx-text', name: frame.name, offset: frame.offset });
@@ -4696,26 +4691,70 @@ function takeClassBodyContext(
 }
 
 /**
- * Read a JSX tag name starting at `i` (the first character after `<`). Member expressions
- * (`<UI.Panel>`), namespaced names (`<svg:rect>`) and dashed names (`<my-tag>`) are part of the name.
+ * Read a JSX tag name starting at the first character after `<`. Member dots can have trivia
+ * on either side. Leave trivia after the last segment for the opening tag to consume.
  */
-function readJsxTagName(source: string, i: number, n: number): { name: string; end: number } {
-  const start = i;
+function readJsxTagName(
+  source: string,
+  start: number,
+  n: number,
+  inspectComment?: CommentObserver,
+): { name: string; end: number } {
+  let end = readJsxTagNameSegment(source, start, n);
+  let name = source.slice(start, end);
+  let dot = skipTrivia(source, end, n);
 
+  while (source[dot] === '.') {
+    const member = skipTrivia(source, dot + 1, n);
+    if (!isIdentifierStartAt(source, member)) {
+      break;
+    }
+    if (inspectComment !== undefined) {
+      readTrivia(source, end, dot, undefined, inspectComment, inspectComment);
+      readTrivia(source, dot + 1, member, undefined, inspectComment, inspectComment);
+    }
+    end = readJsxTagNameSegment(source, member, n);
+    name += '.' + source.slice(member, end);
+    dot = skipTrivia(source, end, n);
+  }
+
+  return { name, end };
+}
+
+// Namespaced and dashed JSX names keep their punctuation within a segment.
+function readJsxTagNameSegment(source: string, i: number, n: number): number {
   while (i < n) {
     const ch = source[i];
 
-    if (
-      ch === undefined ||
-      !(isIdentifierPartAt(source, i) || ch === '.' || ch === '-' || ch === ':')
-    ) {
+    if (ch === undefined || !(isIdentifierPartAt(source, i) || ch === '-' || ch === ':')) {
       break;
     }
 
     i += codePointLength(source, i);
   }
 
-  return { name: source.slice(start, i), end: i };
+  return i;
+}
+
+/** Find the closing angle outside comments, starting just after `</`. */
+function readJsxClosingEnd(
+  source: string,
+  start: number,
+  n: number,
+  opening: number,
+  inspectComment?: CommentObserver,
+): number {
+  let i = start;
+  while (i < n) {
+    if (source[i] === '/') {
+      i = readTrivia(source, i, n, undefined, inspectComment, inspectComment).end;
+    }
+    if (source[i] === '>') {
+      return i + 1;
+    }
+    i++;
+  }
+  throw new ModuleSpecifierError('Unterminated JSX element', 'invalid-source', opening);
 }
 
 /**
@@ -4735,6 +4774,28 @@ function skipJsxAttributeValue(source: string, i: number, n: number): number {
   }
 
   return k + 1;
+}
+
+/** Read the end of a self-closing JSX tag after a slash that is not part of a comment. */
+function readJsxSelfClosingEnd(
+  source: string,
+  slash: number,
+  n: number,
+  opening: number,
+  inspectComment?: CommentObserver,
+): number {
+  const close = readTrivia(source, slash + 1, n, undefined, inspectComment, inspectComment).end;
+  if (close >= n) {
+    throw new ModuleSpecifierError('Unterminated JSX element', 'invalid-source', opening);
+  }
+  if (source[close] !== '>') {
+    throw new ModuleSpecifierError(
+      'Expected > after JSX self-closing slash',
+      'invalid-source',
+      close,
+    );
+  }
+  return close + 1;
 }
 
 /**

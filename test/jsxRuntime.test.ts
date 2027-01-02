@@ -63,9 +63,10 @@ it('treats empty and absent import sources as agreeing across projects', async (
 });
 it('keeps original opening positions, fragments and explicit source facts together', async () => {
   const code =
-    "import React from 'react';\r\nconst x = '😃'; export default <><A title='<B/>'/>{ok && <C/>}</>;";
+    "import React from 'react';\r\nconst x = '😃'; export default <><A title='<B/>' /* can't see <Fake/> or require('fake') */ />{ok && <C/>}</>;";
   await put('app.tsx', code);
   const report = await analyzeProjectDetailed(await createScanContext(root));
+  expect(report.findings.missingDependencies).toEqual([]);
   const rows = report.packages.find((p) => p.name === 'react')?.evidence;
   expect(rows).toHaveLength(4);
   expect(rows?.[0]).toMatchObject({

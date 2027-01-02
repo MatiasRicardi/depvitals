@@ -9,7 +9,12 @@ import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../src/cli/runCli.js';
 import { analyzeProject } from '../src/core/analyzeProject.js';
-import { extractModuleSpecifiers, ModuleSpecifierError } from '../src/scanner/moduleSpecifiers.js';
+import {
+  collectModuleSpecifiers,
+  collectTypeScriptErasure,
+  extractModuleSpecifiers,
+  ModuleSpecifierError,
+} from '../src/scanner/moduleSpecifiers.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const FIXTURES = join(ROOT, 'test', 'fixtures', 'analysis');
@@ -69,7 +74,7 @@ function specifiers(source: string): readonly string[] {
   return extractModuleSpecifiers(source, { jsx: true }).map((entry) => entry.specifier);
 }
 
-function expectValidTsx(source: string): void {
+function tsxSyntaxDiagnostics(source: string): readonly ts.Diagnostic[] {
   const file = ts.createSourceFile(
     'fixture.tsx',
     source,
@@ -89,10 +94,14 @@ function expectValidTsx(source: string): void {
     host,
   );
 
+  return program.getSyntacticDiagnostics(file);
+}
+
+function expectValidTsx(source: string): void {
   expect(
-    program
-      .getSyntacticDiagnostics(file)
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')),
+    tsxSyntaxDiagnostics(source).map((diagnostic) =>
+      ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'),
+    ),
   ).toEqual([]);
 }
 
@@ -208,6 +217,171 @@ function snapshot(project: string): Readonly<Record<string, string>> {
     readdirSync(project).map((name) => [name, readFileSync(join(project, name), 'utf8')]),
   );
 }
+
+describe('JSX opening-tag comments', () => {
+  it.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+  ])('preserves dependency and JSX positions with %s', (_name, newline) => {
+    const source = [
+      "import 'renderer';",
+      'const view = <Panel><PropertyChipRow',
+      "  // formulas can't read relations: <Fake/> {import('fake-line')}",
+      `  title="can't read /* quoted" properties={require('relations')}`,
+      '  />',
+      "  /* child text can't call require('fake-child')",
+      '</Panel>;',
+      'const chart = <BarChart chartData={data}',
+      "  // Counts keep the chart's default axis labels.",
+      "  /** @type {import('fake-doc').Value} */",
+      "  renderYLabel={import('labels')}",
+      '/>;',
+    ].join(newline);
+
+    expectValidTsx(source);
+    const openings: number[] = [];
+    expect(
+      collectModuleSpecifiers(source, {
+        jsx: true,
+        typescript: true,
+        inspectJsx: (_source, offsets) => openings.push(...offsets),
+      }),
+    ).toEqual([
+      {
+        specifier: 'renderer',
+        kind: 'import',
+        position: { offset: source.indexOf("'renderer'"), line: 1, column: 8 },
+      },
+      {
+        specifier: 'relations',
+        kind: 'require',
+        position: { offset: source.indexOf("'relations'"), line: 4, column: 52 },
+      },
+      {
+        specifier: 'labels',
+        kind: 'dynamic-import',
+        position: { offset: source.indexOf("'labels'"), line: 11, column: 24 },
+      },
+    ]);
+    expect(openings).toEqual(
+      ['<Panel', '<PropertyChipRow', '<BarChart'].map((tag) => source.indexOf(tag)),
+    );
+  });
+
+  it('preserves an async arrow signature with a JSX default parameter', () => {
+    const source = [
+      'const identity = <T /* generic */,>(value: T) => value;',
+      "const render = async (require, chart = <Chart /* can't close /> or ) */<string>",
+      "  data={import('data')} />): Promise<unknown> => [require('shadowed'), await /require('fake-regex')/];",
+      "require('after');",
+    ].join('\n');
+
+    expectValidTsx(source);
+    expect(extractModuleSpecifiers(source, { jsx: true, typescript: true })).toEqual([
+      { specifier: 'data', kind: 'dynamic-import' },
+      { specifier: 'after', kind: 'require' },
+    ]);
+  });
+
+  it.each(['/ >', "/ /* don't close /> here */ >", "/ // don't close /> here\n >"])(
+    'handles trivia inside the self-closing delimiter %s',
+    (close) => {
+      const source = `const ratio = <Chart ${close} / require('divisor');`;
+      expectValidTsx(source);
+      expect(specifiers(source)).toEqual(['divisor']);
+    },
+  );
+
+  it.each([
+    ["const view = <Chart /* can't close />", 'Unterminated block comment'],
+    ["const view = <Chart / /* can't close >", 'Unterminated block comment'],
+    ["const view = <Chart // can't close />", 'Unterminated JSX element'],
+    [
+      "const view = <Chart label='unclosed /* not a comment */ />",
+      'Unterminated JSX attribute value',
+    ],
+    [
+      "const view = <Chart / /* comment */ label='invalid' />",
+      'Expected > after JSX self-closing slash',
+    ],
+  ])('rejects malformed JSX %s', (source, error) => {
+    expect(tsxSyntaxDiagnostics(source)).not.toEqual([]);
+    expect(() => specifiers(source)).toThrow(
+      expect.objectContaining({ code: 'invalid-source', message: error }),
+    );
+  });
+});
+
+describe('JSX member tag trivia', () => {
+  it.each([
+    `<UI./* hi */A<string> />`,
+    `<UI.A<string>></UI./* > */A>`,
+    `<UI /* > */ . A . // member\r\n View<import('types').Value> />`,
+    `<UI.Panel<string> />`,
+    `<svg:rect data-label="a.b" />`,
+    `<my-widget data-label="a.b" />`,
+  ])('keeps type arguments and following imports in %s', (tag) => {
+    const source = `const view = ${tag};\nimport('after');`;
+    expectValidTsx(source);
+    const openings: number[] = [];
+    const occurrences = collectModuleSpecifiers(source, {
+      jsx: true,
+      typescript: true,
+      inspectJsx: (_source, offsets) => openings.push(...offsets),
+    });
+    expect(occurrences.map((item) => item.specifier)).toEqual(
+      tag.includes("'types'") ? ['types', 'after'] : ['after'],
+    );
+    expect(occurrences.at(-1)).toEqual({
+      specifier: 'after',
+      kind: 'dynamic-import',
+      position: { offset: source.indexOf("'after'"), line: source.split('\n').length, column: 8 },
+    });
+    expect(openings).toEqual([source.indexOf(tag)]);
+  });
+
+  it('observes name, attribute and closing tag comments once in source order', () => {
+    const comments = [
+      '/* before > */',
+      '/* after */',
+      '/* attribute */',
+      '/* closing > */',
+    ] as const;
+    const [before, after, attribute, closing] = comments;
+    const source = `const view = <UI ${before} . ${after} Pane ${attribute}></UI.Pane ${closing}>;`;
+    expectValidTsx(source);
+    expect(collectTypeScriptErasure(source, true, false).comments).toEqual(
+      comments.map((comment) => {
+        const offset = source.indexOf(comment);
+        return { offset, endOffset: offset + comment.length };
+      }),
+    );
+  });
+
+  it('keeps a typed arrow signature with member trivia in both tags of its JSX default', () => {
+    const source = [
+      'const render = async (require, chart = <UI /* > */ . Chart<string>',
+      "  data={import('data')}></UI./* > */Chart>): Promise<unknown> =>",
+      "  [require('shadowed'), await /require('fake-regex')/];",
+      "require('after');",
+    ].join('\n');
+    expectValidTsx(source);
+    expect(extractModuleSpecifiers(source, { jsx: true, typescript: true })).toEqual([
+      { specifier: 'data', kind: 'dynamic-import' },
+      { specifier: 'after', kind: 'require' },
+    ]);
+  });
+
+  it.each([
+    [`const view = <UI./* unclosed`, 'Unterminated block comment'],
+    [`const view = <UI.A></UI./* no closing angle */A`, 'Unterminated JSX element'],
+  ])('rejects incomplete member tag markup %s', (source, message) => {
+    expect(tsxSyntaxDiagnostics(source)).not.toEqual([]);
+    expect(() => specifiers(source)).toThrow(
+      expect.objectContaining({ code: 'invalid-source', message }),
+    );
+  });
+});
 
 describe('Step 68.5 CLI and analyzer fixtures', () => {
   it.each(PROJECTS)(
