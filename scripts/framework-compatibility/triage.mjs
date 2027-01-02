@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 export const categories = [
@@ -115,7 +116,24 @@ function repeatableRegression(pinned, upstream) {
   );
 }
 
-export function compareUpstream(project, pinned, upstream, pinFailures) {
+function hasNewSourceEvidence(name, pinned, upstream, sourceChanged) {
+  if (!sourceChanged) return false;
+  const actual = upstream.report.packages.find((pkg) => pkg.name === name);
+  return actual.evidence.some((evidence) => {
+    if (evidence.kind !== 'source') return false;
+    const { file, specifier } = evidence;
+    const packageName = specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
+    return (
+      packageName === name &&
+      [pinned.report.scope, upstream.report.scope].every(
+        (scope) => inScope(file, scope) && scope.sourceExtensions.includes(extname(file)),
+      ) &&
+      sourceChanged(evidence)
+    );
+  });
+}
+
+export function compareUpstream(project, pinned, upstream, pinFailures, sourceChanged) {
   const alerts = [];
   const changes = [];
   let additions;
@@ -165,6 +183,12 @@ export function compareUpstream(project, pinned, upstream, pinFailures) {
       alert('false-positive', check.id);
     } else if (failure.forbiddenEvidence) {
       alert(check.status === 'absent' ? 'false-positive' : 'false-negative', check.id);
+    } else if (
+      check.status === 'unused' &&
+      failure.status === 'used' &&
+      hasNewSourceEvidence(check.package, pinned, upstream, sourceChanged)
+    ) {
+      change('upstream-input-changed', check.id);
     } else if (
       (check.status === 'missing' && failure.status !== 'missing') ||
       (check.status === 'unused' && failure.status === 'used')

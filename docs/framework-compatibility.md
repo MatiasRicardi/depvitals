@@ -49,7 +49,8 @@ Review any finding against its source and declaration. Changed inputs, changed d
 and additional findings can be normal upstream changes. Missing downloads make the comparison
 incomplete. Before alerting on a failed dependency assertion, the runner compares the declared
 framework versions and verifies that source and configuration witness files retain their original
-hashes. Evidence includes bounded diagnostic
+hashes. A reviewed unused dependency with a verified source reference in a new or changed file
+can also be an upstream input change. Evidence includes bounded diagnostic
 excerpts for failed scan processes. It flags a timing regression only if three alternating measurements
 show more than a twofold increase after adjusting for growth in scanned files, with at least
 500 ms between the slowest reviewed run and the fastest upstream run.

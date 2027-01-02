@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { readCatalog } from './catalog.mjs';
 import {
   argsFor,
+  compareSourceInputs,
   findWitness,
   inspectManifest,
   installConsumer,
@@ -178,7 +179,13 @@ async function runProject(project, context) {
     failures,
     ...(publicUpstream && {
       upstream: publicUpstream,
-      comparison: compareUpstream(project, publicPinned, publicUpstream, failures),
+      comparison: compareUpstream(
+        project,
+        publicPinned,
+        publicUpstream,
+        failures,
+        compareSourceInputs(pinned.root, upstream.root),
+      ),
     }),
   };
 }

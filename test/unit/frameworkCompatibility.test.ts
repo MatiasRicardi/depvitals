@@ -8,6 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ type Check = {
   package: string;
   status: string;
   witness: { file: string; contains: string };
+  witnesses?: { file: string; contains: string }[];
   evidence?: Record<string, unknown>;
   forbidEvidence?: Record<string, unknown>;
 };
@@ -54,7 +56,7 @@ type Report = {
   packages: { name: string; status: string; evidence: Record<string, unknown>[] }[];
   diagnostics: Diagnostics;
   findings: FindingNames;
-  scope: { ignorePaths: string[]; excludedDirectories: string[] };
+  scope: { ignorePaths: string[]; excludedDirectories: string[]; sourceExtensions: string[] };
 };
 type Snapshot = {
   commit: string;
@@ -71,8 +73,14 @@ type Snapshot = {
     }
   >;
 };
+type SourceChanged = (evidence: Record<string, unknown>) => boolean;
 type Failure = { check: string };
 type Alert = { category: string; check: string };
+type Comparison = {
+  alerts: Alert[];
+  changes: { kind: string; check: string }[];
+  addedFindings?: FindingNames;
+};
 type AlertRow = Alert & { project: string; reviewed: string; upstream: string | null };
 type AlertGroup = {
   project: CatalogProject;
@@ -97,11 +105,8 @@ const { compareUpstream, pinnedFailures, reviewedReportDigest } = (await import(
     pin: Snapshot,
     upstream: Snapshot,
     failures: Failure[],
-  ) => {
-    alerts: Alert[];
-    changes: { kind: string; check: string }[];
-    addedFindings?: FindingNames;
-  };
+    sourceChanged?: SourceChanged,
+  ) => Comparison;
 };
 const { groupAlerts, publishAlerts } = (await import(new URL('report.mjs', tooling).href)) as {
   groupAlerts: (payload: unknown, projects: CatalogProject[]) => AlertGroup[];
@@ -147,7 +152,11 @@ type Installation = {
   verifier: string;
   env: object;
 };
-const { installConsumer, scan } = (await import(new URL('scan.mjs', tooling).href)) as {
+const { compareSourceInputs, findWitness, installConsumer, scan } = (await import(
+  new URL('scan.mjs', tooling).href
+)) as {
+  compareSourceInputs: (pin: string, upstream: string) => SourceChanged;
+  findWitness: (root: string, check: Check) => Snapshot['witnesses'][string];
   installConsumer: (workspace: string) => Installation;
   scan: (
     installation: Installation,
@@ -186,7 +195,7 @@ const report: Report = {
     { name: positive.package, status: positive.status, evidence: [positive.evidence ?? {}] },
     { name: negative.package, status: negative.status, evidence: [] },
   ],
-  scope: { ignorePaths: [], excludedDirectories: [] },
+  scope: { ignorePaths: [], excludedDirectories: [], sourceExtensions: ['.js'] },
   diagnostics,
   findings: {
     unusedDependencies: ['unused-dep'],
@@ -425,6 +434,37 @@ describe('upstream comparison and reporting', () => {
       alerts: [],
       changes: [{ kind: 'upstream-input-changed', check: 'reviewed-unused' }],
     });
+  });
+
+  it('keeps unsupported, unrelated and out-of-scope evidence alertable', () => {
+    const upstreamReport = structuredClone(report);
+    const pkg = upstreamReport.packages.find(({ name }) => name === negative.package);
+    if (!pkg) throw new Error('Fixture package is missing.');
+    pkg.status = 'used';
+    upstreamReport.findings.unusedDependencies = [];
+    const upstream = { ...pinned, commit: latest, report: upstreamReport };
+    const source = {
+      kind: 'source',
+      reference: 'import',
+      file: 'new.js',
+      specifier: negative.package,
+    };
+    const sourceChanged = vi.fn<SourceChanged>().mockReturnValue(true);
+    for (const evidence of [
+      { kind: 'script', file: 'package.json' },
+      { ...source, specifier: negative.package + '-other/client' },
+      { ...source, file: 'node_modules/new.js' },
+      { ...source, file: 'ignored/new.js' },
+    ]) {
+      upstreamReport.scope.ignorePaths = ['ignored'];
+      upstreamReport.scope.excludedDirectories = ['node_modules'];
+      pkg.evidence = [evidence];
+      expect(compareUpstream(project, pinned, upstream, [], sourceChanged)).toEqual({
+        alerts: [{ category: 'false-negative', check: negative.id }],
+        changes: [],
+      });
+    }
+    expect(sourceChanged).not.toHaveBeenCalled();
   });
 
   it.each(['unused', 'missing'])(
@@ -738,6 +778,130 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     );
     const large = { ...project, archiveSha256: digest(Buffer.from('large')) };
     await expect(obtain('large', large, false)).rejects.toThrow('download unavailable or exceeded');
+  });
+
+  it('attributes new Next application imports to upstream and keeps forbidden proof alertable', () => {
+    const before = join(scratch, 'pin');
+    const after = join(scratch, 'upstream');
+    const checked: Check = {
+      id: 'handler-is-not-ui',
+      package: 'react-dom',
+      status: 'unused',
+      witness: { file: 'src/app/route.ts', contains: 'export function GET(' },
+      witnesses: [{ file: 'package.json', contains: '"react-dom":' }],
+      forbidEvidence: {
+        kind: 'framework',
+        rule: 'next.runtime',
+        origin: { file: 'src/app/route.ts' },
+      },
+    };
+    const existingFile = 'src/app/client.tsx';
+    const newFile = 'src/app/hydrate.tsx';
+    const original = "// import { createRoot } from 'react-dom/client';\nexport {};\n";
+    const added = "'use client';\nimport { createRoot } from 'react-dom/client';\n";
+    const manifest = JSON.stringify({
+      name: 'framework-next',
+      dependencies: { next: '16.2.4', react: '19.2.5', 'react-dom': '19.2.5' },
+    });
+
+    for (const root of [before, after]) {
+      mkdirSync(join(root, 'src/app'), { recursive: true });
+      writeFileSync(join(root, 'package.json'), manifest);
+      writeFileSync(
+        join(root, checked.witness.file),
+        "export function GET() { return new Response('ok'); }\n",
+      );
+      writeFileSync(join(root, existingFile), original);
+    }
+
+    const installation = installConsumer(scratch);
+    function snapshot(root: string, commit: string): Snapshot & { report: Report } {
+      const observed = scan(installation, root, root);
+      expect(observed.channels).toMatchObject({ stderrBytes: 0 });
+      if (!observed.report) throw new Error(observed.detail ?? observed.error ?? 'Missing report.');
+      return {
+        ...pinned,
+        commit,
+        report: observed.report,
+        frameworkVersions: { next: '16.2.4', react: '19.2.5', 'react-dom': '19.2.5' },
+        declared: { [checked.package]: true },
+        witnesses: { [checked.id]: findWitness(root, checked) },
+      };
+    }
+
+    const pin = snapshot(before, project.commit);
+    const reviewed = {
+      ...project,
+      checks: [checked],
+      diagnostics: pin.report.diagnostics,
+      reportSha256: reviewedReportDigest(pin.report),
+    };
+    expect(pinnedFailures(reviewed, pin)).toEqual([]);
+    const change = { kind: 'upstream-input-changed', check: checked.id };
+    const alert = { category: 'false-negative', check: checked.id };
+
+    for (const file of [newFile, existingFile]) {
+      writeFileSync(join(after, file), added);
+      const upstream = snapshot(after, latest);
+      const pkg = upstream.report.packages.find(({ name }) => name === checked.package);
+      if (!pkg) throw new Error('Fixture package is missing.');
+      expect(pkg).toMatchObject({
+        status: 'used',
+        evidence: [{ kind: 'source', file, reference: 'import', specifier: 'react-dom/client' }],
+      });
+      const compare = (): Comparison =>
+        compareUpstream(reviewed, pin, upstream, [], compareSourceInputs(before, after));
+
+      const result = compare();
+      expect(result.alerts).toEqual([]);
+      expect(result.changes).toContainEqual(change);
+      if (checked.forbidEvidence === undefined)
+        throw new Error('Missing forbidden evidence fixture.');
+      pkg.evidence.push(checked.forbidEvidence);
+      expect(compare().alerts).toEqual([alert]);
+      pkg.evidence.pop();
+
+      // A source file already present with identical bytes provides no proof of an input change.
+      writeFileSync(join(before, file), added);
+      expect(compare().alerts).toEqual([alert]);
+      rmSync(join(before, file));
+      rmSync(join(after, file));
+    }
+
+    expect(readFileSync(join(after, 'package.json'), 'utf8')).toBe(manifest);
+    expect(existsSync(join(after, 'node_modules'))).toBe(false);
+  }, 20_000);
+
+  it('requires bounded, local source bytes at the reported offset', () => {
+    const before = join(scratch, 'pin');
+    const after = join(scratch, 'upstream');
+    mkdirSync(before);
+    mkdirSync(after);
+    const evidence = {
+      file: 'index.js',
+      specifier: 'react-dom/client',
+      position: { offset: 7 },
+    };
+    const source = "import 'react-dom/client';\n";
+    const compare = (item = evidence): boolean => compareSourceInputs(before, after)(item);
+
+    writeFileSync(join(after, evidence.file), source);
+    expect(compare()).toBe(true);
+    expect(compare({ ...evidence, position: { offset: 8 } })).toBe(false);
+    expect(compare({ ...evidence, file: '../index.js' })).toBe(false);
+    writeFileSync(join(after, evidence.file), source + ' '.repeat(2 * 1024 * 1024));
+    expect(compare()).toBe(false);
+
+    rmSync(join(after, evidence.file));
+    const outside = join(scratch, 'outside.js');
+    writeFileSync(outside, source);
+    symlinkSync(outside, join(after, evidence.file));
+    expect(compare()).toBe(false);
+    rmSync(join(after, evidence.file));
+
+    writeFileSync(join(after, evidence.file), source);
+    symlinkSync(outside, join(before, evidence.file));
+    expect(compare()).toBe(false);
   });
 
   it('accepts findings from an isolated installed consumer without evaluating target scripts or config', () => {

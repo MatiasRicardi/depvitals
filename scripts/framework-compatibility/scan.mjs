@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import {
   createReadStream,
   copyFileSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   statSync,
@@ -117,6 +118,52 @@ function readBoundedFile(path, limit = 2 * 1024 * 1024) {
   const info = statSync(path);
   if (!info.isFile() || info.size > limit) throw new Error('Expected a bounded regular file.');
   return readFileSync(path);
+}
+
+// A missing entry is distinct from one that cannot be read safely.
+function readSnapshotSource(root, file) {
+  const parts = file.split('/');
+  if (/[\\:]|\p{Cc}/u.test(file) || parts.some((part) => !part || part === '.' || part === '..'))
+    return undefined;
+  try {
+    if (!lstatSync(root).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  try {
+    let path = root;
+    // These are private extracted trees. Never traverse an archive-provided symlink.
+    for (const [index, part] of parts.entries()) {
+      path = join(path, part);
+      const info = lstatSync(path);
+      if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return undefined;
+    }
+    return readBoundedFile(path);
+  } catch (error) {
+    return error.code === 'ENOENT' ? null : undefined;
+  }
+}
+
+export function compareSourceInputs(pinnedRoot, upstreamRoot) {
+  let previousFile;
+  let changedSource;
+  return ({ file, specifier, position }) => {
+    if (file !== previousFile) {
+      previousFile = file;
+      const before = readSnapshotSource(pinnedRoot, file);
+      const after = readSnapshotSource(upstreamRoot, file);
+      changedSource =
+        after && (before === null || (before && !before.equals(after)))
+          ? after.toString('utf8')
+          : undefined;
+    }
+    if (changedSource === undefined) return false;
+    const { offset } = position;
+    const quote = changedSource[offset];
+    return (
+      ['"', "'", '`'].includes(quote) && changedSource.startsWith(quote + specifier + quote, offset)
+    );
+  };
 }
 
 export function inspectManifest(root) {
