@@ -11,6 +11,7 @@ import { runCli } from '../src/cli/runCli.js';
 import { analyzeProject } from '../src/core/analyzeProject.js';
 import {
   collectModuleSpecifiers,
+  collectTypeScriptErasure,
   extractModuleSpecifiers,
   ModuleSpecifierError,
 } from '../src/scanner/moduleSpecifiers.js';
@@ -307,6 +308,77 @@ describe('JSX opening-tag comments', () => {
     expect(tsxSyntaxDiagnostics(source)).not.toEqual([]);
     expect(() => specifiers(source)).toThrow(
       expect.objectContaining({ code: 'invalid-source', message: error }),
+    );
+  });
+});
+
+describe('JSX member tag trivia', () => {
+  it.each([
+    `<UI./* hi */A<string> />`,
+    `<UI.A<string>></UI./* > */A>`,
+    `<UI /* > */ . A . // member\r\n View<import('types').Value> />`,
+    `<UI.Panel<string> />`,
+    `<svg:rect data-label="a.b" />`,
+    `<my-widget data-label="a.b" />`,
+  ])('keeps type arguments and following imports in %s', (tag) => {
+    const source = `const view = ${tag};\nimport('after');`;
+    expectValidTsx(source);
+    const openings: number[] = [];
+    const occurrences = collectModuleSpecifiers(source, {
+      jsx: true,
+      typescript: true,
+      inspectJsx: (_source, offsets) => openings.push(...offsets),
+    });
+    expect(occurrences.map((item) => item.specifier)).toEqual(
+      tag.includes("'types'") ? ['types', 'after'] : ['after'],
+    );
+    expect(occurrences.at(-1)).toEqual({
+      specifier: 'after',
+      kind: 'dynamic-import',
+      position: { offset: source.indexOf("'after'"), line: source.split('\n').length, column: 8 },
+    });
+    expect(openings).toEqual([source.indexOf(tag)]);
+  });
+
+  it('observes name, attribute and closing tag comments once in source order', () => {
+    const comments = [
+      '/* before > */',
+      '/* after */',
+      '/* attribute */',
+      '/* closing > */',
+    ] as const;
+    const [before, after, attribute, closing] = comments;
+    const source = `const view = <UI ${before} . ${after} Pane ${attribute}></UI.Pane ${closing}>;`;
+    expectValidTsx(source);
+    expect(collectTypeScriptErasure(source, true, false).comments).toEqual(
+      comments.map((comment) => {
+        const offset = source.indexOf(comment);
+        return { offset, endOffset: offset + comment.length };
+      }),
+    );
+  });
+
+  it('keeps a typed arrow signature with member trivia in both tags of its JSX default', () => {
+    const source = [
+      'const render = async (require, chart = <UI /* > */ . Chart<string>',
+      "  data={import('data')}></UI./* > */Chart>): Promise<unknown> =>",
+      "  [require('shadowed'), await /require('fake-regex')/];",
+      "require('after');",
+    ].join('\n');
+    expectValidTsx(source);
+    expect(extractModuleSpecifiers(source, { jsx: true, typescript: true })).toEqual([
+      { specifier: 'data', kind: 'dynamic-import' },
+      { specifier: 'after', kind: 'require' },
+    ]);
+  });
+
+  it.each([
+    [`const view = <UI./* unclosed`, 'Unterminated block comment'],
+    [`const view = <UI.A></UI./* no closing angle */A`, 'Unterminated JSX element'],
+  ])('rejects incomplete member tag markup %s', (source, message) => {
+    expect(tsxSyntaxDiagnostics(source)).not.toEqual([]);
+    expect(() => specifiers(source)).toThrow(
+      expect.objectContaining({ code: 'invalid-source', message }),
     );
   });
 });
