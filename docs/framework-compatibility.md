@@ -49,11 +49,18 @@ Review any finding against its source and declaration. Changed inputs, changed d
 and additional findings can be normal upstream changes. Missing downloads make the comparison
 incomplete. Before alerting on a failed dependency assertion, the runner compares the declared
 framework versions and verifies that source and configuration witness files retain their original
-hashes. A reviewed unused dependency with a verified source reference in a new or changed file
-can also be an upstream input change. Evidence includes bounded diagnostic
-excerpts for failed scan processes. It flags a timing regression only if three alternating measurements
-show more than a twofold increase after adjusting for growth in scanned files, with at least
-500 ms between the slowest reviewed run and the fastest upstream run.
+hashes. A reviewed unused dependency can become an upstream input change when a new or changed
+source file contains a verified reference at the reported UTF-16 opening-quote offset. The
+runner uses the locked development TypeScript parser to match the reference kind and decoded
+specifier. It checks quoted Vue script sources and ordinary JavaScript and TypeScript script
+blocks with the SFC markup reader. Vue script blocks requiring JSX or TSX project opt-in, malformed
+inputs, and bare `require` calls in scripts with other uses of `require` can leave the assertion
+alertable. The parser reads source text without loading project configuration or resolving modules.
+
+Evidence includes bounded diagnostic excerpts for failed scan processes. The runner flags a timing
+regression only if three alternating measurements show more than a twofold increase after adjusting
+for growth in scanned files, with at least 500 ms between the slowest reviewed run and the fastest
+upstream run.
 
 The reporting job creates at most one issue per repository and alert category. Subsequent alerts
 update that issue with a run link and the affected check IDs. A rerun of an older workflow run

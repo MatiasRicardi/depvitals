@@ -798,7 +798,16 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     const existingFile = 'src/app/client.tsx';
     const newFile = 'src/app/hydrate.tsx';
     const original = "// import { createRoot } from 'react-dom/client';\nexport {};\n";
-    const added = "'use client';\nimport { createRoot } from 'react-dom/client';\n";
+    const plain = "'use client';\nimport { createRoot } from 'react-dom/client';\n";
+    const decoys = [
+      "// import 'react-dom/client';",
+      "/* import 'react-dom/client'; */",
+      `const text = "import 'react-dom/client';";`,
+      "const path = 'react-dom/client';",
+    ];
+    // Preserve the BOM and supplementary character in the source offset.
+    const escaped =
+      '\uFEFF// 📦\n' + decoys.join('\n') + '\n' + String.raw`import 'react-dom\/client';`;
     const manifest = JSON.stringify({
       name: 'framework-next',
       dependencies: { next: '16.2.4', react: '19.2.5', 'react-dom': '19.2.5' },
@@ -840,14 +849,25 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     const change = { kind: 'upstream-input-changed', check: checked.id };
     const alert = { category: 'false-negative', check: checked.id };
 
-    for (const file of [newFile, existingFile]) {
+    for (const [file, added] of [
+      [newFile, plain],
+      [existingFile, escaped],
+    ] as const) {
       writeFileSync(join(after, file), added);
       const upstream = snapshot(after, latest);
       const pkg = upstream.report.packages.find(({ name }) => name === checked.package);
       if (!pkg) throw new Error('Fixture package is missing.');
       expect(pkg).toMatchObject({
         status: 'used',
-        evidence: [{ kind: 'source', file, reference: 'import', specifier: 'react-dom/client' }],
+        evidence: [
+          {
+            kind: 'source',
+            file,
+            reference: 'import',
+            specifier: 'react-dom/client',
+            position: { offset: added.lastIndexOf("'react-dom") },
+          },
+        ],
       });
       const compare = (): Comparison =>
         compareUpstream(reviewed, pin, upstream, [], compareSourceInputs(before, after));
@@ -861,6 +881,26 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
       expect(compare().alerts).toEqual([alert]);
       pkg.evidence.pop();
 
+      if (file === existingFile) {
+        const realEvidence = pkg.evidence;
+        for (const decoy of decoys) {
+          // Simulate the scanner crediting the decoy while a real import of the same package exists.
+          const offset = added.indexOf(decoy) + decoy.indexOf("'react-dom");
+          pkg.evidence = realEvidence.map((item) => ({
+            ...item,
+            position: {
+              offset,
+              line: 2 + decoys.indexOf(decoy),
+              column: 1 + decoy.indexOf("'react-dom"),
+            },
+          }));
+          const forged = compare();
+          expect(forged.alerts).toEqual([alert]);
+          expect(forged.changes).not.toContainEqual(change);
+        }
+        pkg.evidence = realEvidence;
+      }
+
       // A source file already present with identical bytes provides no proof of an input change.
       writeFileSync(join(before, file), added);
       expect(compare().alerts).toEqual([alert]);
@@ -872,13 +912,14 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     expect(existsSync(join(after, 'node_modules'))).toBe(false);
   }, 20_000);
 
-  it('requires bounded, local source bytes at the reported offset', () => {
+  it('requires bounded, local source syntax at the reported offset', () => {
     const before = join(scratch, 'pin');
     const after = join(scratch, 'upstream');
     mkdirSync(before);
     mkdirSync(after);
     const evidence = {
       file: 'index.js',
+      reference: 'import',
       specifier: 'react-dom/client',
       position: { offset: 7 },
     };
@@ -888,7 +929,16 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     writeFileSync(join(after, evidence.file), source);
     expect(compare()).toBe(true);
     expect(compare({ ...evidence, position: { offset: 8 } })).toBe(false);
+    expect(compare({ ...evidence, reference: 'export-from' })).toBe(false);
+    expect(compare({ ...evidence, specifier: 'react-dom/server' })).toBe(false);
     expect(compare({ ...evidence, file: '../index.js' })).toBe(false);
+    writeFileSync(join(after, evidence.file), source + 'const malformed = ;\n');
+    expect(compare()).toBe(false);
+    writeFileSync(
+      join(after, evidence.file),
+      Buffer.concat([Buffer.from(source), Buffer.from([255])]),
+    );
+    expect(compare()).toBe(false);
     writeFileSync(join(after, evidence.file), source + ' '.repeat(2 * 1024 * 1024));
     expect(compare()).toBe(false);
 
@@ -902,6 +952,44 @@ describe.skipIf(process.platform !== 'linux')('framework execution and archive c
     writeFileSync(join(after, evidence.file), source);
     symlinkSync(outside, join(before, evidence.file));
     expect(compare()).toBe(false);
+  });
+
+  it.each([
+    ['index.mjs', "export { createRoot } from 'react-dom/client';", 'export-from', true],
+    ['index.js', "import('react-dom/client', { with: { type: 'json' } });", 'dynamic-import', true],
+    ['index.cjs', "require(/* arg */ 'react-dom/client',);", 'require', true],
+    [
+      'index.cjs',
+      "function load(require) { return require('react-dom/client'); }",
+      'require',
+      false,
+    ],
+    ['index.cjs', "loader.require('react-dom/client');", 'require', false],
+    ['index.cts', "import root = require('react-dom/client');", 'require', true],
+    ['index.ts', "type Root = import('react-dom/client').Root;", 'dynamic-import', true],
+    ['index.js', "/** @type {import('react-dom/client').Root} */\nlet root;", 'jsdoc-import', true],
+    ['index.js', "/** Example: import('react-dom/client') */\nlet root;", 'jsdoc-import', false],
+    ['index.jsx', "const view = <div>import 'react-dom/client';</div>;", 'import', false],
+    ['index.vue', "<script setup lang='ts'>import 'react-dom/client';</script>", 'import', true],
+    ['index.vue', "<script src='react-dom/client'></script>", 'vue-script-src', true],
+    ['index.vue', "<template>import 'react-dom/client';</template>", 'import', false],
+  ])('verifies %s reference in %s', (file, source, reference, verified) => {
+    const before = join(scratch, 'pin');
+    const after = join(scratch, 'upstream');
+    mkdirSync(before);
+    mkdirSync(after);
+    writeFileSync(join(after, file), source);
+    expect(
+      compareSourceInputs(
+        before,
+        after,
+      )({
+        file,
+        reference,
+        specifier: 'react-dom/client',
+        position: { offset: source.indexOf("'react-dom") },
+      }),
+    ).toBe(verified);
   });
 
   it('accepts findings from an isolated installed consumer without evaluating target scripts or config', () => {

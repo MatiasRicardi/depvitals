@@ -11,13 +11,26 @@ import {
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+
+import ts from 'typescript';
 
 const sourceRepository = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const decoder = new TextDecoder('utf-8', { fatal: true });
+const sourceDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const jsdocTags = new Set([
+  'type',
+  'param',
+  'return',
+  'returns',
+  'typedef',
+  'property',
+  'extends',
+  'implements',
+]);
 const groups = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
 const frameworks = [
   'react',
@@ -144,25 +157,129 @@ function readSnapshotSource(root, file) {
   }
 }
 
+function indexScriptReferences(references, file, source, base = 0) {
+  // Only parse text with the repo's pinned dev compiler. No program, project configuration or
+  // target dependency participates in proving the reported literal.
+  const script = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  if (script.parseDiagnostics.length) return false;
+  const typescript = /\.(?:[cm]?ts|tsx)$/u.test(file);
+  const bareRequires = [];
+  let ambiguousRequire = false;
+  const record = (literal, reference) => {
+    if (!literal || !ts.isStringLiteral(literal)) return;
+    const offset = literal.getStart(script);
+    const quote = source[offset];
+    if ((quote === '"' || quote === "'") && source[literal.end - 1] === quote) {
+      references.set(base + offset, { reference, specifier: literal.text });
+    }
+  };
+
+  function visit(node, doc = false) {
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && (doc || typescript)) {
+      record(node.argument.literal, doc ? 'jsdoc-import' : 'dynamic-import');
+    }
+    if (!doc) {
+      if (node.parent === script) {
+        if (ts.isImportDeclaration(node) && (typescript || !node.importClause?.isTypeOnly)) {
+          record(node.moduleSpecifier, 'import');
+        } else if (ts.isExportDeclaration(node) && (typescript || !node.isTypeOnly)) {
+          record(node.moduleSpecifier, 'export-from');
+        } else if (
+          typescript &&
+          ts.isImportEqualsDeclaration(node) &&
+          ts.isExternalModuleReference(node.moduleReference)
+        ) {
+          record(node.moduleReference.expression, 'require');
+        }
+      }
+      if (ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments) {
+        const [specifier, options] = node.arguments;
+        if (
+          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+          (node.arguments.length === 1 ||
+            (node.arguments.length === 2 && ts.isObjectLiteralExpression(options)))
+        ) {
+          record(specifier, 'dynamic-import');
+        } else if (
+          node.arguments.length === 1 &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'require'
+        ) {
+          bareRequires.push(specifier);
+        }
+      }
+      // Without binding or execution, other uses of `require` can be a local binding, write,
+      // or indirect call. Keep their containing script from proving a bare require.
+      if (
+        ts.isWithStatement(node) ||
+        (ts.isIdentifier(node) &&
+          node.text === 'require' &&
+          !(ts.isCallExpression(node.parent) && node.parent.expression === node))
+      ) {
+        ambiguousRequire = true;
+      }
+      if (!script.jsDocDiagnostics?.length) {
+        for (const comment of node.jsDoc ?? []) {
+          for (const tag of comment.tags ?? []) {
+            if (jsdocTags.has(tag.tagName.text)) visit(tag, true);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, doc));
+  }
+
+  visit(script);
+  if (!ambiguousRequire) {
+    for (const literal of bareRequires) record(literal, 'require');
+  }
+  return true;
+}
+
+function indexChangedReferences(pinnedRoot, upstreamRoot, file) {
+  const before = readSnapshotSource(pinnedRoot, file);
+  const after = readSnapshotSource(upstreamRoot, file);
+  if (!after || (before !== null && (!before || before.equals(after)))) return undefined;
+
+  try {
+    const source = sourceDecoder.decode(after);
+    const extension = extname(file).toLowerCase();
+    const references = new Map();
+    if (extension === '.vue') {
+      // Reuse only the built SFC container reader. Its script bodies are parsed independently.
+      const { collectVueScriptSpans } = require('../../dist/scanner/vueScriptSpans.js');
+      const spans = collectVueScriptSpans(source, undefined, false, (specifier, offset) => {
+        references.set(offset, { reference: 'vue-script-src', specifier });
+      });
+      for (const { start, end, language } of spans) {
+        if (
+          !indexScriptReferences(references, 'script.' + language, source.slice(start, end), start)
+        )
+          return undefined;
+      }
+    } else if (
+      !/^\.(?:[cm]?[jt]s|[jt]sx)$/u.test(extension) ||
+      !indexScriptReferences(references, 'script' + extension, source)
+    ) {
+      return undefined;
+    }
+    return references;
+  } catch {
+    // Invalid UTF-8, malformed Vue markup and parser failures leave the alert eligible.
+    return undefined;
+  }
+}
+
 export function compareSourceInputs(pinnedRoot, upstreamRoot) {
   let previousFile;
-  let changedSource;
-  return ({ file, specifier, position }) => {
+  let changedReferences;
+  return ({ file, reference, specifier, position }) => {
     if (file !== previousFile) {
       previousFile = file;
-      const before = readSnapshotSource(pinnedRoot, file);
-      const after = readSnapshotSource(upstreamRoot, file);
-      changedSource =
-        after && (before === null || (before && !before.equals(after)))
-          ? after.toString('utf8')
-          : undefined;
+      changedReferences = indexChangedReferences(pinnedRoot, upstreamRoot, file);
     }
-    if (changedSource === undefined) return false;
-    const { offset } = position;
-    const quote = changedSource[offset];
-    return (
-      ['"', "'", '`'].includes(quote) && changedSource.startsWith(quote + specifier + quote, offset)
-    );
+    const proof = changedReferences?.get(position.offset);
+    return proof !== undefined && proof.reference === reference && proof.specifier === specifier;
   };
 }
 
